@@ -1,0 +1,51 @@
+# Unreal Engine generated directories
+Binaries/
+Build/
+DerivedDataCache/
+Intermediate/
+Saved/
+DDC/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.VC.db
+*.VC.opendb
+*.opensdf
+*.sdf
+*.sln
+*.suo
+*.xcodeproj/
+*.xcworkspace/
+
+# Build products
+*.opendb
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.o
+*.so
+*.dylib
+*.app/
+
+# Packaged builds and staging
+Packaged/
+Builds/
+*.ipa
+*.apk
+
+# Plugin generated dirs
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+
+# OS cruft
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Crash and log output
+*.log
+*.dmp
