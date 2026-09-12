@@ -1,9 +1,9 @@
 """
 PoolSnorkeler level builder.  Run INSIDE the Unreal Editor (Python Editor Script Plugin):
 
-    py "C:/Users/<you>/Documents/unreal/PoolSnorkeler/Scripts/build_level.py"
+    py "<project>/Scripts/build_level.py"
 
-or from a shell:
+or from a shell (drop the .exe on Linux/macOS):
 
     UnrealEditor-Cmd.exe PoolSnorkeler.uproject -run=pythonscript -script="Scripts/build_level.py"
 

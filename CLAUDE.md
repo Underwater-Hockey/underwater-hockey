@@ -72,7 +72,9 @@ Third-person snorkeling game in a realistic Olympic (World Aquatics FR) 50 m out
 
 ## Building / running
 - Open `PoolSnorkeler.uproject`. If binaries are stale you'll be prompted to rebuild — say yes. Or build the `PoolSnorkelerEditor` target in VS 2022 (Development Editor, Win64).
-- Rebuild the level from scratch: Window ▸ Output Log ▸ switch the command line to Python ▸ `py "C:/Users/<you>/Documents/unreal/PoolSnorkeler/Scripts/build_level.py"`.
+- Rebuild the level from scratch: Window ▸ Output Log ▸ switch the command line to Python ▸ `py "<project>/Scripts/build_level.py"`.
+- **Linux / macOS:** `./setup.sh` is the counterpart of `setup.bat` (same stages, same `Saved/setup_result.txt` and `Saved/setup_build.log` contract; `--auto` / `--rebuild` mirror `/auto` / `/rebuild`, and `--no-open` stops before launching the editor for CI). It finds the engine via **`UE_ENGINE_DIR`** (either the UE root or its `Engine/` subdirectory), else `/opt/UnrealEngine`, `~/UnrealEngine`, `~/UnrealEngine-5.8`, or `/Users/Shared/Epic Games/UE_5.8` on a Mac. `rebuild_and_relaunch.sh` is the counterpart of the `.bat`, and `ClaudeDevTools.rebuild_full()` picks whichever matches the host. **Windows is unchanged** — `setup.bat` is still the entry point there and none of its behaviour moved.
+- Host platform naming lives in `claude_sim.py`: `host_platform()` returns `Win64` / `Linux` / `Mac` (override with **`UE_TARGET_PLATFORM`**), and `sim_exe()` / `build_script()` / `engine_dir()` derive the binary names (`UnrealEditor-<plat>-<config>-Cmd`, `.exe` only on Windows) and the UBT launcher (`BatchFiles/Build.bat` vs `BatchFiles/<Linux|Mac>/Build.sh`) from it. Nothing else hardcodes `Win64`.
 - Play: press Play in `PoolLevel`. WASD move, mouse look, Shift sprint, **Space = jump on the deck / hold to descend in the water, Left Ctrl = hold to rise**, release both to hover, **Tab = toggle first/third person**. Console: `ResetMatch`, `ToggleCameraView`.
 
 ## Known gaps / next steps
