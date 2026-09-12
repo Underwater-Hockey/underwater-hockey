@@ -41,6 +41,33 @@ def _fwd(p):
     return os.path.normpath(p).replace('\\', '/')
 
 
+def host_platform():
+    """UE's name for the host: Win64 / Linux / Mac. `UE_TARGET_PLATFORM` overrides (cross-compiles)."""
+    env = os.environ.get('UE_TARGET_PLATFORM')
+    if env:
+        return env.strip()
+    if sys.platform.startswith('win'):
+        return 'Win64'
+    if sys.platform == 'darwin':
+        return 'Mac'
+    return 'Linux'
+
+
+def _default_engine_dir():
+    """Stock install location per host, used only when neither `unreal` nor `UE_ENGINE_DIR` answers."""
+    plat = host_platform()
+    if plat == 'Win64':
+        return 'C:/Program Files/Epic Games/UE_5.8/Engine'
+    if plat == 'Mac':
+        return '/Users/Shared/Epic Games/UE_5.8/Engine'
+    # Linux has no stock installer path; a source build is wherever it was cloned. Try the two
+    # conventional spots, else leave a path that fails loudly rather than silently pointing at C:.
+    for p in ('/opt/UnrealEngine/Engine', os.path.expanduser('~/UnrealEngine/Engine')):
+        if os.path.isdir(p):
+            return p
+    return '/opt/UnrealEngine/Engine'
+
+
 def project_dir():
     """<proj>/ (forward slashes, no trailing slash). Falls back to this file's grandparent outside the editor."""
     try:
@@ -58,7 +85,7 @@ def engine_dir():
         import unreal
         return _fwd(unreal.Paths.convert_relative_path_to_full(unreal.Paths.engine_dir())).rstrip('/')
     except Exception:
-        return _fwd(os.environ.get('UE_ENGINE_DIR', 'C:/Program Files/Epic Games/UE_5.8/Engine')).rstrip('/')
+        return _fwd(os.environ.get('UE_ENGINE_DIR') or _default_engine_dir()).rstrip('/')
 
 
 def uproject_path():
@@ -75,12 +102,23 @@ def out_dir(name):
 
 def sim_exe(config='DebugGame'):
     """Headless editor executable for a config; DebugGame falls back to the Development one if missing."""
-    eng = engine_dir() + '/Binaries/Win64/'
+    plat = host_platform()
+    ext = '.exe' if plat == 'Win64' else ''
+    eng = engine_dir() + '/Binaries/' + plat + '/'
     if config and config != 'Development':
-        p = eng + 'UnrealEditor-Win64-%s-Cmd.exe' % config
+        p = eng + 'UnrealEditor-%s-%s-Cmd%s' % (plat, config, ext)
         if os.path.exists(p) or config != 'DebugGame':
             return p
-    return eng + 'UnrealEditor-Cmd.exe'
+    return eng + 'UnrealEditor-Cmd' + ext
+
+
+def build_script():
+    """UBT's launcher for the host. Windows keeps BatchFiles/Build.bat; the others have their own subdir."""
+    plat = host_platform()
+    base = engine_dir() + '/Build/BatchFiles/'
+    if plat == 'Win64':
+        return base + 'Build.bat'
+    return base + ('Mac' if plat == 'Mac' else 'Linux') + '/Build.sh'
 
 
 # ---- presets (pure) ------------------------------------------------------------------------
@@ -303,13 +341,14 @@ def make_batch(name, runs, repeats=3, seed=1, hz=30, sample_hz=10, warmup=1.0):
 
 # ---- build ----------------------------------------------------------------------------------
 def build(config='DebugGame', wait=False):
-    """UBT: PoolSnorkelerEditor Win64 <config> (the DebugGame editor DLL the headless process loads)."""
+    """UBT: PoolSnorkelerEditor <host platform> <config> (the editor module the headless process loads)."""
     if P.get('build') is not None and P['build'].poll() is None:
         return 'build already running (pid %d)' % P['build'].pid
     os.makedirs(sim_root(), exist_ok=True)
     log = sim_root() + '/build_%s.log' % config
-    bat = engine_dir() + '/Build/BatchFiles/Build.bat'
-    cmd = [bat, 'PoolSnorkelerEditor', 'Win64', config, '-Project=' + uproject_path(), '-WaitMutex', '-NoHotReload']
+    bat = build_script()
+    cmd = [bat, 'PoolSnorkelerEditor', host_platform(), config, '-Project=' + uproject_path(),
+           '-WaitMutex', '-NoHotReload']
     f = open(log, 'w')
     kw = {}
     if os.name == 'nt':

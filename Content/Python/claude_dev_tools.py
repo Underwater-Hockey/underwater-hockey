@@ -2,11 +2,12 @@
 
 Registered from Content/Python/init_unreal.py (auto-run at editor start) and exposed through the
 Unreal MCP plugin as toolset 'claude_dev_tools.ClaudeDevTools'. Bootstrap into a running editor:
-    py "C:/Users/<you>/Documents/unreal/PoolSnorkeler/Content/Python/init_unreal.py"
+    py "<project>/Content/Python/init_unreal.py"
 """
 import contextlib
 import io
 import os
+import sys
 import traceback
 
 import unreal
@@ -162,13 +163,15 @@ class ClaudeDevTools(unreal.ToolsetDefinition):
     @staticmethod
     def rebuild_full(force_level: bool = False) -> str:
         """Full rebuild without the user: stops PIE, saves all dirty packages, launches (detached, in its
-        own console window) rebuild_and_relaunch.bat which waits for this editor to exit, runs setup.bat
-        /auto (compile + optional level rebuild) and relaunches the editor, then quits this editor.
+        own console window) rebuild_and_relaunch.bat - rebuild_and_relaunch.sh on Linux/macOS - which
+        waits for this editor to exit, runs setup.bat /auto (setup.sh --auto) to compile and optionally
+        rebuild the level, relaunches the editor, then quits this editor.
         Progress is written to Saved/setup_result.txt (RUNNING / OK / FAIL + error lines) and the compiler
         output to Saved/setup_build.log; the MCP connection returns when the new editor is up.
 
         Args:
-            force_level: If true, passes /rebuild so Content/Pool is wiped and PoolLevel rebuilt headlessly.
+            force_level: If true, passes /rebuild (--rebuild) so Content/Pool is wiped and PoolLevel
+                rebuilt headlessly.
 
         Returns:
             Status text (the editor quits a moment after this returns).
@@ -176,20 +179,27 @@ class ClaudeDevTools(unreal.ToolsetDefinition):
         def run(buf):
             import subprocess
             proj = os.path.normpath(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()))
-            bat = os.path.join(proj, "rebuild_and_relaunch.bat")
-            if not os.path.exists(bat):
-                raise RuntimeError("missing " + bat)
+            if sys.platform.startswith("win"):
+                script = os.path.join(proj, "rebuild_and_relaunch.bat")
+                args = ["cmd.exe", "/c", script] + (["/rebuild"] if force_level else [])
+                # CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP
+                spawn_kw = dict(creationflags=0x00000010 | 0x00000200)
+            else:
+                script = os.path.join(proj, "rebuild_and_relaunch.sh")
+                args = [script] + (["--rebuild"] if force_level else [])
+                # No console to create; start_new_session detaches it from the dying editor instead.
+                spawn_kw = dict(start_new_session=True)
+            if not os.path.exists(script):
+                raise RuntimeError("missing " + script)
             ues = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
             if ues.get_game_world() is not None:
                 unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).editor_request_end_play()
                 print("PIE stop requested")
             saved = unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)
             print("save_dirty_packages:", saved)
-            args = ["cmd.exe", "/c", bat] + (["/rebuild"] if force_level else [])
-            flags = 0x00000010 | 0x00000200   # CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP
-            subprocess.Popen(args, cwd=proj, creationflags=flags, close_fds=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print("launched", bat)
+            subprocess.Popen(args, cwd=proj, close_fds=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **spawn_kw)
+            print("launched", script)
             unreal.SystemLibrary.quit_editor()
             print("quit_editor requested; watch Saved/setup_result.txt")
         return _capture(run)

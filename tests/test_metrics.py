@@ -272,9 +272,26 @@ def test_make_batch_and_batch_file():
         st = S.status('t1')
         assert st['done'] is False and st['progress'] is None and st['runs_written'] == 0 and st['sim'] is None
         assert S.stop() == 'no sim process'
-        assert 'UnrealEditor-Cmd.exe' in S.sim_exe('DebugGame')      # falls back: the DebugGame exe is not on this box
-        assert S.sim_exe('Development').endswith('UnrealEditor-Cmd.exe')
-        assert S.sim_exe('Debug').endswith('UnrealEditor-Win64-Debug-Cmd.exe')
+        ext = '.exe' if S.host_platform() == 'Win64' else ''
+        assert S.sim_exe('DebugGame').endswith('UnrealEditor-Cmd' + ext)   # falls back: not on this box
+        assert S.sim_exe('Development').endswith('UnrealEditor-Cmd' + ext)
+        assert S.sim_exe('Debug').endswith('UnrealEditor-%s-Debug-Cmd%s' % (S.host_platform(), ext))
+        # Per-platform naming contract, pinned regardless of which host runs the tests.
+        old_plat = os.environ.get('UE_TARGET_PLATFORM')
+        try:
+            for plat, e, build in (('Win64', '.exe', '/Build/BatchFiles/Build.bat'),
+                                   ('Linux', '', '/Build/BatchFiles/Linux/Build.sh'),
+                                   ('Mac', '', '/Build/BatchFiles/Mac/Build.sh')):
+                os.environ['UE_TARGET_PLATFORM'] = plat
+                assert S.host_platform() == plat
+                assert S.sim_exe('Debug').endswith('/Binaries/%s/UnrealEditor-%s-Debug-Cmd%s' % (plat, plat, e))
+                assert S.sim_exe('Development').endswith('/Binaries/%s/UnrealEditor-Cmd%s' % (plat, e))
+                assert S.build_script().endswith(build)
+        finally:
+            if old_plat is None:
+                os.environ.pop('UE_TARGET_PLATFORM', None)
+            else:
+                os.environ['UE_TARGET_PLATFORM'] = old_plat
         assert isinstance(S.help(), str) and 'batch(' in S.help()
     finally:
         shutil.rmtree(d)
