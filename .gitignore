@@ -49,3 +49,12 @@ desktop.ini
 # Crash and log output
 *.log
 *.dmp
+
+# Local extras
+*.slnx
+*.code-workspace
+*.tmp
+*.bak
+Makefile
+CMakeLists.txt
+.ignore

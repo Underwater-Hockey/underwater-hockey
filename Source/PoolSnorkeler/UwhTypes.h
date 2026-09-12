@@ -1,0 +1,177 @@
+// PoolSnorkeler - shared underwater-hockey types.
+#pragma once
+
+#include "CoreMinimal.h"
+// FSnorkelerSkills::MakeRandom takes an FRandomStream&. CoreMinimal.h already pulls it in, but the
+// include is spelled out so this header does not depend on that staying true.
+#include "Math/RandomStream.h"
+#include "UwhTypes.generated.h"
+
+/** The two CMAS underwater-hockey teams. The player is White and defends the WEST goal. */
+UENUM(BlueprintType)
+enum class EUwhTeam : uint8
+{
+	White	UMETA(DisplayName = "White"),
+	Black	UMETA(DisplayName = "Black"),
+};
+
+/**
+ * One playing position. Real underwater-hockey formations are named offensive-leaning players
+ * first, then defensive: "3-3" is Left Forward / Centre Forward / Right Forward | Left Back /
+ * Centre Back / Right Back. Alternatives use Wings (LW / RW), a Centre (C) playing as a mid, and a
+ * Full Back (FB) sweeping in front of the goal.
+ *
+ * NOTE on L / R: every slot in the AI's table is expressed in the PLAY frame, i.e. relative to the
+ * "strong side" (the side wall the puck is nearest). In that frame the R* positions are the
+ * strong-side (wall-side) players and the L* positions are the weak-side (open-water) players, so
+ * the table mirrors automatically when play switches walls - exactly as the wiki describes 3-3
+ * ("with play on the right ... play on the left mirrors").
+ */
+UENUM(BlueprintType)
+enum class EUwhPosition : uint8
+{
+	LF	UMETA(DisplayName = "Left forward"),
+	CF	UMETA(DisplayName = "Centre forward"),
+	RF	UMETA(DisplayName = "Right forward"),
+	LW	UMETA(DisplayName = "Left wing"),
+	C	UMETA(DisplayName = "Centre"),
+	RW	UMETA(DisplayName = "Right wing"),
+	LB	UMETA(DisplayName = "Left back"),
+	CB	UMETA(DisplayName = "Centre back"),
+	RB	UMETA(DisplayName = "Right back"),
+	FB	UMETA(DisplayName = "Full back"),
+};
+
+/** How a position behaves, on top of where its slot sits. Forwards work ahead of the puck; wings
+    are mids (the strong-side wing drives the puck from behind it, the weak-side wing waits off the
+    wall as the swing receiver); the centre distributes from behind the puck in the middle; backs
+    cover the ground to our own goal; the full back is the deepest man and the stopper. */
+UENUM(BlueprintType)
+enum class EUwhPositionClass : uint8
+{
+	Forward		UMETA(DisplayName = "Forward"),
+	Wing		UMETA(DisplayName = "Wing"),
+	Centre		UMETA(DisplayName = "Centre"),
+	Back		UMETA(DisplayName = "Back"),
+	FullBack	UMETA(DisplayName = "Full back"),
+};
+
+/** The formations the AI knows. Named offensive line first, as the sport does. */
+UENUM(BlueprintType)
+enum class EUwhFormation : uint8
+{
+	F_3_3	UMETA(DisplayName = "3-3"),
+	F_2_3_1	UMETA(DisplayName = "2-3-1"),
+	F_3_2_1	UMETA(DisplayName = "3-2-1"),
+	F_3_1_2	UMETA(DisplayName = "3-1-2"),
+	F_2_2_2	UMETA(DisplayName = "2-2-2"),
+};
+
+FORCEINLINE const TCHAR* UwhFormationName(EUwhFormation Formation)
+{
+	switch (Formation)
+	{
+	case EUwhFormation::F_2_3_1: return TEXT("2-3-1");
+	case EUwhFormation::F_3_2_1: return TEXT("3-2-1");
+	case EUwhFormation::F_3_1_2: return TEXT("3-1-2");
+	case EUwhFormation::F_2_2_2: return TEXT("2-2-2");
+	case EUwhFormation::F_3_3:
+	default:                     return TEXT("3-3");
+	}
+}
+
+FORCEINLINE const TCHAR* UwhPositionName(EUwhPosition Position)
+{
+	switch (Position)
+	{
+	case EUwhPosition::CF: return TEXT("CF");
+	case EUwhPosition::RF: return TEXT("RF");
+	case EUwhPosition::LW: return TEXT("LW");
+	case EUwhPosition::C:  return TEXT("C");
+	case EUwhPosition::RW: return TEXT("RW");
+	case EUwhPosition::LB: return TEXT("LB");
+	case EUwhPosition::CB: return TEXT("CB");
+	case EUwhPosition::RB: return TEXT("RB");
+	case EUwhPosition::FB: return TEXT("FB");
+	case EUwhPosition::LF:
+	default:               return TEXT("LF");
+	}
+}
+
+FORCEINLINE const TCHAR* UwhPositionClassName(EUwhPositionClass InClass)
+{
+	switch (InClass)
+	{
+	case EUwhPositionClass::Wing:     return TEXT("Wing");
+	case EUwhPositionClass::Centre:   return TEXT("Centre");
+	case EUwhPositionClass::Back:     return TEXT("Back");
+	case EUwhPositionClass::FullBack: return TEXT("FullBack");
+	case EUwhPositionClass::Forward:
+	default:                          return TEXT("Forward");
+	}
+}
+
+/** "3-3" / "231" / "2-3-1" / "F_3_2_1" -> the enum. False (and Out untouched) if it is not one. */
+FORCEINLINE bool UwhFormationFromString(const FString& In, EUwhFormation& Out)
+{
+	FString S = In.TrimStartAndEnd();
+	if (S.StartsWith(TEXT("F_"), ESearchCase::IgnoreCase)) { S = S.RightChop(2); }
+	S.ReplaceInline(TEXT("_"), TEXT("-"));
+	S.ReplaceInline(TEXT(" "), TEXT(""));
+	// Accept the dashless spelling too ("231"), because a console user will type it.
+	FString Bare = S;
+	Bare.ReplaceInline(TEXT("-"), TEXT(""));
+
+	if (S == TEXT("3-3")   || Bare == TEXT("33"))  { Out = EUwhFormation::F_3_3;   return true; }
+	if (S == TEXT("2-3-1") || Bare == TEXT("231")) { Out = EUwhFormation::F_2_3_1; return true; }
+	if (S == TEXT("3-2-1") || Bare == TEXT("321")) { Out = EUwhFormation::F_3_2_1; return true; }
+	if (S == TEXT("3-1-2") || Bare == TEXT("312")) { Out = EUwhFormation::F_3_1_2; return true; }
+	if (S == TEXT("2-2-2") || Bare == TEXT("222")) { Out = EUwhFormation::F_2_2_2; return true; }
+	return false;
+}
+
+/** The team that scores when the puck lands in a goal defended by DefendingTeam. */
+FORCEINLINE EUwhTeam UwhOtherTeam(EUwhTeam Team)
+{
+	return (Team == EUwhTeam::White) ? EUwhTeam::Black : EUwhTeam::White;
+}
+
+FORCEINLINE const TCHAR* UwhTeamName(EUwhTeam Team)
+{
+	return (Team == EUwhTeam::White) ? TEXT("WHITE") : TEXT("BLACK");
+}
+
+/**
+ * Per-player ability profile. Every swimmer (human or bot) carries one; ASnorkelerCharacter::ApplySkills()
+ * pushes it into the movement component, the breath component and the puck bump / flick distances.
+ * Bots also read ReactionMin/Max for their random reaction delay. Defaults reproduce the pre-skills
+ * tuning exactly, so a default-constructed profile changes nothing.
+ */
+USTRUCT(BlueprintType)
+struct FSnorkelerSkills
+{
+	GENERATED_BODY()
+
+	/** Display name for logs / HUD. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") FString Name = TEXT("Player");
+	/** Underwater cruise speed, cm/s (movement MaxUnderwaterSwimSpeed; the surface speed is 1.2x this). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SwimSpeed = 150.f;
+	/** Sprint multiplier on the swim speed (movement SprintMultiplier). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SprintMultiplier = 1.6f;
+	/** How far a flick carries, cm (puck FlickDistance; the arc height scales with it). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float FlickDistance = 122.f;
+	/** How far a bump (click) slides the puck, cm (puck BumpDistance). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float BumpDistance = 122.f;
+	/** Pick-up reach from the body, cm (ArmReach; BladeReach = 0.3 x this). StealRadius is a rule, not a skill. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float Reach = 150.f;
+	/** Resting breath-hold, seconds (breath BaseHoldSeconds). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float LungCapacitySeconds = 25.f;
+	/** Seconds at the surface to refill empty lungs (breath RecoverSeconds). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float AirRecoverySeconds = 4.f;
+	/** Bots only: random reaction delay, seconds, sampled per event (puck loose, carrier change, kickoff). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMin = 0.15f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMax = 0.7f;
+
+	/** A plausible, distinct profile drawn from sensible ranges (implemented in SnorkelerCharacter.cpp). */
+	static FSnorkelerSkills MakeRandom(FRandomStream& Rng, const FString& InName);
+};

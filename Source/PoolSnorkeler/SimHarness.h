@@ -1,0 +1,142 @@
+// PoolSnorkeler - headless simulation harness: scenario setup, the sample-row writer and the batch
+// runner that drives a `-game -nullrhi` process from a batch spec. Design contract (spec / row /
+// output formats, shared with the Python side): docs/sim_harness.md.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Containers/Ticker.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "SimHarness.generated.h"
+
+class UWorld;
+
+/**
+ * Scenario setup + sampler, static so editor Python can call them in PIE
+ * (`unreal.SimScenarioLibrary.setup_scenario(world_context_actor, json)`) and the headless
+ * subsystem below can call the same code - one scenario builder and one sampler, so rendered and
+ * headless runs measure exactly the same thing.
+ */
+UCLASS()
+class POOLSNORKELER_API USimScenarioLibrary : public UBlueprintFunctionLibrary
+{
+	GENERATED_BODY()
+
+public:
+	/** Build one scenario in the world of WorldContextObject from a run spec (docs/sim_harness.md
+	    "Run spec"). Setup order: bSpawnOpponent off, RemoveAllBots, formations, seed, human, SpawnBot per
+	    entry, ResetMatch, every breath to 1, human, puck, place, carrier, every AI ResetAiState.
+	    False (with OutError filled in) on a malformed spec, a missing game mode or a failed spawn;
+	    the world may then be half set up. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Sim", meta = (WorldContext = "WorldContextObject"))
+	static bool SetupScenario(UObject* WorldContextObject, const FString& SpecJson, FString& OutError);
+
+	/** One sample row (docs/sim_harness.md "Sample row") as condensed JSON: the puck, its carrier,
+	    the score and every non-spectator swimmer that has a breath component, at run time T. Same
+	    fields and rounding as claude_experiments._row. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Sim", meta = (WorldContext = "WorldContextObject"))
+	static FString SampleRowJson(UObject* WorldContextObject, float T);
+
+	/** Batch progress of the headless process as JSON: {"active", "phase" (idle / waiting / warmup /
+	    running / done / error), "batch", "total", "done", "current", "run_t", "wall_seconds",
+	    "sim_seconds", "error"}. "active" is false in an ordinary editor session. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Sim")
+	static FString GetHarnessStatusJson();
+
+	// ---- C++ entry points (not reflected) -----------------------------------
+	/** SetupScenario on an already-parsed spec. OutBotsEcho (optional) receives one
+	    {"team", "y", "skills"} object per bot in spawn order, with the skills actually used
+	    (random ones included), for the run file's "bots" field. */
+	static bool SetupScenarioFromObject(UWorld* World, const TSharedRef<FJsonObject>& Spec, FString& OutError,
+		TArray<TSharedPtr<FJsonValue>>* OutBotsEcho);
+};
+
+/** Where the batch runner is. Plain C++ (not a UENUM): it is never reflected. */
+enum class ESimHarnessPhase : uint8
+{
+	Inactive,
+	WaitingForWorld,
+	Warmup,
+	BetweenRuns,
+	Running,
+	Finished
+};
+
+/** One finished run, for done.json. Plain C++, not reflected. */
+struct FSimHarnessRunSummary
+{
+	FString Name;
+	double SimSeconds = 0.0;
+	double WallSeconds = 0.0;
+	int32 RowCount = 0;
+};
+
+/**
+ * The batch runner. Inert unless the command line carries `-SimSpec=<path to batch json>`; then it
+ * pins the engine to a fixed time step of 1/hz s per tick (no sleeping, no throttling - with
+ * `-nullrhi` nothing is drawn, so the sim runs as fast as the CPU allows), waits for the game world,
+ * the game mode and the pool, and works through the batch's runs from a core-ticker delegate:
+ * SetupScenario, sample every 1/sample_hz s of WORLD time for `seconds` s, write
+ * `<out>/<run name>.json` + `<out>/progress.json`, next run; after the last one `<out>/done.json`
+ * and FPlatformMisc::RequestExit. A spec error writes done.json with "ok": false and exits.
+ */
+UCLASS()
+class POOLSNORKELER_API USimHarnessSubsystem : public UGameInstanceSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+
+private:
+	/** Core-ticker callback (FTSTicker): runs once per engine frame, between world ticks. */
+	bool TickHarness(float DeltaTime);
+	/** Set up run RunIndex; on the last one finishes the batch instead. */
+	void StartNextRun(UWorld* World);
+	/** Write the current run's file and progress.json; advance RunIndex. */
+	void FinishRun(UWorld* World, double SimSeconds);
+	/** Write done.json (ok / error), stop ticking and ask the engine to exit. */
+	void FinishBatch(bool bOk, const FString& Error);
+	/** progress.json: {"batch", "total", "done", "current", "wall_seconds", "sim_seconds"}. */
+	void WriteProgress() const;
+	/** Mirror the state into the status GetHarnessStatusJson reports. */
+	void PublishStatus(const TCHAR* InPhase, const FString& Error = FString()) const;
+
+	FTSTicker::FDelegateHandle TickerHandle;
+	ESimHarnessPhase Phase = ESimHarnessPhase::Inactive;
+
+	// ---- batch ------------------------------------------------------------
+	FString SpecPath;
+	FString BatchName;
+	FString OutDir;
+	double Hz = 30.0;
+	double SampleHz = 10.0;
+	double WarmupSeconds = 1.0;
+	TArray<TSharedPtr<FJsonValue>> Runs;
+	double WarmupEndT = 0.0;
+	double BatchWallStart = 0.0;
+	/** Totals over the runs completed so far. */
+	double TotalWallSeconds = 0.0;
+	double TotalSimSeconds = 0.0;
+
+	// ---- current run ------------------------------------------------------
+	int32 RunIndex = 0;
+	FString RunName;
+	TSharedPtr<FJsonObject> RunSpec;
+	double RunSeconds = 60.0;
+	/** "stop_score": end the run as soon as either side has this many goals (0 = play out RunSeconds). */
+	int32 RunStopScore = 0;
+	double RunT0 = 0.0;
+	double RunWallStart = 0.0;
+	double NextSampleT = 0.0;
+	/** Rows as the strings SampleRowJson returned; joined with commas when the file is written. */
+	TArray<FString> Rows;
+	/** "bots" echo for the run file, filled by SetupScenarioFromObject. */
+	TArray<TSharedPtr<FJsonValue>> BotsEcho;
+
+	/** One summary per finished run, for done.json. */
+	TArray<FSimHarnessRunSummary> Summaries;
+};
