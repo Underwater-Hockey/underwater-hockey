@@ -1,45 +1,78 @@
 # PoolSnorkeler
 
-Unreal Engine project.
+Realistic Olympic-pool snorkeling in Unreal Engine 5.8. Third person or first person (Tab); swim on the
+surface or dive under it.
 
-## Repository setup
+## Controls
+| Input | Action |
+|---|---|
+| W A S D | Move (relative to camera; underwater, forward follows where you look) |
+| Mouse | Look / orbit camera |
+| Space | Jump (on deck) · **hold** to dive and keep descending (in the water) |
+| Left Ctrl | **Hold** to rise (in the water) |
+| Release both | Hover, with a slow drift up |
+| Shift | Sprint / fast swim |
+| **Left mouse** — near an opponent's puck | **Steal** it: if the other player is carrying a puck within 12 in (30.5 cm) of your blade tip, the press takes possession there and then (and does not bump). They cannot grab it back for 1 s |
+| **Left mouse** — click | **Bump** the puck 48 in (122 cm) (122 cm): it slides flat along the stick's push direction and stops |
+| **Left mouse** — hold 0.5 s, release | **Flick** the puck 4 ft (122 cm): it stands on edge and flies a low arc (25 cm apex), lands and skids in. `FLICK` shows under the crosshair once it is primed |
+| Tab | Toggle **first person** (view out of the mask) / third person |
+| Swim into the pool edge | Climb out onto the deck |
 
-This repository uses [Git LFS](https://git-lfs.com) for Unreal binary assets
-(`.uasset`, `.umap`, textures, audio, meshes). Install it before cloning or
-pushing, or binary assets will be committed directly into git history.
+Both stick actions need the puck on your stick and you on the bottom; otherwise the swing is a
+no-op. The gamepad equivalent is the **right trigger**. After a bump or a flick the puck is loose
+for the length of its slide/arc and cannot be picked up again for 0.25 s once it stops.
 
-```bash
-git lfs install
-```
+Underwater hockey: you play for **WHITE**, defending the west goal (X ≈ 1250) and attacking the
+east one. Swim to the pool floor, push the puck with the stick, bump or flick it, and put it into
+the far trough. One **BLACK** opponent (dark cap and suit, red glove) is played by the AI: it
+starts against the east wall, chases the puck, dives onto it, steals it off your stick when it can
+get close enough, and runs it at your goal.
+The scoreboard is at the top of the screen; after a goal the puck goes back to the centre spot and
+you are put back against your own end wall at the surface. `ResetMatch` in the console zeroes it.
 
-Generated directories (`Binaries/`, `Intermediate/`, `Saved/`,
-`DerivedDataCache/`) are ignored. They are rebuilt by the editor and should
-never be committed.
+## Bots and skills
 
-## Cloning
+Every swimmer — you included — is dealt a random **skill profile** at the start of the match: how
+fast they cruise and sprint, how far their bump and flick carry, how far they can reach, how big
+their lungs are and how quickly they get their breath back (bots also get a reaction window). Yours
+is printed under the scoreboard (`YOU: swim 152  sprint x1.60  flick 122  bump 118  lungs 25 s`) and
+every profile is written to the log at spawn, so you can see what the match dealt everybody. Set
+`SkillSeed` on the game mode to replay the same line-up, or turn `bRandomizeSkills` off for the old
+identical-swimmers tuning.
 
-```bash
-git clone https://github.com/Underwater-Hockey/PoolSnorkeler.git
-cd PoolSnorkeler
-```
+The number of AI players is `OpponentBotCount` / `TeammateBotCount` on the game mode (1 opponent and
+no teammates by default). They line up along their own end wall, spread across it, and go back to
+their own spot after a goal. You can also add and remove them live from the console:
 
-Then open the `.uproject` file in Unreal Editor. For C++ projects, right-click
-the `.uproject` and choose "Generate Visual Studio project files" first.
+| Command | Effect |
+|---|---|
+| `AddBot Black 700` | One more Black bot against the east wall at Y 700, with a fresh random profile |
+| `AddBot White` | A White teammate at the default restart spot (Y 1375) |
+| `AddBot B` | Same as `AddBot Black` — the team is matched case-insensitively on its first letter |
+| `RemoveBots` | Destroy every bot and its controller |
+| `SetFormation Black 2-3-1` | Put a side into a different shape — `3-3` (default), `2-3-1`, `3-2-1`, `3-1-2` or `2-2-2`. `SetFormation both 2-2-2` sets them together; every bot on that side re-deals its position (LF / CF / RF / LW / C / RW / LB / CB / RB / FB) immediately, and if you are on that team you take the first one. See `docs/ai_tactics.md`. |
 
-## Adding the project files for the first time
+Bots on the same side are told apart by their caps: the first wears the plain team colour and the
+rest are stepped toward grey (dark grey for Black, light grey for White).
 
-From the directory containing the `.uproject`:
+## Breath
 
-```bash
-git lfs install
-git add .gitattributes .gitignore
-git add .
-git commit -m "Add PoolSnorkeler Unreal project"
-git push -u origin <branch-name>
-```
+You only have as much air as you took down with you. The bar bottom-left is your breath: it drains
+while the snorkel is under water and refills in about 4 seconds once you are breathing again. How
+fast it drains depends on how hard you are working — a still player on the bottom lasts about 25 s,
+an easy cruise about 20 s, and a full sprint bottoms out around 11 s (the `effort x1.6` readout next
+to the bar is the multiplier you are paying). The bar runs cyan → amber → red and starts pulsing
+under a quarter; at zero you are out of air, `SURFACE!` flashes and the swimmer starts drifting up
+on their own until they have half a lungful back. Every snorkeler carries the same model, so the AI
+has to come up for air on exactly the same terms you do.
 
-Confirm LFS picked up the assets before pushing:
+## First run
+1. Double-click `setup.bat` (needs UE 5.8 + VS 2022 with the C++ game workload). It compiles, builds the level, and opens the editor.
+2. Press Play.
 
-```bash
-git lfs ls-files | head
-```
+Manual route: open `PoolSnorkeler.uproject`, accept the rebuild prompt, then Output Log ▸ Python ▸ `py "<project>/Scripts/build_level.py"`, open `/Game/Pool/Maps/PoolLevel`, Play.
+
+## Regenerating source assets
+`python Scripts/gen_assets.py` (needs numpy + Pillow) rewrites `RawAssets/`; re-run `build_level.py` afterwards.
+
+See `CLAUDE.md` for architecture notes.

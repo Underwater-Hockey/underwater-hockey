@@ -1,0 +1,1213 @@
+"""
+PoolSnorkeler level builder.  Run INSIDE the Unreal Editor (Python Editor Script Plugin):
+
+    py "C:/Users/<you>/Documents/unreal/PoolSnorkeler/Scripts/build_level.py"
+
+or from a shell:
+
+    UnrealEditor-Cmd.exe PoolSnorkeler.uproject -run=pythonscript -script="Scripts/build_level.py"
+
+What it does (each stage is independent and logged; failures fall back rather than abort):
+  1. imports RawAssets/*.png and *.wav into /Game/Pool/Textures and /Game/Pool/Audio
+  2. builds materials: M_PoolTile (world-aligned triplanar, tint param), M_Deck, M_Plastic, M_Metal,
+     M_Grate, M_Grass and PP_Underwater (tint + depth fog + animated caustics)
+  3. creates /Game/Pool/Maps/PoolLevel with sun, sky, fog, clouds, exposure, ground, the OlympicPoolActor,
+     a Water-plugin lake sized to the basin (fallback: translucent plane), the UWH court with its two
+     goal triggers, and a PlayerStart in the water against the west (team White) end wall
+  4. saves everything
+Re-running is safe: assets are replaced, the level is rebuilt from scratch.
+"""
+import os
+import unreal
+
+# --------------------------------------------------------------------------- config
+PROJECT_DIR = unreal.Paths.project_dir()
+RAW_DIR = os.path.normpath(os.path.join(PROJECT_DIR, "RawAssets"))
+TEX_PATH = "/Game/Pool/Textures"
+MAT_PATH = "/Game/Pool/Materials"
+AUD_PATH = "/Game/Pool/Audio"
+MAP_PATH = "/Game/Pool/Maps"
+MAP_NAME = "PoolLevel"
+
+POOL_L, POOL_W = 5000.0, 2500.0     # cm; must match the OlympicPoolActor defaults
+# UWH court footprint along X, used both by build_uwh_court and by the lane-rope gap on the pool.
+COURT_X0, COURT_X1 = 1250.0, 3750.0
+WATER_Z = -10.0                     # water surface (deck top = 0)
+FLOOR_Z = -300.0                    # pool floor
+USE_WATER_PLUGIN = False   # the Water plugin lake needs a landscape; the plane + M_Water is deterministic
+
+EAL = unreal.EditorAssetLibrary
+MEL = unreal.MaterialEditingLibrary
+AT = unreal.AssetToolsHelpers.get_asset_tools()
+log = unreal.log
+warn = unreal.log_warning
+
+
+def stage(name):
+    log("=" * 12 + " " + name + " " + "=" * 12)
+
+
+# --------------------------------------------------------------------------- 1. imports
+def import_file(filename, dest, is_normal=False, srgb=None):
+    src = os.path.join(RAW_DIR, filename)
+    if not os.path.exists(src):
+        warn("missing raw asset: " + src)
+        return None
+    task = unreal.AssetImportTask()
+    task.filename = src
+    task.destination_path = dest
+    task.automated = True
+    task.replace_existing = True
+    task.save = True
+    AT.import_asset_tasks([task])
+    paths = list(task.imported_object_paths)
+    if not paths:
+        warn("import produced nothing for " + filename)
+        return None
+    asset = unreal.load_asset(paths[0])
+    if isinstance(asset, unreal.Texture2D):
+        if is_normal:
+            asset.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+            asset.set_editor_property("srgb", False)
+            asset.set_editor_property("flip_green_channel", False)
+        elif srgb is not None:
+            asset.set_editor_property("srgb", srgb)
+        asset.set_editor_property("address_x", unreal.TextureAddress.TA_WRAP)
+        asset.set_editor_property("address_y", unreal.TextureAddress.TA_WRAP)
+    if isinstance(asset, unreal.SoundWave):
+        asset.set_editor_property("looping", True)
+    EAL.save_loaded_asset(asset)
+    log("imported " + paths[0])
+    return asset
+
+
+def import_all():
+    stage("import raw assets")
+    tex = {}
+    tex["tile_d"] = import_file("T_PoolTile_D.png", TEX_PATH)
+    tex["tile_n"] = import_file("T_PoolTile_N.png", TEX_PATH, is_normal=True)
+    tex["deck_d"] = import_file("T_Deck_D.png", TEX_PATH)
+    tex["deck_n"] = import_file("T_Deck_N.png", TEX_PATH, is_normal=True)
+    tex["caustics"] = import_file("T_Caustics.png", TEX_PATH, srgb=False)
+    tex["grass_d"] = import_file("T_Grass_D.png", TEX_PATH)
+    tex["water_n"] = import_file("T_Water_N.png", TEX_PATH, is_normal=True)
+    import_file("S_AmbientSurface.wav", AUD_PATH)
+    import_file("S_AmbientUnderwater.wav", AUD_PATH)
+    return tex
+
+
+# --------------------------------------------------------------------------- 2. materials
+def new_material(name):
+    path = MAT_PATH + "/" + name
+    if EAL.does_asset_exist(path):
+        EAL.delete_asset(path)
+    mat = AT.create_asset(name, MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
+    return mat
+
+
+def node(mat, cls, x, y, **props):
+    n = MEL.create_material_expression(mat, cls, x, y)
+    for k, v in props.items():
+        n.set_editor_property(k, v)
+    return n
+
+
+def connect(a, a_out, b, b_in):
+    """connect with fallbacks for pin naming differences across engine versions"""
+    candidates = [b_in] if b_in else [""]
+    if b_in == "UVs":
+        candidates += ["Coordinates", "UV"]
+    if b_in == "Input":
+        candidates += [""]
+    if b_in == "":
+        candidates += ["Input", "A", "Coordinate"]
+    for c in candidates:
+        try:
+            if MEL.connect_material_expressions(a, a_out, b, c):
+                return True
+        except Exception as e:  # noqa
+            pass
+    warn("could not connect %s.%s -> %s.%s" % (a.get_name(), a_out, b.get_name(), b_in))
+    return False
+
+
+def connect_prop(a, a_out, prop):
+    if not MEL.connect_material_property(a, a_out, prop):
+        warn("could not connect %s -> %s" % (a.get_name(), prop))
+
+
+def finish(mat):
+    MEL.recompile_material(mat)
+    EAL.save_loaded_asset(mat)
+    log("material built: " + mat.get_path_name())
+
+
+def triplanar_sample(mat, texture, world_size_cm, x, y, is_normal=False):
+    """Returns a node whose output '' is the texture sampled with world-aligned UVs on the dominant axis."""
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, x - 900, y)
+    scale = 1.0 / float(world_size_cm)
+    samples = []
+    for i, (r, g, b) in enumerate([(True, True, False), (True, False, True), (False, True, True)]):  # XY, XZ, YZ
+        mask = node(mat, unreal.MaterialExpressionComponentMask, x - 700, y + i * 220, r=r, g=g, b=b, a=False)
+        connect(wp, "", mask, "Input")
+        mul = node(mat, unreal.MaterialExpressionMultiply, x - 550, y + i * 220, const_b=scale)
+        connect(mask, "", mul, "A")
+        ts = node(mat, unreal.MaterialExpressionTextureSample, x - 400, y + i * 220, texture=texture)
+        if is_normal:
+            ts.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        connect(mul, "", ts, "UVs")
+        samples.append(ts)
+    vn = node(mat, unreal.MaterialExpressionVertexNormalWS, x - 700, y + 700)
+    absn = node(mat, unreal.MaterialExpressionAbs, x - 550, y + 700)
+    connect(vn, "", absn, "Input")
+    mz = node(mat, unreal.MaterialExpressionComponentMask, x - 400, y + 700, r=False, g=False, b=True, a=False)
+    my = node(mat, unreal.MaterialExpressionComponentMask, x - 400, y + 800, r=False, g=True, b=False, a=False)
+    connect(absn, "", mz, "Input")
+    connect(absn, "", my, "Input")
+    # lerp(YZ, XZ, |ny|) then lerp(that, XY, |nz|)
+    l1 = node(mat, unreal.MaterialExpressionLinearInterpolate, x - 200, y + 300)
+    connect(samples[2], "RGB", l1, "A")
+    connect(samples[1], "RGB", l1, "B")
+    connect(my, "", l1, "Alpha")
+    l2 = node(mat, unreal.MaterialExpressionLinearInterpolate, x - 50, y + 150)
+    connect(l1, "", l2, "A")
+    connect(samples[0], "RGB", l2, "B")
+    connect(mz, "", l2, "Alpha")
+    return l2
+
+
+def build_tile_material(tex):
+    mat = new_material("M_PoolTile")
+    base = triplanar_sample(mat, tex["tile_d"], 100.0, -200, 0)
+    tint = node(mat, unreal.MaterialExpressionVectorParameter, -400, -300, parameter_name="Tint",
+                default_value=unreal.LinearColor(0.62, 0.86, 0.95, 1.0))
+    mul = node(mat, unreal.MaterialExpressionMultiply, -100, -150)
+    connect(base, "", mul, "A")
+    connect(tint, "", mul, "B")
+    connect_prop(mul, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if tex.get("tile_n"):
+        nrm = triplanar_sample(mat, tex["tile_n"], 100.0, -200, 1200, is_normal=True)
+        connect_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
+    rough = node(mat, unreal.MaterialExpressionScalarParameter, -400, 400, parameter_name="Roughness", default_value=0.22)
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    spec = node(mat, unreal.MaterialExpressionConstant, -400, 500, r=0.6)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
+def build_deck_material(tex):
+    mat = new_material("M_Deck")
+    base = triplanar_sample(mat, tex["deck_d"], 200.0, -200, 0)
+    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if tex.get("deck_n"):
+        nrm = triplanar_sample(mat, tex["deck_n"], 200.0, -200, 1200, is_normal=True)
+        connect_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
+    rough = node(mat, unreal.MaterialExpressionConstant, -400, 400, r=0.85)
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+    return mat
+
+
+def build_grass_material(tex):
+    mat = new_material("M_Grass")
+    base = triplanar_sample(mat, tex["grass_d"], 400.0, -200, 0)
+    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = node(mat, unreal.MaterialExpressionConstant, -400, 400, r=0.95)
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+    return mat
+
+
+def build_simple(name, color, roughness, metallic=0.0, specular=0.5):
+    mat = new_material(name)
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -400, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(*color))
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    r = node(mat, unreal.MaterialExpressionScalarParameter, -400, 200, parameter_name="Roughness", default_value=roughness)
+    connect_prop(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    m = node(mat, unreal.MaterialExpressionConstant, -400, 300, r=metallic)
+    connect_prop(m, "", unreal.MaterialProperty.MP_METALLIC)
+    s = node(mat, unreal.MaterialExpressionConstant, -400, 400, r=specular)
+    connect_prop(s, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
+def build_grate_material():
+    """dark grate with a fine world-space slot pattern faked through roughness/normal-free stripes"""
+    mat = new_material("M_Grate")
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1100, 0)
+    mask = node(mat, unreal.MaterialExpressionComponentMask, -900, 0, r=True, g=True, b=False, a=False)
+    connect(wp, "", mask, "Input")
+    mul = node(mat, unreal.MaterialExpressionMultiply, -750, 0, const_b=1.0 / 2.5)   # 2.5 cm slots
+    connect(mask, "", mul, "A")
+    frac = node(mat, unreal.MaterialExpressionFrac, -600, 0)
+    connect(mul, "", frac, "Input")
+    # slot = step-ish: (frac.x < 0.35 or frac.y < 0.35) -> dark
+    mx = node(mat, unreal.MaterialExpressionComponentMask, -450, -60, r=True, g=False, b=False, a=False)
+    my = node(mat, unreal.MaterialExpressionComponentMask, -450, 60, r=False, g=True, b=False, a=False)
+    connect(frac, "", mx, "Input")
+    connect(frac, "", my, "Input")
+    mn = node(mat, unreal.MaterialExpressionMin, -300, 0)
+    connect(mx, "", mn, "A")
+    connect(my, "", mn, "B")
+    pw = node(mat, unreal.MaterialExpressionPower, -150, 0, const_exponent=0.35)
+    connect(mn, "", pw, "Base")
+    tint = node(mat, unreal.MaterialExpressionConstant3Vector, -150, 150, constant=unreal.LinearColor(0.35, 0.36, 0.38, 1))
+    out = node(mat, unreal.MaterialExpressionMultiply, 0, 0)
+    connect(pw, "", out, "A")
+    connect(tint, "", out, "B")
+    connect_prop(out, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    r = node(mat, unreal.MaterialExpressionConstant, -150, 300, r=0.7)
+    connect_prop(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+    return mat
+
+
+def set_blendable_location(mat, want_after_tonemap=True):
+    names = (["BL_SCENE_COLOR_AFTER_TONEMAPPING", "BL_AFTER_TONEMAPPING"] if want_after_tonemap
+             else ["BL_SCENE_COLOR_BEFORE_BLOOM", "BL_BEFORE_TONEMAPPING"])
+    for n in names:
+        if hasattr(unreal.BlendableLocation, n):
+            mat.set_editor_property("blendable_location", getattr(unreal.BlendableLocation, n))
+            return
+    warn("no known BlendableLocation enum value found; leaving default")
+
+
+def build_underwater_pp(tex):
+    """tint + depth fog + animated caustics on up-facing surfaces below the waterline"""
+    mat = new_material("PP_Underwater")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    set_blendable_location(mat, True)
+
+    scene = node(mat, unreal.MaterialExpressionSceneTexture, -1400, -200,
+                 scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    depth = node(mat, unreal.MaterialExpressionSceneDepth, -1400, 200)
+
+    # --- fog factor: saturate(depth / FogDistance) with a soft power curve
+    fogdist = node(mat, unreal.MaterialExpressionScalarParameter, -1250, 300, parameter_name="FogDistance", default_value=2600.0)
+    div = node(mat, unreal.MaterialExpressionDivide, -1100, 200)
+    connect(depth, "", div, "A")
+    connect(fogdist, "", div, "B")
+    sat = node(mat, unreal.MaterialExpressionSaturate, -950, 200)
+    connect(div, "", sat, "Input")
+    fogpow = node(mat, unreal.MaterialExpressionPower, -800, 200, const_exponent=0.8)
+    connect(sat, "", fogpow, "Base")
+
+    # --- tinted scene colour
+    tint = node(mat, unreal.MaterialExpressionVectorParameter, -1250, -350, parameter_name="Tint",
+                default_value=unreal.LinearColor(0.70, 0.88, 1.0, 1.0))
+    # SceneTexture.Color is float4; VectorParameter's default pin is float3 (RGB). Mask to RGB first or the
+    # multiply fails to compile ("Arithmetic between types float4 and float3 are undefined").
+    scene_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1250, -200, r=True, g=True, b=True, a=False)
+    connect(scene, "Color", scene_rgb, "Input")
+    tinted = node(mat, unreal.MaterialExpressionMultiply, -1100, -250)
+    connect(scene_rgb, "", tinted, "A")
+    connect(tint, "", tinted, "B")
+
+    # --- caustics: two panned samples of the caustic texture on world XY, masked to up-facing pixels below the water
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1400, 600)
+    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1250, 600, r=True, g=True, b=False, a=False)
+    connect(wpos, "", wxy, "Input")
+    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1100, 560, const_b=1.0 / 260.0)
+    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1100, 700, const_b=1.0 / 190.0)
+    connect(wxy, "", uv1, "A")
+    connect(wxy, "", uv2, "A")
+    pan1 = node(mat, unreal.MaterialExpressionPanner, -950, 560, speed_x=0.035, speed_y=0.02)
+    pan2 = node(mat, unreal.MaterialExpressionPanner, -950, 700, speed_x=-0.025, speed_y=0.03)
+    connect(uv1, "", pan1, "Coordinate")
+    connect(uv2, "", pan2, "Coordinate")
+    c1 = node(mat, unreal.MaterialExpressionTextureSample, -800, 560, texture=tex["caustics"])
+    c2 = node(mat, unreal.MaterialExpressionTextureSample, -800, 700, texture=tex["caustics"])
+    for c in (c1, c2):
+        c.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    connect(pan1, "", c1, "UVs")
+    connect(pan2, "", c2, "UVs")
+    cmul = node(mat, unreal.MaterialExpressionMultiply, -650, 620)
+    connect(c1, "R", cmul, "A")
+    connect(c2, "R", cmul, "B")
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -650, 760, parameter_name="CausticStrength", default_value=0.9)
+    cstr = node(mat, unreal.MaterialExpressionMultiply, -500, 620)
+    connect(cmul, "", cstr, "A")
+    connect(strength, "", cstr, "B")
+
+    # up-facing mask from the GBuffer normal
+    wn = node(mat, unreal.MaterialExpressionSceneTexture, -1400, 900, scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL)
+    nz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 900, r=False, g=False, b=True, a=False)
+    connect(wn, "Color", nz, "Input")
+    nzs = node(mat, unreal.MaterialExpressionSaturate, -1100, 900)
+    connect(nz, "", nzs, "Input")
+    # below-water mask: saturate((WaterZ - worldZ) / 60)
+    wz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 1050, r=False, g=False, b=True, a=False)
+    connect(wpos, "", wz, "Input")
+    waterz = node(mat, unreal.MaterialExpressionScalarParameter, -1250, 1150, parameter_name="WaterZ", default_value=WATER_Z)
+    sub = node(mat, unreal.MaterialExpressionSubtract, -1100, 1080)
+    connect(waterz, "", sub, "A")
+    connect(wz, "", sub, "B")
+    subm = node(mat, unreal.MaterialExpressionMultiply, -950, 1080, const_b=1.0 / 60.0)
+    connect(sub, "", subm, "A")
+    below = node(mat, unreal.MaterialExpressionSaturate, -800, 1080)
+    connect(subm, "", below, "Input")
+    mask = node(mat, unreal.MaterialExpressionMultiply, -650, 950)
+    connect(nzs, "", mask, "A")
+    connect(below, "", mask, "B")
+    # fade caustics with distance (they're a near-field effect)
+    om = node(mat, unreal.MaterialExpressionOneMinus, -650, 250)
+    connect(fogpow, "", om, "Input")
+    mask2 = node(mat, unreal.MaterialExpressionMultiply, -500, 850)
+    connect(mask, "", mask2, "A")
+    connect(om, "", mask2, "B")
+    caus = node(mat, unreal.MaterialExpressionMultiply, -350, 700)
+    connect(cstr, "", caus, "A")
+    connect(mask2, "", caus, "B")
+    # caustic light is modulated by the scene colour so it looks like light on the surface, not paint
+    caus_col = node(mat, unreal.MaterialExpressionMultiply, -200, 500)
+    connect(caus, "", caus_col, "A")
+    connect(tinted, "", caus_col, "B")
+    lit = node(mat, unreal.MaterialExpressionAdd, -50, 0)
+    connect(tinted, "", lit, "A")
+    connect(caus_col, "", lit, "B")
+
+    # --- fog blend
+    fogcol = node(mat, unreal.MaterialExpressionVectorParameter, -200, 300, parameter_name="FogColor",
+                  default_value=unreal.LinearColor(0.09, 0.36, 0.52, 1.0))
+    lerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 150, 100)
+    connect(lit, "", lerp, "A")
+    connect(fogcol, "", lerp, "B")
+    connect(fogpow, "", lerp, "Alpha")
+    connect_prop(lerp, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+    return mat
+
+
+def build_water_material(tex):
+    """M_Water: translucent, two-sided pool surface that reads like real water from every angle.
+
+    WHY NOT A PLAIN FRESNEL. The old material drove opacity straight off a Schlick fresnel, and a
+    swimmer could read the lane lines the length of the pool. Schlick is right for how *bright* the
+    reflection is, but it is the wrong curve for how much you can *see through*: at 20 deg above the
+    surface it is still only ~0.14, so the floor stayed crisp. The real reason a swimmer at the
+    surface cannot see the pool floor is refraction, not reflection - Snell's law confines every ray
+    entering the water to within the 48.6 deg critical cone, so from an eye 15 cm up you can only
+    ever see floor within ~5-8 m of yourself, squeezed into a thin, wildly distorted band at the
+    horizon. Everything beyond that is *geometrically unreachable* and shows sky. UE's translucency
+    refraction is a screen-space UV offset and cannot model that at all, so the opacity curve has to
+    stand in for it.
+
+    So opacity is driven by a shaped view falloff instead:
+        c     = saturate(abs(dot(CameraVectorWS, N)))    # sin(elevation above the surface)
+        graze = 1 - pow(c, ViewFalloff)                  # 0 looking straight down/up, 1 at grazing
+    With ViewFalloff 1.2 that gives opacity 0.97 at 2 deg, 0.92 at 10 deg, 0.83 at 20 deg, 0.63 at
+    45 deg and OpacityMin (0.45) straight down - i.e. nearly opaque from a swimmer's eye, still
+    see-through from a top-down camera. `graze` also weights every reflection term, so the surface
+    that goes opaque goes opaque *into sky*, not into flat base colour.
+
+    REFLECTION. Not left to SSR / Lumen (translucency reflections are unreliable and would make the
+    look depend on scalability settings). The sky is emissive: the reflection vector's Z through a
+    horizon->zenith gradient, times ReflectMin..1 by `graze`. A very tight specular lobe on SunDir
+    (GlitterSharpness 300) adds the rippled sun glitter that hides what is below - it only shows
+    when you look up-sun, which is correct. SSR / HQ forward reflections stay enabled on top.
+
+    MURK. Base colour keeps the short DepthFade(250) shallow/deep tint; a second, much longer
+    DepthFade (MurkDistance) folds into opacity as opacity += (1-opacity)*murk. Depth *behind* the
+    plane is ~0 at the 5 cm wall edge, ~290 cm looking straight down at the 3 m floor and thousands
+    of cm at a grazing angle, so the deep floor dims, the far floor vanishes, and the shallow edge
+    at the wall stays clear.
+
+    BACK FACE (seen from below). TwoSidedSign branches the graph. The underside is the silvery
+    total-internal-reflection mirror the fpv reference describes: TirColor * TirStrength * graze,
+    plus a bright Snell's window - SnellColor * SnellStrength * pow(c, SnellPower) - concentrated
+    overhead. Opacity runs UnderOpacityUp (through the window) to UnderOpacityGrazing (TIR). The
+    water column tint is still PP_Underwater's job; this only handles the surface itself.
+
+    Every value is a Scalar/VectorParameter. There is no Python setter for a *base* material's
+    parameter defaults (unreal.MaterialEditingLibrary only exposes the getters plus the
+    set_material_instance_* family), so tune by editing the defaults here and calling
+    claude_dev_tools rebuild_level - it is ~9 s - or by hand in the material editor.
+    """
+    mat = new_material("M_Water")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    for prop, val in [("translucency_lighting_mode", "TLM_SURFACE_PER_PIXEL_LIGHTING"),
+                      ("refraction_method", "RM_INDEX_OF_REFRACTION")]:
+        try:
+            enum = unreal.TranslucencyLightingMode if prop.startswith("translucency") else unreal.RefractionMode
+            mat.set_editor_property(prop, getattr(enum, val))
+        except Exception as e:
+            warn("%s: %r" % (prop, e))
+    # Reflection-quality switches. Names differ between engine versions / renderers, so probe each
+    # one and log what actually took. On UE 5.8.2 all three below exist; there is NO per-material
+    # Lumen translucency-reflection flag (that lives on the post-process volume and the
+    # r.Lumen.TranslucencyReflections.* cvars), which is exactly why the sky and sun terms are
+    # emissive fallbacks rather than relying on real reflections.
+    for prop, val in [("screen_space_reflections", True),
+                      ("use_hq_forward_reflections", True),
+                      ("forward_blends_sky_light_cubemaps", True)]:
+        try:
+            mat.set_editor_property(prop, val)
+            log("M_Water: %s = %r" % (prop, val))
+        except Exception as e:
+            warn("M_Water: no property '%s' (%r)" % (prop, e))
+
+    # ----------------------------------------------------------------- ripple normal
+    # two panned samples on world XY (2 m / 1.37 m tiling), blended
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1900, 0)
+    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1750, 0, r=True, g=True, b=False, a=False)
+    connect(wpos, "", wxy, "Input")
+    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1600, -60, const_b=1.0 / 200.0)
+    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1600, 120, const_b=1.0 / 137.0)
+    connect(wxy, "", uv1, "A")
+    connect(wxy, "", uv2, "A")
+    pan1 = node(mat, unreal.MaterialExpressionPanner, -1450, -60, speed_x=0.02, speed_y=0.013)
+    pan2 = node(mat, unreal.MaterialExpressionPanner, -1450, 120, speed_x=-0.017, speed_y=0.022)
+    connect(uv1, "", pan1, "Coordinate")
+    connect(uv2, "", pan2, "Coordinate")
+    n1 = node(mat, unreal.MaterialExpressionTextureSample, -1300, -60, texture=tex["water_n"])
+    n2 = node(mat, unreal.MaterialExpressionTextureSample, -1300, 120, texture=tex["water_n"])
+    for n in (n1, n2):
+        n.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    connect(pan1, "", n1, "UVs")
+    connect(pan2, "", n2, "UVs")
+    # Blend the two layers as SLOPES, not as vectors. Adding two tangent-space normals and then
+    # subtracting (0,0,1) - what this material used to do - leaves Z at ~0.98 instead of ~0, so the
+    # closing Normalize crushed the XY back down and the ripple was invisible: measured, the final
+    # normal deviated by under a degree. Mask the summed XY, scale it, and append a fresh Z=1.
+    nadd = node(mat, unreal.MaterialExpressionAdd, -1100, 0)
+    connect(n1, "RGB", nadd, "A")
+    connect(n2, "RGB", nadd, "B")
+    nxy = node(mat, unreal.MaterialExpressionComponentMask, -950, 0, r=True, g=True, b=False, a=False)
+    connect(nadd, "", nxy, "Input")
+    # T_Water_N is a very gentle map (per-channel slope std ~0.015, peak ~0.15), so RippleStrength
+    # has to be >> 1 to make a pool that reads as "swum in". 2.5 gives roughly 8-12 deg facets.
+    nstr = node(mat, unreal.MaterialExpressionScalarParameter, -950, 150, parameter_name="RippleStrength", default_value=2.5)
+    nmul = node(mat, unreal.MaterialExpressionMultiply, -800, 0)
+    connect(nxy, "", nmul, "A")
+    connect(nstr, "", nmul, "B")
+    none = node(mat, unreal.MaterialExpressionConstant, -800, 150, r=1.0)
+    nfinal = node(mat, unreal.MaterialExpressionAppendVector, -650, 0)
+    connect(nmul, "", nfinal, "A")
+    connect(none, "", nfinal, "B")
+    nnorm = node(mat, unreal.MaterialExpressionNormalize, -500, 0)
+    connect(nfinal, "", nnorm, "VectorInput")
+    connect_prop(nnorm, "", unreal.MaterialProperty.MP_NORMAL)
+
+    # --- ripple magnitude, 0..1: |dx| + |dy| of the perturbation. Drives roughness break-up and the
+    # extra refraction bend on wave crests. The plane is flat, horizontal and unrotated, so its
+    # tangent basis is world-aligned and the tangent-space normal above doubles as the world normal
+    # for the vector maths below.
+    rabs = node(mat, unreal.MaterialExpressionAbs, -500, 300)
+    connect(nmul, "", rabs, "Input")
+    rmx = node(mat, unreal.MaterialExpressionComponentMask, -350, 260, r=True, g=False, b=False, a=False)
+    rmy = node(mat, unreal.MaterialExpressionComponentMask, -350, 360, r=False, g=True, b=False, a=False)
+    connect(rabs, "", rmx, "Input")
+    connect(rabs, "", rmy, "Input")
+    rsum = node(mat, unreal.MaterialExpressionAdd, -200, 300)
+    connect(rmx, "", rsum, "A")
+    connect(rmy, "", rsum, "B")
+    rgain = node(mat, unreal.MaterialExpressionMultiply, -60, 300, const_b=2.5)
+    connect(rsum, "", rgain, "A")
+    rmag = node(mat, unreal.MaterialExpressionSaturate, 80, 300)
+    connect(rgain, "", rmag, "Input")
+
+    # ----------------------------------------------------------------- view falloff (the whole trick)
+    # c = |dot(V, N)| = sin(elevation of the eye above the local wave facet). abs() rather than
+    # saturate() so the back face works from the same node: UE flips the shading normal there, but
+    # this maths uses our own unflipped world normal.
+    camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -650, 750)
+    dotvn = node(mat, unreal.MaterialExpressionDotProduct, -500, 780)
+    connect(camv, "", dotvn, "A")
+    connect(nnorm, "", dotvn, "B")
+    cabs = node(mat, unreal.MaterialExpressionAbs, -360, 780)
+    connect(dotvn, "", cabs, "Input")
+    cview = node(mat, unreal.MaterialExpressionSaturate, -230, 780)
+    connect(cabs, "", cview, "Input")
+    vfall = node(mat, unreal.MaterialExpressionScalarParameter, -230, 900, parameter_name="ViewFalloff", default_value=1.2)
+    vcurve = node(mat, unreal.MaterialExpressionPower, -90, 800, const_exponent=1.2)
+    connect(cview, "", vcurve, "Base")
+    connect(vfall, "", vcurve, "Exp")
+    graze = node(mat, unreal.MaterialExpressionOneMinus, 60, 800)
+    connect(vcurve, "", graze, "Input")
+    # reflection weight: never quite zero, so top-down water still glints
+    rmin = node(mat, unreal.MaterialExpressionScalarParameter, 60, 940, parameter_name="ReflectMin", default_value=0.02)
+    reflw = node(mat, unreal.MaterialExpressionLinearInterpolate, 200, 860, const_b=1.0)
+    connect(rmin, "", reflw, "A")
+    connect(graze, "", reflw, "Alpha")
+
+    # ----------------------------------------------------------------- reflection vector
+    # R = reflect(-V, N) = N*2(V.N) - V
+    dot2 = node(mat, unreal.MaterialExpressionMultiply, -360, 660, const_b=2.0)
+    connect(dotvn, "", dot2, "A")
+    nscl = node(mat, unreal.MaterialExpressionMultiply, -200, 640)
+    connect(nnorm, "", nscl, "A")
+    connect(dot2, "", nscl, "B")
+    refl = node(mat, unreal.MaterialExpressionSubtract, -50, 620)
+    connect(nscl, "", refl, "A")
+    connect(camv, "", refl, "B")
+
+    # --- sky gradient: R.z 0 (horizon, pale) -> 1 (zenith, deep), gated by the reflection weight
+    rz = node(mat, unreal.MaterialExpressionComponentMask, 100, 620, r=False, g=False, b=True, a=False)
+    connect(refl, "", rz, "Input")
+    rzs = node(mat, unreal.MaterialExpressionSaturate, 240, 620)
+    connect(rz, "", rzs, "Input")
+    skycurve = node(mat, unreal.MaterialExpressionPower, 380, 620, const_exponent=0.55)
+    connect(rzs, "", skycurve, "Base")
+    skyh = node(mat, unreal.MaterialExpressionVectorParameter, 240, 1080, parameter_name="SkyHorizonColor",
+                default_value=unreal.LinearColor(0.58, 0.74, 0.90, 1))
+    skyz = node(mat, unreal.MaterialExpressionVectorParameter, 240, 1200, parameter_name="SkyZenithColor",
+                default_value=unreal.LinearColor(0.13, 0.30, 0.66, 1))
+    skylerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 520, 1080)
+    connect(skyh, "", skylerp, "A")
+    connect(skyz, "", skylerp, "B")
+    connect(skycurve, "", skylerp, "Alpha")
+    skystr = node(mat, unreal.MaterialExpressionScalarParameter, 520, 1230, parameter_name="SkyStrength", default_value=1.6)
+    skymul = node(mat, unreal.MaterialExpressionMultiply, 660, 1100)
+    connect(skylerp, "", skymul, "A")
+    connect(skystr, "", skymul, "B")
+    skyfres = node(mat, unreal.MaterialExpressionMultiply, 800, 1100)
+    connect(skymul, "", skyfres, "A")
+    connect(reflw, "", skyfres, "B")
+
+    # --- sun glitter: pow(saturate(dot(R, SunDir)), GlitterSharpness) * GlitterStrength * SunColor.
+    # SunDir points *at* the sun: -forward of the level's DirectionalLight (pitch -48, yaw 35), so
+    # the glitter path only appears when the camera looks up-sun (yaw ~215 deg here).
+    sundir = node(mat, unreal.MaterialExpressionVectorParameter, 240, 1400, parameter_name="SunDir",
+                  default_value=unreal.LinearColor(-0.548, -0.384, 0.743, 1))
+    sunn = node(mat, unreal.MaterialExpressionNormalize, 400, 1400)
+    connect(sundir, "", sunn, "VectorInput")
+    sdot = node(mat, unreal.MaterialExpressionDotProduct, 540, 1400)
+    connect(refl, "", sdot, "A")
+    connect(sunn, "", sdot, "B")
+    ssat = node(mat, unreal.MaterialExpressionSaturate, 680, 1400)
+    connect(sdot, "", ssat, "Input")
+    gsharp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1520, parameter_name="GlitterSharpness", default_value=300.0)
+    spow = node(mat, unreal.MaterialExpressionPower, 820, 1400, const_exponent=300.0)
+    connect(ssat, "", spow, "Base")
+    connect(gsharp, "", spow, "Exp")
+    gstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 1540, parameter_name="GlitterStrength", default_value=3.0)
+    gmul = node(mat, unreal.MaterialExpressionMultiply, 960, 1400)
+    connect(spow, "", gmul, "A")
+    connect(gstr, "", gmul, "B")
+    # keep a little sparkle even looking straight down: lerp(0.15, 1, graze)
+    gvis = node(mat, unreal.MaterialExpressionLinearInterpolate, 960, 1550, const_a=0.15, const_b=1.0)
+    connect(graze, "", gvis, "Alpha")
+    gvm = node(mat, unreal.MaterialExpressionMultiply, 1100, 1450)
+    connect(gmul, "", gvm, "A")
+    connect(gvis, "", gvm, "B")
+    suncol = node(mat, unreal.MaterialExpressionVectorParameter, 1100, 1580, parameter_name="SunColor",
+                  default_value=unreal.LinearColor(1.0, 0.96, 0.88, 1))
+    gcol = node(mat, unreal.MaterialExpressionMultiply, 1240, 1490)
+    connect(gvm, "", gcol, "A")
+    connect(suncol, "", gcol, "B")
+
+    emis_front = node(mat, unreal.MaterialExpressionAdd, 1400, 1250)
+    connect(skyfres, "", emis_front, "A")
+    connect(gcol, "", emis_front, "B")
+
+    # ----------------------------------------------------------------- back face: TIR + Snell window
+    # window = pow(c, SnellPower): 1 straight up, ~0.2 at the 48.6 deg critical angle, 0 at grazing.
+    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=4.0)
+    window = node(mat, unreal.MaterialExpressionPower, 820, 1700, const_exponent=4.0)
+    connect(cview, "", window, "Base")
+    connect(snellp, "", window, "Exp")
+    tircol = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1950, parameter_name="TirColor",
+                  default_value=unreal.LinearColor(0.55, 0.78, 0.80, 1))
+    tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 2070, parameter_name="TirStrength", default_value=1.6)
+    tirf = node(mat, unreal.MaterialExpressionMultiply, 980, 1950)
+    connect(tircol, "", tirf, "A")
+    connect(graze, "", tirf, "B")
+    tirt = node(mat, unreal.MaterialExpressionMultiply, 1120, 1950)
+    connect(tirf, "", tirt, "A")
+    connect(tirstr, "", tirt, "B")
+    snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1700, parameter_name="SnellColor",
+                    default_value=unreal.LinearColor(0.62, 0.82, 0.98, 1))
+    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=2.4)
+    snellm = node(mat, unreal.MaterialExpressionMultiply, 1120, 1700)
+    connect(window, "", snellm, "A")
+    connect(snellcol, "", snellm, "B")
+    snellt = node(mat, unreal.MaterialExpressionMultiply, 1260, 1700)
+    connect(snellm, "", snellt, "A")
+    connect(snellstr, "", snellt, "B")
+    emis_back = node(mat, unreal.MaterialExpressionAdd, 1400, 1820)
+    connect(tirt, "", emis_back, "A")
+    connect(snellt, "", emis_back, "B")
+
+    # --- back-face mask: TwoSidedSign is +1 on the front, -1 on the back
+    tss = node(mat, unreal.MaterialExpressionTwoSidedSign, 1240, 450)
+    tssneg = node(mat, unreal.MaterialExpressionMultiply, 1380, 450, const_b=-1.0)
+    connect(tss, "", tssneg, "A")
+    backmask = node(mat, unreal.MaterialExpressionSaturate, 1520, 450)
+    connect(tssneg, "", backmask, "Input")
+
+    emis = node(mat, unreal.MaterialExpressionLinearInterpolate, 1700, 1500)
+    connect(emis_front, "", emis, "A")
+    connect(emis_back, "", emis, "B")
+    connect(backmask, "", emis, "Alpha")
+    connect_prop(emis, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+    # ----------------------------------------------------------------- base colour
+    shallow = node(mat, unreal.MaterialExpressionVectorParameter, -300, -500, parameter_name="ShallowColor",
+                   default_value=unreal.LinearColor(0.10, 0.45, 0.55, 1))
+    deep = node(mat, unreal.MaterialExpressionVectorParameter, -300, -380, parameter_name="DeepColor",
+                default_value=unreal.LinearColor(0.02, 0.16, 0.28, 1))
+    df = node(mat, unreal.MaterialExpressionDepthFade, -300, -250, fade_distance_default=250.0)
+    clerp = node(mat, unreal.MaterialExpressionLinearInterpolate, -60, -430)
+    connect(shallow, "", clerp, "A")
+    connect(deep, "", clerp, "B")
+    connect(df, "", clerp, "Alpha")
+    underbase = node(mat, unreal.MaterialExpressionVectorParameter, -60, -280, parameter_name="UnderBaseColor",
+                     default_value=unreal.LinearColor(0.30, 0.52, 0.55, 1))
+    basefinal = node(mat, unreal.MaterialExpressionLinearInterpolate, 180, -400)
+    connect(clerp, "", basefinal, "A")
+    connect(underbase, "", basefinal, "B")
+    connect(backmask, "", basefinal, "Alpha")
+    connect_prop(basefinal, "", unreal.MaterialProperty.MP_BASE_COLOR)
+
+    # ----------------------------------------------------------------- opacity
+    omin = node(mat, unreal.MaterialExpressionScalarParameter, 1240, -100, parameter_name="OpacityMin", default_value=0.45)
+    omax = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 0, parameter_name="OpacityMax", default_value=0.98)
+    olerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 1400, -60)
+    connect(omin, "", olerp, "A")
+    connect(omax, "", olerp, "B")
+    connect(graze, "", olerp, "Alpha")
+    # murk: a long DepthFade folded in as opacity += (1 - opacity) * murk. ~0 at the shallow wall
+    # edge, moderate looking straight down at the 3 m floor, near-total at grazing angles.
+    mdist = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 150, parameter_name="MurkDistance", default_value=900.0)
+    mfade = node(mat, unreal.MaterialExpressionDepthFade, 1400, 150, fade_distance_default=900.0)
+    connect(mdist, "", mfade, "FadeDistance")
+    mstr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 290, parameter_name="MurkStrength", default_value=0.75)
+    murk = node(mat, unreal.MaterialExpressionMultiply, 1560, 180)
+    connect(mfade, "", murk, "A")
+    connect(mstr, "", murk, "B")
+    oinv = node(mat, unreal.MaterialExpressionOneMinus, 1560, 20)
+    connect(olerp, "", oinv, "Input")
+    ogain = node(mat, unreal.MaterialExpressionMultiply, 1700, 80)
+    connect(oinv, "", ogain, "A")
+    connect(murk, "", ogain, "B")
+    oadd = node(mat, unreal.MaterialExpressionAdd, 1840, 0)
+    connect(olerp, "", oadd, "A")
+    connect(ogain, "", oadd, "B")
+    opfront = node(mat, unreal.MaterialExpressionSaturate, 1980, 0)
+    connect(oadd, "", opfront, "Input")
+
+    uopu = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 600, parameter_name="UnderOpacityUp", default_value=0.30)
+    uopg = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 700, parameter_name="UnderOpacityGrazing", default_value=0.99)
+    opback = node(mat, unreal.MaterialExpressionLinearInterpolate, 1860, 650)
+    connect(uopu, "", opback, "A")
+    connect(uopg, "", opback, "B")
+    connect(graze, "", opback, "Alpha")
+
+    opac = node(mat, unreal.MaterialExpressionLinearInterpolate, 2140, 300)
+    connect(opfront, "", opac, "A")
+    connect(opback, "", opac, "B")
+    connect(backmask, "", opac, "Alpha")
+    connect_prop(opac, "", unreal.MaterialProperty.MP_OPACITY)
+
+    # ----------------------------------------------------------------- roughness / specular / IOR
+    rbase = node(mat, unreal.MaterialExpressionScalarParameter, 240, 300, parameter_name="RoughnessBase", default_value=0.02)
+    rvar = node(mat, unreal.MaterialExpressionScalarParameter, 240, 400, parameter_name="RoughnessVariation", default_value=0.06)
+    rvm = node(mat, unreal.MaterialExpressionMultiply, 400, 340)
+    connect(rmag, "", rvm, "A")
+    connect(rvar, "", rvm, "B")
+    rough = node(mat, unreal.MaterialExpressionAdd, 540, 300)
+    connect(rbase, "", rough, "A")
+    connect(rvm, "", rough, "B")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+
+    spec = node(mat, unreal.MaterialExpressionConstant, 540, 440, r=1.0)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+
+    iorb = node(mat, unreal.MaterialExpressionScalarParameter, 240, 480, parameter_name="IOR", default_value=1.33)
+    rdist = node(mat, unreal.MaterialExpressionScalarParameter, 240, 560, parameter_name="RefractionDistortion", default_value=1.0)
+    rdm = node(mat, unreal.MaterialExpressionMultiply, 400, 520)
+    connect(rmag, "", rdm, "A")
+    connect(rdist, "", rdm, "B")
+    ior = node(mat, unreal.MaterialExpressionAdd, 540, 500)
+    connect(iorb, "", ior, "A")
+    connect(rdm, "", ior, "B")
+    try:
+        connect_prop(ior, "", unreal.MaterialProperty.MP_REFRACTION)
+    except Exception as e:
+        warn("refraction pin: %r" % e)
+    finish(mat)
+    return mat
+
+
+def build_materials(tex):
+    stage("materials")
+    mats = {}
+    for name, fn in [("tile", lambda: build_tile_material(tex)),
+                     ("deck", lambda: build_deck_material(tex)),
+                     ("grass", lambda: build_grass_material(tex)),
+                     ("plastic", lambda: build_simple("M_Plastic", (0.8, 0.8, 0.8, 1), 0.45)),
+                     ("puck", lambda: build_simple("M_Puck", (0.02, 0.02, 0.02, 1), 0.5)),
+                     ("metal", lambda: build_simple("M_Metal", (0.86, 0.87, 0.88, 1), 0.28, metallic=1.0)),
+                     ("courtline", lambda: build_simple("M_CourtLine", (0.95, 0.86, 0.08, 1), 0.30)),
+                     ("goal", lambda: build_simple("M_Goal", (0.05, 0.05, 0.06, 1), 0.35, metallic=0.6)),
+                     ("grate", build_grate_material),
+                     ("pp", lambda: build_underwater_pp(tex)),
+                     ("water", lambda: build_water_material(tex))]:
+        try:
+            mats[name] = fn()
+        except Exception as e:
+            warn("material '%s' failed: %r" % (name, e))
+            mats[name] = None
+    return mats
+
+
+# --------------------------------------------------------------------------- 3. level
+def spawn(cls, loc=(0, 0, 0), rot=(0, 0, 0), label=None):
+    """rot is (pitch, yaw, roll). NB: unreal.Rotator's positional order is (roll, pitch, yaw)."""
+    eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    a = eas.spawn_actor_from_class(cls, unreal.Vector(*loc), unreal.Rotator(roll=rot[2], pitch=rot[0], yaw=rot[1]))
+    if a and label:
+        a.set_actor_label(label)
+    return a
+
+
+# --------------------------------------------------------------------------- 3b. UWH court
+def build_uwh_court(mats):
+    """CMAS underwater-hockey playing area, laid out on the pool floor.
+
+    Numbers follow the CMAS International Rules for Underwater Hockey
+    (Vol.1 - Tournament Regulations / Playing Area):
+      * pitch 21-25 m long x 12-15 m wide (max size used here: 25 x 15 m),
+        water depth 2.0-3.65 m (this pool: 2.9 m),
+      * goal = 3 m trough centred on each goal line; goal volume is the box
+        3000 mm long x 120 mm (trough front-to-back) x 180 mm high, with a
+        ramp of the same 180 mm height in front of it (~300 mm total footprint),
+      * 3 m solid goal arc and 6 m dashed penalty arc, both centred on the
+        midpoint of the goal line, penalty spot on the apex of the 3 m arc,
+      * 1 m corner arcs, centre line and centre spot.
+    """
+    import math
+    stage("uwh court")
+
+    COURT_L, COURT_W = 2500.0, 1500.0            # 25 m x 15 m (CMAS maximum)
+    CX, CY = POOL_L * 0.5, POOL_W * 0.5          # 2500, 1250 - centred in the pool
+    X0, X1 = CX - COURT_L * 0.5, CX + COURT_L * 0.5     # 1250 .. 3750
+    Y0, Y1 = CY - COURT_W * 0.5, CY + COURT_W * 0.5     # 500 .. 2000
+
+    LINE_W, LINE_T = 5.0, 1.0                    # 5 cm wide, 1 cm thick tape
+    LINE_Z = FLOOR_Z + 0.5                       # line top at -299, clear of the floor
+    SPOT_D = 30.0                                # centre / penalty spot diameter
+
+    GOAL_LEN = 300.0                             # 3 m trough
+    GOAL_H = 18.0                                # 180 mm ramp crest and back plate
+    TROUGH_D = 12.0                              # 120 mm trough, front to back
+    RAMP_RUN = 18.0                              # 45 deg ramp -> ~300 mm footprint
+    PLATE_T = 3.0                                # 2 mm steel, thickened so it reads on screen
+
+    GOAL_ARC_R, PEN_ARC_R, CORNER_R = 300.0, 600.0, 100.0
+
+    cube = unreal.load_asset("/Engine/BasicShapes/Cube")
+    if cube is None:
+        warn("/Engine/BasicShapes/Cube missing; skipping the UWH court")
+        return 0
+    cyl = unreal.load_asset("/Engine/BasicShapes/Cylinder") or cube
+    line_mat = mats.get("courtline") or mats.get("plastic")
+    goal_mat = mats.get("goal") or mats.get("metal")
+    made = []
+
+    def piece(name, mesh, loc, rot, size, mat, collide):
+        a = spawn(unreal.StaticMeshActor, loc, rot, name)
+        if a is None:
+            warn("UWH: could not spawn " + name)
+            return None
+        c = a.get_component_by_class(unreal.StaticMeshComponent)
+        c.set_mobility(unreal.ComponentMobility.STATIC)
+        c.set_static_mesh(mesh)
+        a.set_actor_scale3d(unreal.Vector(size[0] / 100.0, size[1] / 100.0, size[2] / 100.0))
+        if mat:
+            c.set_material(0, mat)
+        if not collide:
+            try:
+                c.set_collision_profile_name("NoCollision")
+            except Exception as e:
+                warn("UWH: collision profile on %s: %r" % (name, e))
+        a.set_folder_path("UWH")
+        made.append(a)
+        return a
+
+    def line(name, lx, ly, length, yaw):
+        piece(name, cube, (lx, ly, LINE_Z), (0, yaw, 0), (length, LINE_W, LINE_T), line_mat, False)
+
+    def spot(name, sx, sy):
+        piece(name, cyl, (sx, sy, LINE_Z), (0, 0, 0), (SPOT_D, SPOT_D, LINE_T), line_mat, False)
+
+    def arc(name, ax, ay, r, a0, a1, segments, dashed=False):
+        step = (a1 - a0) / float(segments)
+        chord = 2.0 * r * math.sin(math.radians(abs(step)) * 0.5) + LINE_W
+        for i in range(segments):
+            if dashed and i % 2:
+                continue
+            th = math.radians(a0 + step * (i + 0.5))
+            line("%s_%02d" % (name, i), ax + r * math.cos(th), ay + r * math.sin(th),
+                 chord, math.degrees(th) + 90.0)
+
+    # --- boundary, centre line and centre spot
+    line("UWH_Line_S", CX, Y0, COURT_L, 0.0)
+    line("UWH_Line_N", CX, Y1, COURT_L, 0.0)
+    line("UWH_Line_W", X0, CY, COURT_W, 90.0)
+    line("UWH_Line_E", X1, CY, COURT_W, 90.0)
+    line("UWH_Line_Centre", CX, CY, COURT_W, 90.0)
+    spot("UWH_Spot_Centre", CX, CY)
+
+    # --- goal (3 m, solid) and penalty (6 m, dashed) arcs off each goal line
+    for tag, gx, base, inward in (("W", X0, 0.0, 1.0), ("E", X1, 180.0, -1.0)):
+        arc("UWH_Arc3m_" + tag, gx, CY, GOAL_ARC_R, base - 90.0, base + 90.0, 12)
+        arc("UWH_Arc6m_" + tag, gx, CY, PEN_ARC_R, base - 90.0, base + 90.0, 18, dashed=True)
+        spot("UWH_Spot_Penalty_" + tag, gx + inward * GOAL_ARC_R, CY)
+
+    # --- 1 m corner arcs
+    for tag, ax, ay, a0 in (("SW", X0, Y0, 0.0), ("NW", X0, Y1, -90.0),
+                            ("SE", X1, Y0, 90.0), ("NE", X1, Y1, 180.0)):
+        arc("UWH_Corner_" + tag, ax, ay, CORNER_R, a0, a0 + 90.0, 4)
+
+    # --- the two goals: ramp up from the goal line, drop into the trough, back plate
+    ramp_ang = math.degrees(math.atan2(GOAL_H, RAMP_RUN))       # 45 deg
+    ramp_len = math.hypot(GOAL_H, RAMP_RUN)
+    for tag, gx, s in (("West", X0, -1.0), ("East", X1, 1.0)):   # s = outward (away from centre)
+        yaw = 0.0 if s > 0 else 180.0
+        nx = -s * math.sin(math.radians(ramp_ang))               # ramp surface normal
+        nz = math.cos(math.radians(ramp_ang))
+        piece("UWH_Goal_%s_Ramp" % tag, cube,
+              (gx + s * RAMP_RUN * 0.5 - nx * PLATE_T * 0.5, CY,
+               FLOOR_Z + GOAL_H * 0.5 - nz * PLATE_T * 0.5),
+              (ramp_ang, yaw, 0.0), (ramp_len, GOAL_LEN, PLATE_T), goal_mat, True)
+        piece("UWH_Goal_%s_Lip" % tag, cube,
+              (gx + s * (RAMP_RUN + PLATE_T * 0.5), CY, FLOOR_Z + GOAL_H * 0.5),
+              (0.0, 0.0, 0.0), (PLATE_T, GOAL_LEN, GOAL_H), goal_mat, True)
+        piece("UWH_Goal_%s_Trough" % tag, cube,
+              (gx + s * (RAMP_RUN + PLATE_T + TROUGH_D * 0.5), CY, FLOOR_Z + PLATE_T * 0.5),
+              (0.0, 0.0, 0.0), (TROUGH_D, GOAL_LEN, PLATE_T), goal_mat, True)
+        piece("UWH_Goal_%s_Back" % tag, cube,
+              (gx + s * (RAMP_RUN + PLATE_T + TROUGH_D + PLATE_T * 0.5), CY, FLOOR_Z + GOAL_H * 0.5),
+              (0.0, 0.0, 0.0), (PLATE_T, GOAL_LEN, GOAL_H), goal_mat, True)
+        for side, sy in (("L", -1.0), ("R", 1.0)):
+            piece("UWH_Goal_%s_End%s" % (tag, side), cube,
+                  (gx + s * (RAMP_RUN + PLATE_T + TROUGH_D * 0.5), CY + sy * (GOAL_LEN + PLATE_T) * 0.5,
+                   FLOOR_Z + GOAL_H * 0.5),
+                  (0.0, 0.0, 0.0), (TROUGH_D + PLATE_T * 2.0, PLATE_T, GOAL_H), goal_mat, True)
+
+    # --- kerb barrier round the pitch. CMAS bounds the pitch on the sides by the pool walls OR a
+    # barrier; this pool is 25 m wide, so a 40 cm kerb (BlockAll) runs along the two side lines and
+    # across both ends just behind the goal troughs (the trough back plate sits at X0 - 36 / X1 + 36;
+    # the kerb inner face is at 1214 / 3786). Swimmers on the bottom collide with it and have to
+    # rise to cross; the puck is clamped to the same box by ASnorkelerGameMode::ArenaBounds.
+    KERB_H, KERB_T = 40.0, 8.0
+    kerb_mat = goal_mat
+    KX0, KX1 = X0 - 36.0, X1 + 36.0                               # 1214 .. 3786 (inner faces)
+    for tag, ky in (("South", Y0), ("North", Y1)):
+        sgn = -1.0 if tag == "South" else 1.0
+        piece("UWH_Kerb_%s" % tag, cube, ((KX0 + KX1) * 0.5, ky + sgn * KERB_T * 0.5, FLOOR_Z + KERB_H * 0.5),
+              (0.0, 0.0, 0.0), (KX1 - KX0 + KERB_T * 2.0, KERB_T, KERB_H), kerb_mat, True)
+    for tag, kx, sgn in (("West", KX0, -1.0), ("East", KX1, 1.0)):
+        piece("UWH_Kerb_%s" % tag, cube, (kx + sgn * KERB_T * 0.5, CY, FLOOR_Z + KERB_H * 0.5),
+              (0.0, 0.0, 0.0), (KERB_T, Y1 - Y0, KERB_H), kerb_mat, True)
+
+    # --- scoring volumes inside the two goal troughs (C++ AUwhGoalActor)
+    # The goal footprint runs 34.5 cm outward from each goal line (ramp + lip + trough + back
+    # plate), so its centre is 17.25 cm outside the line: West 1232.75, East 3767.25.
+    # TriggerExtent (17, 150, 12) = that depth, the 3 m width, and ~24 cm up off the floor.
+    GOAL_TRIG_INSET = 17.25
+    GOAL_TRIG_EXTENT = (17.0, 150.0, 12.0)
+    if hasattr(unreal, "UwhGoalActor"):
+        for tag, gx, s, team in (("West", X0, -1.0, "WHITE"), ("East", X1, 1.0, "BLACK")):
+            g = spawn(unreal.UwhGoalActor,
+                      (gx + s * GOAL_TRIG_INSET, CY, FLOOR_Z + GOAL_TRIG_EXTENT[2]),
+                      (0, 0, 0), "UWH_GoalTrigger_" + tag)
+            if g is None:
+                warn("UWH: could not spawn the %s goal trigger" % tag)
+                continue
+            try:
+                g.set_editor_property("trigger_extent", unreal.Vector(*GOAL_TRIG_EXTENT))
+            except Exception as e:
+                warn("UWH: trigger_extent on %s: %r" % (tag, e))
+            try:
+                # If UHT ever spells the enum differently, the warning below prints the real names.
+                g.set_editor_property("defending_team", getattr(unreal.UwhTeam, team))
+            except Exception as e:
+                names = [n for n in dir(getattr(unreal, "UwhTeam", object)) if not n.startswith("_")]
+                warn("UWH: defending_team on %s: %r (unreal.UwhTeam has %s)" % (tag, e, names))
+            g.set_folder_path("UWH")
+            made.append(g)
+    else:
+        warn("unreal.UwhGoalActor not available (C++ not compiled?); skipping the goal triggers")
+
+    log("UWH court: %d actors; court X %.0f..%.0f  Y %.0f..%.0f  goals at X=%.0f / %.0f"
+        % (len(made), X0, X1, Y0, Y1, X0, X1))
+    return len(made)
+
+
+def build_level(mats):
+    stage("level")
+    les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    full = MAP_PATH + "/" + MAP_NAME
+    if EAL.does_asset_exist(full):
+        # Reuse the existing map: deleting a map that is (or was) loaded fails silently in-editor and
+        # new_level() then leaves the editor on a scratch Untitled world, so nothing gets saved.
+        if not les.load_level(full):
+            raise RuntimeError("could not load existing level " + full)
+        eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        old_actors = [a for a in eas.get_all_level_actors() if a]
+        for a in old_actors:
+            eas.destroy_actor(a)
+        log("cleared %d actors from existing %s" % (len(old_actors), full))
+    else:
+        if not les.new_level(full):
+            raise RuntimeError("could not create level " + full)
+
+    cx, cy = POOL_L * 0.5, POOL_W * 0.5
+
+    # --- sky & light
+    sun = spawn(unreal.DirectionalLight, (0, 0, 800), (-48, 35, 0), "Sun")
+    lc = sun.get_component_by_class(unreal.DirectionalLightComponent)
+    lc.set_editor_property("intensity", 10.0)
+    lc.set_editor_property("light_color", unreal.Color(r=255, g=244, b=228, a=255))
+    lc.set_editor_property("atmosphere_sun_light", True)
+    lc.set_editor_property("cast_volumetric_shadow", True)
+    try:
+        lc.set_editor_property("light_source_angle", 0.6)
+        lc.set_editor_property("dynamic_shadow_cascades", 4)
+        lc.set_editor_property("dynamic_shadow_distance_movable_light", 12000.0)
+    except Exception:
+        pass
+
+    spawn(unreal.SkyAtmosphere, (0, 0, 0), label="SkyAtmosphere")
+    sky = spawn(unreal.SkyLight, (0, 0, 500), label="SkyLight")
+    skc = sky.get_component_by_class(unreal.SkyLightComponent)
+    skc.set_editor_property("real_time_capture", True)
+    skc.set_editor_property("intensity", 1.0)
+    spawn(unreal.VolumetricCloud, (0, 0, 0), label="VolumetricCloud")
+    fog = spawn(unreal.ExponentialHeightFog, (0, 0, -200), label="HeightFog")
+    fc = fog.get_component_by_class(unreal.ExponentialHeightFogComponent)
+    fc.set_editor_property("fog_density", 0.004)
+    fc.set_editor_property("fog_height_falloff", 0.15)
+    fc.set_editor_property("start_distance", 3000.0)
+    try:
+        fc.set_editor_property("volumetric_fog", True)
+        fc.set_editor_property("volumetric_fog_scattering_distribution", 0.4)
+        fc.set_editor_property("volumetric_fog_extinction_scale", 0.6)
+    except Exception:
+        pass
+
+    ppv = spawn(unreal.PostProcessVolume, (cx, cy, 0), label="GlobalPostProcess")
+    ppv.set_editor_property("unbound", True)
+    s = ppv.get_editor_property("settings")
+    s.set_editor_property("override_auto_exposure_min_brightness", True)
+    s.set_editor_property("auto_exposure_min_brightness", 0.8)
+    s.set_editor_property("override_auto_exposure_max_brightness", True)
+    s.set_editor_property("auto_exposure_max_brightness", 6.0)
+    s.set_editor_property("override_bloom_intensity", True)
+    s.set_editor_property("bloom_intensity", 0.35)
+    try:
+        s.set_editor_property("override_reflection_method", True)
+        s.set_editor_property("reflection_method", unreal.ReflectionMethod.LUMEN)
+        s.set_editor_property("override_dynamic_global_illumination_method", True)
+        s.set_editor_property("dynamic_global_illumination_method", unreal.DynamicGlobalIlluminationMethod.LUMEN)
+        s.set_editor_property("override_lumen_reflection_quality", True)
+        s.set_editor_property("lumen_reflection_quality", 1.5)
+    except Exception as e:
+        warn("lumen pp settings: %r" % e)
+    ppv.set_editor_property("settings", s)
+
+    # --- ground: four grass strips around the deck footprint (a single plane would cover the basin)
+    E = 20000.0
+    x0, x1 = -DECK_W - 30, POOL_L + DECK_W + 30
+    y0, y1 = -DECK_W - 30, POOL_W + DECK_W + 30
+    strips = [("Ground_S", (x0 - E + x1 + E) / 2, (-E + y0) / 2, (x1 + E) - (x0 - E), y0 + E),
+              ("Ground_N", (x0 - E + x1 + E) / 2, (y1 + E) / 2, (x1 + E) - (x0 - E), E - y1),
+              ("Ground_W", (x0 - E + x0) / 2, (y0 + y1) / 2, E, y1 - y0),
+              ("Ground_E", (x1 + E + x1) / 2, (y0 + y1) / 2, E, y1 - y0)]
+    for name, gx, gy, sx, sy in strips:
+        ground = spawn(unreal.StaticMeshActor, (gx, gy, -DECK_THICK), label=name)
+        gmc = ground.get_component_by_class(unreal.StaticMeshComponent)
+        gmc.set_mobility(unreal.ComponentMobility.STATIC)
+        gmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Plane"))
+        ground.set_actor_scale3d(unreal.Vector(sx / 100.0, sy / 100.0, 1))
+        if mats.get("grass"):
+            gmc.set_material(0, mats["grass"])
+        ground.set_folder_path("Environment")
+
+    # --- the pool itself
+    pool = spawn(unreal.OlympicPoolActor, (0, 0, 0), label="OlympicPool")
+    for prop, key in [("tile_material", "tile"), ("deck_material", "deck"), ("plastic_material", "plastic"),
+                      ("metal_material", "metal"), ("grate_material", "grate")]:
+        if mats.get(key):
+            pool.set_editor_property(prop, mats[key])
+    # No lane ropes over the underwater-hockey court (X 1250..3750): a real UWH pitch has them
+    # pulled. The properties only exist once the C++ has been rebuilt, hence the try/except.
+    for prop, value in (("lane_rope_gap_min_x", COURT_X0), ("lane_rope_gap_max_x", COURT_X1)):
+        try:
+            pool.set_editor_property(prop, value)
+        except Exception as e:
+            warn("%s: %r (rebuild the C++ with setup.bat)" % (prop, e))
+    try:
+        pool.rebuild()
+    except Exception as e:
+        warn("pool.rebuild(): %r" % e)
+
+    # --- underwater-hockey puck, resting on the floor at mid-pool
+    if hasattr(unreal, "PuckActor"):
+        puck = spawn(unreal.PuckActor, (cx, cy, FLOOR_Z + 1.5), label="Puck")
+        if puck and mats.get("puck"):
+            try:
+                puck.set_editor_property("puck_material", mats["puck"])
+            except Exception as e:
+                warn("puck material: %r" % e)
+    else:
+        warn("unreal.PuckActor not available (C++ not compiled?); skipping the puck")
+
+    # --- CMAS underwater-hockey court on the pool floor
+    try:
+        build_uwh_court(mats)
+    except Exception as e:
+        warn("UWH court failed: %r" % e)
+
+    # --- water
+    water_ok = False
+    if USE_WATER_PLUGIN:
+        try:
+            water_ok = build_water_plugin_lake(mats)
+        except Exception as e:
+            warn("Water plugin lake failed: %r" % e)
+    if not water_ok:
+        wp = spawn(unreal.StaticMeshActor, (cx, cy, WATER_Z), label="PoolWater")
+        wmc = wp.get_component_by_class(unreal.StaticMeshComponent)
+        wmc.set_mobility(unreal.ComponentMobility.STATIC)
+        wmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Plane"))
+        wp.set_actor_scale3d(unreal.Vector((POOL_L - 4.0) / 100.0, (POOL_W - 4.0) / 100.0, 1))
+        # the swimmer's capsule must pass through the surface: kill collision every way the editor serialises it
+        for fn in (lambda: wmc.set_collision_profile_name("NoCollision"),
+                   lambda: wmc.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION),
+                   lambda: wmc.set_collision_response_to_all_channels(unreal.CollisionResponseType.ECR_IGNORE),
+                   lambda: wmc.set_editor_property("generate_overlap_events", False)):
+            try:
+                fn()
+            except Exception as e:
+                warn("water collision setup step failed: %r" % e)
+        wmc.set_cast_shadow(False)
+        if mats.get("water"):
+            wmc.set_material(0, mats["water"])
+
+    # --- player start: team White, in the water against the west end wall, facing the centre (+X).
+    # Z = water surface (-10) - SurfaceFloatDepth (55); ASnorkelerCharacter::BeginPlay puts the
+    # movement component straight into the Surface swim state when it spawns inside the basin.
+    # X=140, matching ASnorkelerGameMode::WallInset: at X=60 the camera boom collapsed against
+    # the end wall and the view ended up inside the swimmer's torso.
+    # Y = cy + 125 (1375, the centre of lane 5), not cy: the pool centre line is exactly under
+    # lane rope 5, which runs through the swimmer in the start shot. Matches
+    # ASnorkelerGameMode::GetTeamStartLocation.
+    # Against the arena end wall (kerb inner face 1214 + ArenaWallInset 150), inside the pitch.
+    spawn(unreal.PlayerStart, (1364, cy + 125.0, -65), (0, 0, 0), "PlayerStart")
+
+    if not les.save_current_level():
+        raise RuntimeError("save_current_level() failed for " + full)
+    log("level saved: " + full)
+    return full
+
+
+DECK_THICK = 20.0
+DECK_W = 600.0   # must match AOlympicPoolActor::DeckWidth
+
+
+def build_water_plugin_lake(mats):
+    if not hasattr(unreal, "WaterBodyLake"):
+        warn("Water plugin classes not available (plugin disabled?)")
+        return False
+    cx, cy = POOL_L * 0.5, POOL_W * 0.5
+
+    zone = spawn(unreal.WaterZone, (cx, cy, WATER_Z), label="WaterZone")
+    try:
+        zone.set_editor_property("zone_extent", unreal.Vector2D(POOL_L + 4000, POOL_W + 4000))
+    except Exception as e:
+        warn("zone_extent: %r" % e)
+
+    lake = spawn(unreal.WaterBodyLake, (cx, cy, WATER_Z), label="PoolWater")
+    spline = None
+    for getter in ("get_water_spline",):
+        if hasattr(lake, getter):
+            spline = getattr(lake, getter)()
+            break
+    if spline is None:
+        spline = lake.get_component_by_class(unreal.WaterSplineComponent)
+    if spline is None:
+        warn("no water spline on the lake actor")
+        return False
+
+    hx, hy = POOL_L * 0.5 - 2.0, POOL_W * 0.5 - 2.0   # tuck 2 cm inside the tile walls
+    pts = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+    spline.clear_spline_points(False)
+    for (x, y) in pts:
+        spline.add_spline_point(unreal.Vector(x, y, 0), unreal.SplineCoordinateSpace.LOCAL, False)
+    for i in range(len(pts)):
+        try:
+            spline.set_spline_point_type(i, unreal.SplinePointType.LINEAR, False)
+        except Exception:
+            pass
+    spline.set_closed_loop(True, False)
+    spline.update_spline()
+
+    wbc = None
+    if hasattr(lake, "get_water_body_component"):
+        wbc = lake.get_water_body_component()
+    if wbc is None:
+        wbc = lake.get_component_by_class(unreal.WaterBodyComponent)
+    if wbc:
+        # we drive our own underwater look from the character camera
+        try:
+            wbc.set_editor_property("underwater_post_process_material", None)
+        except Exception:
+            pass
+        try:
+            wbc.set_editor_property("affects_landscape", False)
+        except Exception:
+            pass
+        for fn in ("update_all", "on_water_body_changed"):
+            if hasattr(wbc, fn):
+                try:
+                    getattr(wbc, fn)(True) if fn == "update_all" else getattr(wbc, fn)(True, False)
+                except Exception:
+                    try:
+                        getattr(wbc, fn)()
+                    except Exception:
+                        pass
+    # nudging the transform reliably triggers the water body to regenerate its mesh in-editor
+    lake.set_actor_location(unreal.Vector(cx, cy, WATER_Z + 0.01), False, False)
+    lake.set_actor_location(unreal.Vector(cx, cy, WATER_Z), False, False)
+    log("Water plugin lake placed")
+    return True
+
+
+# --------------------------------------------------------------------------- 4. project defaults
+def set_default_map(full):
+    ini = os.path.join(PROJECT_DIR, "Config", "DefaultEngine.ini")
+    try:
+        txt = open(ini, "r", encoding="utf-8").read() if os.path.exists(ini) else ""
+        lines = [l for l in txt.splitlines() if not (l.startswith("GameDefaultMap=") or l.startswith("EditorStartupMap=") or l.startswith("GlobalDefaultGameMode="))]
+        block = "[/Script/EngineSettings.GameMapsSettings]"
+        if block in lines:
+            i = lines.index(block) + 1
+            lines[i:i] = ["GameDefaultMap=%s.%s" % (full, MAP_NAME), "EditorStartupMap=%s.%s" % (full, MAP_NAME),
+                          "GlobalDefaultGameMode=/Script/PoolSnorkeler.SnorkelerGameMode"]
+        else:
+            lines += ["", block, "GameDefaultMap=%s.%s" % (full, MAP_NAME), "EditorStartupMap=%s.%s" % (full, MAP_NAME),
+                      "GlobalDefaultGameMode=/Script/PoolSnorkeler.SnorkelerGameMode"]
+        open(ini, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+        log("DefaultEngine.ini updated with default map + game mode")
+    except Exception as e:
+        warn("could not update DefaultEngine.ini: %r" % e)
+
+
+def main():
+    tex = import_all()
+    mats = build_materials(tex)
+    full = build_level(mats)
+    set_default_map(full)
+    EAL.save_directory("/Game/Pool", only_if_is_dirty=False, recursive=True)
+    stage("done - open %s and press Play" % full)
+
+
+if __name__ == "__main__" or True:
+    main()
