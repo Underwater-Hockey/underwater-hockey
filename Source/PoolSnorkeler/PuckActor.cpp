@@ -136,11 +136,34 @@ bool APuckActor::IsCarriable() const
 bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 {
 	if (!IsCarriable()) { return false; }
+	const UWorld* World = GetWorld();
+
+	// Match phase (docs/referees.md): while play is live only a PLAYER may pick the puck up - a
+	// water referee never does; during the dead ball after a goal nobody may, except the referee
+	// bringing it back to the centre spot, and only in the PuckReturn phase.
+	if (Who && World)
+	{
+		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			const EUwhMatchPhase Phase = GM->GetMatchPhase();
+			if (Who->bReferee)
+			{
+				// ...and only until it has been placed: once it sits on the centre spot the referee
+				// swimming off to its restart spot must not scoop it straight back up (it did - the
+				// puck rode along and was dropped a metre off the spot when the referee surfaced).
+				if (Phase != EUwhMatchPhase::PuckReturn || GM->IsPuckPlaced()) { return false; }
+			}
+			else if (Phase != EUwhMatchPhase::Playing)
+			{
+				return false;
+			}
+		}
+	}
+
 	// The player it was just taken from has to work for it again rather than grabbing it back the
 	// moment the thief loses it.
 	if (Who && Who == StealVictim.Get())
 	{
-		const UWorld* World = GetWorld();
 		if (World && World->GetTimeSeconds() < StealProtectUntil) { return false; }
 	}
 	return true;

@@ -27,8 +27,8 @@ def close(a, b, tol=1e-6):
 
 
 # ---- synthetic run -------------------------------------------------------------------------------
-def _pawn(n, team, x, y, swim=2, carry=0, state='Position', detail='Position(LF)', pos='LF', ai=True):
-    return dict(n=n, team=team, ai=ai, x=x, y=y, z=-260, swim=swim, breath=0.8, speed=100, carry=carry,
+def _pawn(n, team, x, y, swim=2, carry=0, state='Position', detail='Position(LF)', pos='LF', ai=True, z=-260):
+    return dict(n=n, team=team, ai=ai, x=x, y=y, z=z, swim=swim, breath=0.8, speed=100, carry=carry,
                 state=state, detail=detail, pos=pos, blade=100.0)
 
 
@@ -101,6 +101,310 @@ def test_synthetic():
     assert 'white_LF_ahead' not in m           # W1 never in Position(...)
     assert close(m['sim_per_wall'], 12.0)
     json.dumps(m)                                # everything is JSON-serialisable
+
+
+# ---- synthetic run with three referees and one full restart --------------------------------------
+REF_SPOTS = {'Ref-1': (1750.0, 700.0), 'Ref-2': (3250.0, 700.0), 'Ref-3': (2500.0, 1940.0)}
+REF_POS = {'Ref-1': 'West', 'Ref-2': 'East', 'Ref-3': 'Side'}
+REF_R = 450.0
+
+
+def _ref(n, x, y, swim=2, state='Cover', detail=None, z=-260):
+    return dict(n=n, team='REF', ai=True, x=x, y=y, z=z, swim=swim, breath=0.9, speed=80, carry=0,
+                state=state, detail=detail or ('%s(hold)' % state), pos=REF_POS[n], blade=0.0)
+
+
+def _refs_around(px, py, bearings, **kw):
+    out = []
+    for n, b in zip(('Ref-1', 'Ref-2', 'Ref-3'), bearings):
+        a = math.radians(b)
+        out.append(_ref(n, px + REF_R * math.cos(a), py + REF_R * math.sin(a), **kw))
+    return out
+
+
+def referee_run():
+    """10 Hz, 45 rows, 4.4 s.  Ready 0.0-0.4 (kickoff, everybody on the walls) | Playing 0.5-1.4 (W1 carries from
+    X 3600 at +100 cm/s) | GoalSignal 1.5-1.9 (score 1-0, puck in the East trough) | PuckReturn 2.0-2.9 (Ref-2 carries
+    it, puck within 60 cm of the centre spot from t 2.5) | Ready 3.0-3.4 (4 of 6 players inside 200 cm of their wall
+    at 3.4) | Playing 3.5-4.4 (loose - one row even says the carrier is Ref-2 - then W2 picks up at 4.0).
+    Referees: perfect 120-degree triangle at 450 cm in the first Playing block (Ref-3 breathing at the surface),
+    a 30/60/270 triangle that does not contain the puck in the second (Ref-3 still 'ToSpot' in its first row).
+    During the dead ball every pawn sits ON the puck, is at the surface and is in ReturnToWall, so any leak of a dead
+    sample into a play metric shows up."""
+    rows = []
+
+    def players_live_a(px, py, t):
+        return [
+            _pawn('W1', 'WHITE', px - 20, py, carry=1, state='AttackGoal', detail='AttackGoal(pressing)', pos='CF'),
+            _pawn('W2', 'WHITE', px + 300, py, pos='CF', detail='Position(CF)'),
+            _pawn('W3', 'WHITE', px - 400, py, swim=(1 if t >= 1.0 else 2), pos='LB', detail='Position(LB)'),
+            _pawn('B1', 'BLACK', px + 100, py, state='Steal', detail='Steal(press)', pos='LB'),
+            _pawn('B2', 'BLACK', px - 1800, py, swim=1, state='BreatheUp', detail='BreatheUp(recovering)', pos='CB'),
+            _pawn('B3', 'BLACK', px - 1500, py, swim=1, state='BreatheUp', detail='BreatheUp(recovering)', pos='RB'),
+        ]
+
+    def players_live_b(px, py, t):
+        return [
+            _pawn('W1', 'WHITE', 1400, 1250, state='ChasePuck', detail='ChasePuck(claim)', pos='CF'),
+            _pawn('W2', 'WHITE', px - 20, py, carry=int(t >= 4.0), pos='CF', detail='Position(CF)'),
+            _pawn('W3', 'WHITE', 1600, 1250, pos='LB', detail='Position(LB)'),
+            _pawn('B1', 'BLACK', 3636, 1250, state='Steal', detail='Steal(press)', pos='LB'),
+            _pawn('B2', 'BLACK', 3500, 1250, swim=1, state='BreatheUp', detail='BreatheUp(recovering)', pos='CB'),
+            _pawn('B3', 'BLACK', 3300, 1250, swim=1, state='BreatheUp', detail='BreatheUp(recovering)', pos='RB'),
+        ]
+
+    def players_dead(px, py, xs=None):
+        xs = xs or [px] * 6
+        names = (('W1', 'WHITE', 'CF'), ('W2', 'WHITE', 'CF'), ('W3', 'WHITE', 'LB'), ('B1', 'BLACK', 'LB'), ('B2', 'BLACK', 'CB'), ('B3', 'BLACK', 'RB'))
+        return [_pawn(n, tm, x, py, swim=1, state='ReturnToWall', detail='ReturnToWall(swim)', pos=pos)
+                for (n, tm, pos), x in zip(names, xs)]
+
+    def refs_dead(px, py, state):
+        return [_ref(n, px, py, swim=1, state=state) for n in ('Ref-1', 'Ref-2', 'Ref-3')]
+
+    def row(t, phase, px, py, carrier, score, pawns):
+        return dict(t=round(t, 1), phase=phase, puck=[px, py, -298.5], carrier=carrier, motion=1 if carrier else 0,
+                    score=list(score), pawns=pawns)
+
+    walls = [1364, 1364, 1364, 3636, 3636, 3636]
+    for i in range(5):                                        # kickoff Ready 0.0-0.4
+        t = i / 10.0
+        rows.append(row(t, 'Ready', 2500, 1250, '', (0, 0), players_dead(2500, 1250, walls) + refs_dead(2500, 1250, 'SignalReady')))
+    for i in range(10):                                       # Playing A 0.5-1.4
+        t = 0.5 + i / 10.0
+        px, py = 3600 + 100 * (t - 0.5), 1250
+        refs = _refs_around(px, py, (30, 150, 270))
+        refs[2]['swim'] = 1
+        refs[2]['detail'] = 'Cover(breathe)'
+        rows.append(row(t, 'Playing', px, py, 'W1', (0, 0), players_live_a(px, py, t) + refs))
+    for i in range(5):                                        # GoalSignal 1.5-1.9
+        t = 1.5 + i / 10.0
+        rows.append(row(t, 'GoalSignal', 3767, 1250, '', (1, 0), players_dead(3767, 1250) + refs_dead(3767, 1250, 'SignalGoal')))
+    for i in range(10):                                       # PuckReturn 2.0-2.9
+        t = 2.0 + i / 10.0
+        if t < 2.45:
+            px, py, carrier = 3000, 600, 'Ref-2'
+        elif t < 2.55:
+            px, py, carrier = 2530, 1250, 'Ref-2'
+        else:
+            px, py, carrier = 2500, 1250, ''
+        rows.append(row(t, 'PuckReturn', px, py, carrier, (1, 0), players_dead(px, py) + refs_dead(px, py, 'FetchPuck')))
+    for i in range(5):                                        # Ready 3.0-3.4
+        t = 3.0 + i / 10.0
+        xs = [1400, 1364, 1600, 3636, 3500, 3300] if i == 4 else [2500] * 6
+        rows.append(row(t, 'Ready', 2500, 1250, '', (1, 0), players_dead(2500, 1250, xs) + refs_dead(2500, 1250, 'SignalReady')))
+    for i in range(10):                                       # Playing B 3.5-4.4
+        t = 3.5 + i / 10.0
+        px, py = 2500, 1250
+        refs = _refs_around(px, py, (30, 60, 270))
+        if i == 0:
+            refs[2]['state'] = 'ToSpot'
+            refs[2]['detail'] = 'ToSpot(hold)'
+        carrier = 'W2' if t >= 3.95 else ('Ref-2' if i == 0 else '')
+        rows.append(row(t, 'Playing', px, py, carrier, (1, 0), players_live_b(px, py, t) + refs))
+    bots = [dict(team='White', y=y, skills={'Name': n}) for n, y in (('W1', 700), ('W2', 900), ('W3', 1100))]
+    bots += [dict(team='Black', y=y, skills={'Name': n}) for n, y in (('B1', 700), ('B2', 900), ('B3', 1100))]
+    return dict(name='referee_restart', spec=dict(seed=5, referees=3, stop_score=0), bots=bots,
+                formations={'White': '3-3', 'Black': '3-3'}, hz=30, sample_hz=10, sim_seconds=4.4, wall_seconds=0.4, rows=rows)
+
+
+def test_referee_synthetic():
+    m = M.run_metrics(referee_run())
+    assert m['samples'] == 45 and close(m['duration_s'], 4.4)
+    # ---- referees ----
+    assert m['ref_count'] == 3
+    assert close(m['ref_puck_dist_mean'], 450.0, 1e-6), m['ref_puck_dist_mean']
+    edge_a = REF_R * math.sqrt(3.0)                       # 120-degree triangle: side = R sqrt(3)
+    edge_b = 2 * REF_R * math.sin(math.radians(15))       # 30/60/270: the 30-degree chord is the shortest
+    assert close(m['ref_triangle_min_edge_mean'], 0.5 * (edge_a + edge_b), 1e-6), m['ref_triangle_min_edge_mean']
+    assert close(m['ref_puck_inside_triangle_frac'], 0.5)
+    assert close(m['ref_bearing_spread_mean'], 0.5 * (120.0 + 30.0), 1e-6), m['ref_bearing_spread_mean']
+    assert close(m['ref_down_frac'], (20 + 30) / 60.0)    # Ref-3 at the surface for the 10 rows of block A
+    assert close(m['ref_cover_state_frac'], 59 / 60.0)
+    # ---- restart ----
+    assert close(m['playing_frac'], 20 / 45.0)
+    assert m['restart_count'] == 1
+    assert close(m['restart_mean_s'], 3.5 - 1.5), m['restart_mean_s']
+    assert close(m['puck_return_mean_s'], 2.5 - 1.5), m['puck_return_mean_s']
+    assert close(m['players_at_wall_at_buzzer_frac'], 0.5 * (1.0 + 4 / 6.0)), m['players_at_wall_at_buzzer_frac']
+    # ---- play metrics see players only and live samples only ----
+    assert m['score_white'] == 1 and m['score_black'] == 0 and m['goals'] == 1 and close(m['first_goal_t'], 1.5)
+    assert close(m['possession_white_s'], 1.0 + 0.5) and close(m['possession_black_s'], 0.0)
+    assert close(m['loose_frac'], 5 / 20.0)               # the row claiming Ref-2 carries reads as loose
+    assert close(m['first_pickup_t'], 0.5)
+    assert m['pickups'] == 1 and m['handoffs'] == 0 and m['turnovers'] == 0 and m['steals'] == 0, (m['pickups'], m['handoffs'], m['turnovers'])
+    assert close(m['carry_mean_s'], 0.5 * (1.0 + 0.4)), m['carry_mean_s']   # W1 0.5 -> goal at 1.5; W2 4.0 -> 4.4
+    assert close(m['puck_progress_cm_per_s'], 90.0 / 1.3, 1e-6), m['puck_progress_cm_per_s']
+    assert close(m['wall150_frac'], 0.0) and close(m['wall300_frac'], 0.0) and close(m['corner_frac'], 0.0)
+    assert close(m['band_mid'], 1.0) and m['wall_episodes'] == 0
+    assert close(m['white_near_puck_mean'], 1.0) and close(m['black_near_puck_mean'], 0.5)
+    assert close(m['white_down_mean'], 2.75) and close(m['black_down_mean'], 1.0)
+    assert close(m['white_stacked_ge3_frac'], 0.0) and close(m['white_far15m_frac'], 0.0) and close(m['black_far15m_frac'], 10 / 60.0)
+    playing_s = 4.4 - 25 * 0.1
+    assert close(m['white_surface_events_per_min'], 1 / (3 * playing_s / 60.0), 1e-6), m['white_surface_events_per_min']
+    assert close(sum(m['white_state_' + s] for s in M.STATES), 1.0)     # no ReturnToWall share leaked in
+    assert close(m['white_state_AttackGoal'], 10 / 60.0) and close(m['white_state_Position'], 40 / 60.0)
+    assert close(m['white_CF_ahead'], 0.5 * (300 - 20)) and close(m['white_CF_side'], 0.0)
+    assert close(m['white_LB_ahead'], 0.5 * (-400 - 900))
+    assert not any(k.startswith('ref_') and k.endswith(('_ahead', '_side')) for k in m)
+    json.dumps(m)
+    # a run cut off inside the restart: the restart is counted but has no length yet; the puck return was seen
+    cut = referee_run()
+    cut['rows'] = [r for r in cut['rows'] if r['t'] < 3.05]
+    mc = M.run_metrics(cut)
+    assert mc['restart_count'] == 1 and mc['restart_mean_s'] is None and close(mc['puck_return_mean_s'], 1.0)
+    assert close(mc['players_at_wall_at_buzzer_frac'], 1.0)          # only the kickoff buzzer
+    # no referees, no phase field: every referee / restart metric degrades
+    m0 = M.run_metrics(synthetic_run())
+    assert m0['ref_count'] == 0 and m0['restart_count'] == 0 and close(m0['playing_frac'], 1.0)
+    for k in M.REFEREE_METRICS:
+        if k not in ('ref_count', 'restart_count', 'playing_frac'):
+            assert m0[k] is None, k
+    # a 2-referee row still gives distances / bearings but no triangle
+    two = referee_run()
+    for r in two['rows']:
+        r['pawns'] = [p for p in r['pawns'] if p['n'] != 'Ref-1']
+    m2 = M.run_metrics(two)
+    assert m2['ref_count'] == 2 and m2['ref_triangle_min_edge_mean'] is None and m2['ref_puck_inside_triangle_frac'] is None
+    assert close(m2['ref_bearing_spread_mean'], 0.5 * (120.0 + 150.0), 1e-6)  # 150/270 -> gap 120; 60/270 -> gap 150
+    assert close(m2['ref_puck_dist_mean'], 450.0, 1e-6)
+
+
+# ---- hand-computed referee-vs-player distances: two refs, two players, four samples ---------------
+def ref_player_run():
+    """10 Hz, 4 samples, all Playing.  Players stand still: P1 (White) at X 2000, P2 (Black) at X 3000,
+    both at Y 1250, Z -260.  Ref-1 walks in on P1, Ref-2 brushes P2 once.  Every referee-player distance
+    is a whole number by construction:
+
+        t     Ref-1                    d(R1,P1)  d(R1,P2)   Ref-2                 d(R2,P1)  d(R2,P2)   min
+        0.0   (2300, 1250, -260)        300       700       (3500, 1250, -260)     1500      500       300
+        0.1   (2100, 1250, -260)        100 *     900       (3500, 1250, -260)     1500      500       100
+        0.2   (2090, 1250, -140)        150       917.9     (3105, 1250, -260)     1105      105 *     105
+        0.3   (2180, 1250, -260)        180       820       (3500, 1250, -260)     1500      500       180
+
+    (* = inside REF_CONTACT_CM 110.)  The t 0.2 Ref-1 row is the 3D case: 90 cm away horizontally but
+    120 cm above P1, so 150 cm centre to centre and NOT a contact.  Two contact events (Ref-1/P1 at 0.1,
+    Ref-2/P2 at 0.2), contact in 2 of 4 samples, min distance inside REF_CLOSE_CM 200 in 3 of 4."""
+    refs = [[(2300, -260), (3500, -260)],
+            [(2100, -260), (3500, -260)],
+            [(2090, -140), (3105, -260)],
+            [(2180, -260), (3500, -260)]]
+    rows = []
+    for i, ((r1x, r1z), (r2x, r2z)) in enumerate(refs):
+        pawns = [
+            _pawn('P1', 'WHITE', 2000, 1250, pos='CF', detail='Position(CF)'),
+            _pawn('P2', 'BLACK', 3000, 1250, pos='CB', detail='Position(CB)'),
+            _ref('Ref-1', r1x, 1250, z=r1z),
+            _ref('Ref-2', r2x, 1250, z=r2z),
+        ]
+        rows.append(dict(t=round(i / 10.0, 1), phase='Playing', puck=[2500, 1250, -298.5], carrier='',
+                         motion=0, score=[0, 0], pawns=pawns))
+    bots = [dict(team='White', y=700, skills={'Name': 'P1'}), dict(team='Black', y=700, skills={'Name': 'P2'})]
+    return dict(name='ref_player', spec=dict(seed=1, referees=2), bots=bots,
+                formations={'White': '3-3', 'Black': '3-3'}, hz=30, sample_hz=10,
+                sim_seconds=0.4, wall_seconds=0.1, rows=rows)
+
+
+def _pawn_of(row, name):
+    return next(p for p in row['pawns'] if p['n'] == name)
+
+
+def test_ref_player_distance_synthetic():
+    m = M.run_metrics(ref_player_run())
+    assert m['ref_count'] == 2 and close(m['playing_frac'], 1.0)
+    # 2 events over 0.3 s of live play (duration_s is the last t, as everywhere else) -> 400 / min
+    assert close(m['ref_player_contacts_per_min'], 2 / (0.3 / 60.0), 1e-9), m['ref_player_contacts_per_min']
+    assert close(m['ref_player_contact_frac'], 0.5), m['ref_player_contact_frac']
+    assert close(m['ref_player_close_frac'], 0.75), m['ref_player_close_frac']
+    assert close(m['ref_player_min_dist_mean'], (300 + 100 + 105 + 180) / 4.0, 1e-9), m['ref_player_min_dist_mean']
+    # p10 of [100, 105, 180, 300] with linear interpolation: k = 0.3 between 100 and 105
+    assert close(m['ref_player_min_dist_p10'], 101.5, 1e-9), m['ref_player_min_dist_p10']
+
+    # one long scrape is ONE event: hold Ref-1 on P1 for two samples in a row (naive per-sample counting
+    # would say 3 contacts, the pair-entry rule says 2)
+    held = ref_player_run()
+    r1 = _pawn_of(held['rows'][2], 'Ref-1')
+    r1['x'], r1['z'] = 2100, -260
+    mh = M.run_metrics(held)
+    assert close(mh['ref_player_contacts_per_min'], 2 / (0.3 / 60.0), 1e-9), mh['ref_player_contacts_per_min']
+    assert close(mh['ref_player_contact_frac'], 0.5)
+
+    # a dead ball clears the pair state and is not sampled at all: contact at 0.1, dead at 0.2, contact
+    # again at 0.3 -> two events over 0.2 s of live play
+    dead = ref_player_run()
+    dead['rows'][2]['phase'] = 'GoalSignal'
+    r1 = _pawn_of(dead['rows'][3], 'Ref-1')
+    r1['x'], r1['z'] = 2100, -260
+    md = M.run_metrics(dead)
+    assert close(md['playing_frac'], 0.75)
+    assert close(md['ref_player_contacts_per_min'], 2 / (0.2 / 60.0), 1e-9), md['ref_player_contacts_per_min']
+    assert close(md['ref_player_contact_frac'], 2 / 3.0), md['ref_player_contact_frac']
+    assert close(md['ref_player_close_frac'], 2 / 3.0)
+    assert close(md['ref_player_min_dist_mean'], (300 + 100 + 100) / 3.0, 1e-9)
+
+    # no referees at all -> the whole family is None (already asserted generically in the referee test)
+    m0 = M.run_metrics(synthetic_run())
+    for k in ('ref_player_contacts_per_min', 'ref_player_contact_frac', 'ref_player_close_frac',
+              'ref_player_min_dist_mean', 'ref_player_min_dist_p10'):
+        assert m0[k] is None, k
+    # ...and so is a run whose referee rows list no players
+    empty = ref_player_run()
+    for r in empty['rows']:
+        r['pawns'] = [p for p in r['pawns'] if p['n'].startswith('Ref-')]
+    me = M.run_metrics(empty)
+    assert me['ref_count'] == 2 and me['ref_player_min_dist_mean'] is None and me['ref_player_contacts_per_min'] is None
+    json.dumps(m)
+
+
+def test_percentile():
+    assert M._percentile([], 10) is None
+    assert close(M._percentile([7.0], 10), 7.0)
+    assert close(M._percentile([100.0, 105.0, 180.0, 300.0], 10), 101.5, 1e-9)
+    assert close(M._percentile([1.0, 2.0, 3.0], 0), 1.0) and close(M._percentile([1.0, 2.0, 3.0], 100), 3.0)
+    assert close(M._percentile([1.0, 2.0, 3.0], 50), 2.0)
+    assert close(M._percentile([3.0, 1.0, 2.0, None], 50), 2.0)     # sorts, drops None
+
+
+def test_point_in_triangle_and_bearings():
+    a, b, c = (0.0, 0.0), (10.0, 0.0), (0.0, 10.0)
+    assert M._point_in_triangle((2.0, 2.0), a, b, c) and M._point_in_triangle((2.0, 2.0), c, b, a)
+    assert M._point_in_triangle((5.0, 0.0), a, b, c)          # on an edge counts
+    assert not M._point_in_triangle((6.0, 6.0), a, b, c) and not M._point_in_triangle((-1.0, 0.0), a, b, c)
+    assert not M._point_in_triangle((1.0, 1.0), a, a, a)      # degenerate
+    assert close(M._min_bearing_gap_deg(0, 0, [(1, 0), (0, 1), (-1, 0)]), 90.0)
+    assert close(M._min_bearing_gap_deg(0, 0, [(1, 0), (1, 0.0001)]), 0.0, 0.01)
+    assert close(M._min_bearing_gap_deg(0, 0, [(1, 0.1), (1, -0.1)]), 2 * math.degrees(math.atan2(0.1, 1)), 1e-9)   # wrap at 0
+    assert M._min_bearing_gap_deg(0, 0, [(1, 0)]) is None
+
+
+def test_referee_tables_and_games():
+    import claude_games as G
+    d = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(d, 'ref_r0.json'), 'w') as f:
+            json.dump(referee_run(), f)
+        with open(os.path.join(d, 'old_r0.json'), 'w') as f:
+            json.dump(synthetic_run(), f)
+        b = M.load_batch(d)
+        assert M.has_referees([b])
+        md = M.summary_table(b)
+        assert '| restart_mean_s | - | 2.00 |' in md, md
+        assert '| ref_count | 0 | 3 |' in md and '| ref_bearing_spread_mean | - | 75.0 |' in md, md
+        single = M._single_run_table(os.path.join(d, 'ref_r0.json'))
+        assert '| players_at_wall_at_buzzer_frac | 0.83 |' in single, single
+        single_old = M._single_run_table(os.path.join(d, 'old_r0.json'))
+        assert 'ref_count' not in single_old
+        rep = G.games_report([d])
+        assert '| restart (goal → buzzer) mean | 2.0 s over 1 restarts (puck back on the spot after 1.0 s); play live 72% of the run |' in rep, rep
+        assert '| restart mean s |' in rep and '| 2.0 |' in rep and '| - |' in rep, rep
+        # a batch without referees shows neither the column nor the totals line
+        os.remove(os.path.join(d, 'ref_r0.json'))
+        b_old = M.load_batch(d)
+        assert not M.has_referees([b_old]) and 'ref_count' not in M.summary_table(b_old)
+        rep_old = G.games_report([d])
+        assert 'restart' not in rep_old
+    finally:
+        shutil.rmtree(d)
 
 
 def test_aggregate_and_tables():
@@ -211,12 +515,31 @@ def test_all_fixtures_run():
 def test_presets_valid():
     assert 'unreal' not in sys.modules or True
     specs = [S.kickoff(1), S.kickoff(2, white='2-3-1', black='3-2-1', n=4), S.corner(3, 'White'), S.corner(4, 'Black'),
-             S.wall(5), S.press(6), S.handoff(7), S.custom(name='c', puck=[2500, 1250])]
+             S.wall(5), S.press(6), S.handoff(7), S.custom(name='c', puck=[2500, 1250]), S.goal_restart(8)]
     for sp in specs:
         errs = S.validate_run_spec(sp)
         assert not errs, (sp['name'], errs)
         json.dumps(sp)
         assert sp['human'] == 'spectator'
+        assert sp['referees'] == 3, sp['name']                      # docs/referees.md: three water referees by default
+    # referees: every preset takes it, the validator bounds it
+    assert S.kickoff(1, referees=0)['referees'] == 0 and S.corner(1, 'Black', referees=2)['referees'] == 2
+    assert S.wall(1, referees=1)['referees'] == 1 and S.press(1, referees=0)['referees'] == 0 and S.handoff(1, referees=0)['referees'] == 0
+    assert S.custom(name='c', referees=0)['referees'] == 0 and S.goal_restart(1, referees=0)['referees'] == 0
+    for bad_ref in (4, -1, 1.5, True, '3'):
+        sp = S.kickoff(1, referees=3)
+        sp['referees'] = bad_ref
+        assert S.validate_run_spec(sp) == ['referees must be an int 0..3'], bad_ref
+    legacy = S.kickoff(1)
+    del legacy['referees']                                          # a spec without the key is still valid (C++ default)
+    assert not S.validate_run_spec(legacy)
+    # goal_restart: 6 v 6, a White carrier on the puck 150 cm short of the East goal line, facing +X
+    gr = S.goal_restart(8)
+    assert gr['name'] == 'goal_restart' and gr['seconds'] == 60.0 and len(gr['bots']) == 12
+    assert gr['puck'] == [3600.0, 1250.0] and gr['bots'][gr['carrier']]['team'] == 'White'
+    assert len(gr['place']) == 1 and gr['place'][0]['bot'] == gr['carrier'] and gr['place'][0]['yaw'] == 0.0
+    assert gr['place'][0]['x'] == 3560.0 and gr['place'][0]['y'] == 1250.0 and gr['place'][0]['down'] is True
+    assert S.goal_restart(9, seconds=30)['seconds'] == 30.0 and 'goal_restart' in S.PRESETS
     k = S.kickoff(1)
     assert len(k['bots']) == 12 and all(b['skills'] is None for b in k['bots'])
     ys = [b['y'] for b in k['bots'][:6]]

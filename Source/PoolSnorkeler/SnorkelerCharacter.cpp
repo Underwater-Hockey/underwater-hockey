@@ -2,6 +2,7 @@
 #include "PoolSnorkeler.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
+#include "SnorkelerGameMode.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -27,6 +28,10 @@
 #include "AssetRegistry/AssetData.h"
 #include "UObject/UObjectGlobals.h"
 #include "Math/RandomStream.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
+#include "Misc/CoreMisc.h"
 
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -34,6 +39,21 @@
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
 #include "InputActionValue.h"
+
+// ---------------------------------------------------------------------------
+// iOS render budget: forced pawn detail tier for testing (docs/ios_rendering.md).
+// -1 = automatic by distance from the viewer (shipping default); 0/1/2 pin every pawn - including
+// the human - to that tier so a draw-call reading in `stat rhi` can be attributed.
+// ---------------------------------------------------------------------------
+static TAutoConsoleVariable<int32> CVarSnorkelerPawnDetail(
+	TEXT("snorkeler.PawnDetail"),
+	-1,
+	TEXT("Procedural pawn detail tier.\n")
+	TEXT("  -1: automatic, by distance from the local viewer (default)\n")
+	TEXT("   0: full detail (72 static mesh components per pawn)\n")
+	TEXT("   1: no fingers / glove padding / stick detail / mask + snorkel + ear detail (37)\n")
+	TEXT("   2: tier 1 plus no hands at all (33)"),
+	ECVF_Default);
 
 // ---------------------------------------------------------------------------
 // FSnorkelerSkills (declared in UwhTypes.h; implemented here so the struct needs no .cpp of its own)
@@ -128,6 +148,13 @@ ASnorkelerCharacter::ASnorkelerCharacter(const FObjectInitializer& ObjectInitial
 
 	GearMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic")));
 
+	// Low-poly stand-ins for the engine primitives, generated at the same 100 cm size by
+	// Scripts/build_level.py. Soft paths with a graceful fallback, like every other asset the C++
+	// touches: ResolveBodyShapes() swaps them in at BeginPlay and leaves the engine shapes in place
+	// if the assets are missing (see the iOS render-budget block in the header).
+	SphereMeshPath = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Pool/Meshes/SM_SphereLow.SM_SphereLow")));
+	CylinderMeshPath = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Pool/Meshes/SM_CylinderLow.SM_CylinderLow")));
+
 	// Default asset paths produced by Scripts/build_level.py (soft refs: missing assets are simply skipped).
 	SurfaceAmbienceSound = TSoftObjectPtr<USoundBase>(FSoftObjectPath(TEXT("/Game/Pool/Audio/S_AmbientSurface.S_AmbientSurface")));
 	UnderwaterAmbienceSound = TSoftObjectPtr<USoundBase>(FSoftObjectPath(TEXT("/Game/Pool/Audio/S_AmbientUnderwater.S_AmbientUnderwater")));
@@ -197,14 +224,22 @@ void ASnorkelerCharacter::ApplySkills()
 void ASnorkelerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	ResolveBodyShapes();                   // low-poly sphere / cylinder if build_level.py made them
 	ResolveBodyAssets();
 	ApplyGearMaterials();
+	if (bReferee) { ApplyRefereeKit(); }   // after the team tints: red cap, orange gloves, vest (SnorkelerCharacterReferee.cpp)
+	// After the referee kit, so the vest and the open right hand it builds are covered too. The AI
+	// and referee pawns lose their dynamic shadows here: 15 of the 16 pawns in the worst case, which
+	// is where most of the shadow-depth pass goes (docs/ios_rendering.md).
+	if (bAiPawn || bReferee) { bCastBodyShadows = false; }
+	ApplyBodyShadowSettings();
 	FindPoolAndRegisterWater();
 
 	// Everything from here to the spawn placement is the human player's presentation layer. The AI
 	// opponent's pawn has no viewer, so it plays no ambience (the beds are non-spatialised and would
-	// simply double the player's), needs no post-process and needs no boom.
-	if (!bAiPawn)
+	// simply double the player's), needs no post-process and needs no boom. A water referee is an
+	// AI pawn too (the game mode sets both flags), but the test is spelled out.
+	if (!bAiPawn && !bReferee)
 	{
 		if (USoundBase* S = SurfaceAmbienceSound.LoadSynchronous())
 		{
@@ -274,12 +309,23 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 	// read once UpdateBodyAnimation has placed the head this frame, and UpdateCamera's waterline
 	// test then sees the eye where it actually is. Third-person framing is unaffected - the boom
 	// hangs off the capsule, not off the mesh.
+	// Dead ball: the human's pawn swims itself back to the wall (the input handlers are muted while
+	// bAutoPilot). Before the pose, so this frame's movement input is in before the mesh is placed.
+	if (bAutoPilot && !bAiPawn)
+	{
+		UpdateAutoPilot(DeltaSeconds);
+	}
 	UpdateMeshPose(DeltaSeconds);
 	UpdateBodyAnimation(DeltaSeconds);
+	UpdateSignalPose(DeltaSeconds);   // referee hand signals override the arm joints just written (SnorkelerCharacterReferee.cpp)
 	UpdateGear();
+	// Distance LOD: re-measured every DetailLodInterval (0.25 s), not every frame, and a no-op when
+	// the tier does not change. Presentation only - it hides visual meshes and never touches a
+	// component gameplay reads (StickBladeTip and SnorkelTop keep their transforms either way).
+	UpdateDetailLod(DeltaSeconds);
 	// Cameras and ambience are the player's alone; the AI opponent's pawn skips them (nothing looks
 	// through its boom and its ambience beds would double the player's).
-	if (!bAiPawn)
+	if (!bAiPawn && !bReferee)
 	{
 		UpdateFirstPersonCamera(DeltaSeconds);
 		UpdateCamera(DeltaSeconds);
@@ -302,6 +348,28 @@ FVector ASnorkelerCharacter::GetStickPoint() const
 {
 	const double FloorZ = (SnorkelerMovement && SnorkelerMovement->bHasWater)
 		? SnorkelerMovement->WaterBounds.Min.Z : -300.0;
+
+	// Water referee: no pusher - the puck is carried in the hand, RefereeCarryOffset ahead of the
+	// capsule centre along the horizontal facing (the travel direction when moving), floor-snapped
+	// like every other stick point so the carry / pick-up code works unchanged (docs/referees.md).
+	if (bReferee)
+	{
+		const FVector Centre = GetActorLocation();
+		FVector Fwd = GetActorForwardVector();
+		if (SnorkelerMovement)
+		{
+			FVector V = SnorkelerMovement->Velocity;
+			V.Z = 0.f;
+			if (V.SizeSquared() > 20.f * 20.f) { Fwd = V; }
+		}
+		Fwd.Z = 0.f;
+		Fwd = Fwd.GetSafeNormal();
+		if (Fwd.IsNearlyZero()) { Fwd = FVector::ForwardVector; }
+
+		FVector P = Centre + Fwd * RefereeCarryOffset;
+		P.Z = FloorZ;
+		return P;
+	}
 
 	// Preferred: the real blade anchor. StickBladeTip sits 5 cm off the middle of the blade's
 	// inner (concave) pushing face, so the puck rides just in front of that face instead of
@@ -384,6 +452,7 @@ APuckActor* ASnorkelerCharacter::FindStealTarget(float& OutDistance) const
 		if (!P) { continue; }
 		const ASnorkelerCharacter* Holder = P->GetCarrier();
 		if (!Holder || Holder == this) { continue; }   // loose pucks are a pick-up, not a steal
+		if (Holder->bReferee) { continue; }            // the referee carrying it back is never a target
 		const float D = static_cast<float>(FVector::Dist(Blade, P->GetActorLocation()));
 		if (D <= BestDist)
 		{
@@ -403,6 +472,17 @@ bool ASnorkelerCharacter::CanStealNow() const
 
 bool ASnorkelerCharacter::TryStealPuck()
 {
+	// Dead ball: nobody plays the puck between a goal and the buzzer (docs/referees.md), and a
+	// referee never takes it off anybody.
+	if (bReferee) { return false; }
+	if (const UWorld* World = GetWorld())
+	{
+		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			if (!GM->IsPlayLive()) { return false; }
+		}
+	}
+
 	float Dist = 0.f;
 	APuckActor* Target = FindStealTarget(Dist);
 	if (!Target) { return false; }
@@ -513,7 +593,15 @@ namespace
 		C->SetRelativeScale3D(Scale);
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		C->SetGenerateOverlapEvents(false);
+		// Shadows stay on here so the editor / Windows look is unchanged for a pawn nobody has
+		// flagged yet; ApplyBodyShadowSettings turns them off at BeginPlay for AI and referee pawns
+		// (see the iOS render-budget block in the header).
 		C->bCastDynamicShadow = true;
+		// Cheap mobile wins on a purely decorative primitive: it is never a decal receiver (that
+		// costs it a slot in the decal pass) and it can never block navigation (it has no collision,
+		// but the flag is still queried when the nav system walks an actor's components).
+		C->bReceivesDecals = false;
+		C->SetCanEverAffectNavigation(false);
 		return C;
 	}
 
@@ -616,9 +704,13 @@ void ASnorkelerCharacter::BuildBody()
 		const FVector D = Dir.GetSafeNormal();
 		const FVector Mid = Start + D * (Len * 0.5f);
 		// MakeFromZ puts local +Z on -D, so the box's local -Z (its "length" axis) runs along D.
-		HandMeshes.Add(MakePart(this, *Name, Cube, Parent, Mid,
+		UStaticMeshComponent* C = MakePart(this, *Name, Cube, Parent, Mid,
 			FRotationMatrix::MakeFromZ(-D).Rotator(),
-			FVector(Width * 0.01f, Thick * 0.01f, Len * 0.01f)));
+			FVector(Width * 0.01f, Thick * 0.01f, Len * 0.01f));
+		HandMeshes.Add(C);
+		// Every Seg call is a finger or thumb segment - 1.5-4 cm boxes, sub-pixel past ~8 m, so they
+		// are the first thing the distance LOD drops (docs/ios_rendering.md).
+		DetailTier1Parts.Add(C);
 		return Start + D * Len;
 	};
 
@@ -629,23 +721,33 @@ void ASnorkelerCharacter::BuildBody()
 		const float PalmBreadth = 8.f;      // index -> little finger
 		const float PalmThick = 2.5f;
 
-		HandMeshes.Add(MakePart(this, *FString::Printf(TEXT("%sPalm"), Prefix), Cube, HandJoint,
+		// Palm and thenar are the hand's silhouette: they survive tier 1 and only go at tier 2,
+		// where the whole hand disappears.
+		UStaticMeshComponent* Palm = MakePart(this, *FString::Printf(TEXT("%sPalm"), Prefix), Cube, HandJoint,
 			FVector(0.4f, 0.f, -(PalmLen * 0.5f + 1.f)), FRotator::ZeroRotator,
-			FVector(PalmBreadth * 0.01f, PalmThick * 0.01f, PalmLen * 0.01f)));
+			FVector(PalmBreadth * 0.01f, PalmThick * 0.01f, PalmLen * 0.01f));
+		HandMeshes.Add(Palm);
+		DetailTier2Parts.Add(Palm);
 
 		if (bPadded)
 		{
 			// Padded back-of-hand panel and a knuckle bar - the abrasion protection that makes the
 			// glove a load-bearing floor contact rather than just a grip.
-			HandMeshes.Add(MakePart(this, *FString::Printf(TEXT("%sPad"), Prefix), Cube, HandJoint,
-				FVector(0.4f, -PalmSign * 1.85f, -5.0f), FRotator::ZeroRotator, FVector(0.078f, 0.014f, 0.076f)));
-			HandMeshes.Add(MakePart(this, *FString::Printf(TEXT("%sKnuckle"), Prefix), Cube, HandJoint,
-				FVector(0.4f, -PalmSign * 1.4f, -9.7f), FRotator::ZeroRotator, FVector(0.078f, 0.026f, 0.030f)));
+			UStaticMeshComponent* Pad = MakePart(this, *FString::Printf(TEXT("%sPad"), Prefix), Cube, HandJoint,
+				FVector(0.4f, -PalmSign * 1.85f, -5.0f), FRotator::ZeroRotator, FVector(0.078f, 0.014f, 0.076f));
+			UStaticMeshComponent* Knuckle = MakePart(this, *FString::Printf(TEXT("%sKnuckle"), Prefix), Cube, HandJoint,
+				FVector(0.4f, -PalmSign * 1.4f, -9.7f), FRotator::ZeroRotator, FVector(0.078f, 0.026f, 0.030f));
+			HandMeshes.Add(Pad);
+			HandMeshes.Add(Knuckle);
+			DetailTier1Parts.Add(Pad);
+			DetailTier1Parts.Add(Knuckle);
 		}
 
 		// Thenar eminence + thumb: leans off the index side and folds toward the palm.
-		HandMeshes.Add(MakePart(this, *FString::Printf(TEXT("%sThenar"), Prefix), Sphere, HandJoint,
-			FVector(3.0f, PalmSign * 0.8f, -3.6f), FRotator::ZeroRotator, FVector(0.036f, 0.032f, 0.050f)));
+		UStaticMeshComponent* Thenar = MakePart(this, *FString::Printf(TEXT("%sThenar"), Prefix), Sphere, HandJoint,
+			FVector(3.0f, PalmSign * 0.8f, -3.6f), FRotator::ZeroRotator, FVector(0.036f, 0.032f, 0.050f));
+		HandMeshes.Add(Thenar);
+		DetailTier2Parts.Add(Thenar);
 		{
 			const float C0 = FMath::DegreesToRadians(FMath::Lerp(20.f, 64.f, Curl));
 			const float C1 = FMath::DegreesToRadians(FMath::Lerp(40.f, 118.f, Curl));
@@ -677,23 +779,37 @@ void ASnorkelerCharacter::BuildBody()
 	BuildHand(JointHandR, TEXT("GloveR_"), -1.f, 1.00f, true);    // stick hand: gloved, fingers wrapped
 
 	// ---- worn kit -----------------------------------------------------------
+	// Gear() adds the part to GearMeshes and, when bDetail, also to the tier-1 drop list: the lens,
+	// the strap, the whole snorkel and the ear guards are centimetre-scale trim that reads as noise
+	// past ~8 m. The mask body and the cap stay - they are the head's silhouette and its team colour.
+	auto Gear = [&](const TCHAR* Name, UStaticMesh* PartMesh, const FVector& Loc, const FRotator& Rot,
+					const FVector& Scale, bool bDetail)
+	{
+		UStaticMeshComponent* C = MakePart(this, Name, PartMesh, HeadGear, Loc, Rot, Scale);
+		GearMeshes.Add(C);
+		if (bDetail) { DetailTier1Parts.Add(C); }
+		return C;
+	};
 	// Mask + twin lens + strap, offsets relative to the skull centre.
-	GearMeshes.Add(MakePart(this, TEXT("Mask"),      Cube, HeadGear, FVector(9.5f, 0.f, 1.5f),  FRotator::ZeroRotator, FVector(0.05f, 0.19f, 0.085f)));
-	GearMeshes.Add(MakePart(this, TEXT("MaskLens"),  Cube, HeadGear, FVector(12.5f, 0.f, 1.5f), FRotator::ZeroRotator, FVector(0.012f, 0.165f, 0.065f)));
-	GearMeshes.Add(MakePart(this, TEXT("MaskStrap"), Cyl,  HeadGear, FVector(0.5f, 0.f, 2.5f),  FRotator::ZeroRotator, FVector(0.245f, 0.245f, 0.03f)));
+	Gear(TEXT("Mask"),      Cube, FVector(9.5f, 0.f, 1.5f),  FRotator::ZeroRotator, FVector(0.05f, 0.19f, 0.085f),   false);
+	Gear(TEXT("MaskLens"),  Cube, FVector(12.5f, 0.f, 1.5f), FRotator::ZeroRotator, FVector(0.012f, 0.165f, 0.065f), true);
+	Gear(TEXT("MaskStrap"), Cyl,  FVector(0.5f, 0.f, 2.5f),  FRotator::ZeroRotator, FVector(0.245f, 0.245f, 0.03f),  true);
 	// Short wide-bore snorkel down the left side of the head.
 	{
 		const FVector BendStart(9.f, -6.f, -5.5f), BendEnd(4.f, -11.5f, -1.5f);
 		const FVector Dir = (BendEnd - BendStart);
-		GearMeshes.Add(MakePart(this, TEXT("SnorkelBend"), Cyl, HeadGear, (BendStart + BendEnd) * 0.5f,
-			FRotationMatrix::MakeFromZ(Dir.GetSafeNormal()).Rotator(), FVector(0.027f, 0.027f, Dir.Size() / 100.f)));
+		Gear(TEXT("SnorkelBend"), Cyl, (BendStart + BendEnd) * 0.5f,
+			FRotationMatrix::MakeFromZ(Dir.GetSafeNormal()).Rotator(), FVector(0.027f, 0.027f, Dir.Size() / 100.f), true);
 	}
-	GearMeshes.Add(MakePart(this, TEXT("SnorkelTube"), Cyl,    HeadGear, FVector(4.f, -11.5f, 13.f), FRotator::ZeroRotator, FVector(0.027f, 0.027f, 0.30f)));
-	GearMeshes.Add(MakePart(this, TEXT("SnorkelTop"),  Sphere, HeadGear, FVector(4.f, -11.5f, 28.f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.05f)));
+	Gear(TEXT("SnorkelTube"), Cyl,    FVector(4.f, -11.5f, 13.f), FRotator::ZeroRotator, FVector(0.027f, 0.027f, 0.30f), true);
+	// NB SnorkelTop is a GAMEPLAY component as well as a visual one - UBreathComponent reads its
+	// world Z to decide whether the snorkel is under the surface. The LOD only ever hides it
+	// (SetVisibility), so its transform keeps updating and breathing is bit-identical at every tier.
+	Gear(TEXT("SnorkelTop"),  Sphere, FVector(4.f, -11.5f, 28.f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.05f), true);
 	// Water-polo cap with rigid ear guards.
-	GearMeshes.Add(MakePart(this, TEXT("Cap"),   Sphere, HeadGear, FVector(-2.f, 0.f, 3.5f),   FRotator::ZeroRotator, FVector(0.225f, 0.235f, 0.20f)));
-	GearMeshes.Add(MakePart(this, TEXT("CapEarL"), Cyl,  HeadGear, FVector(-1.f, -11.f, 0.f),  FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f)));
-	GearMeshes.Add(MakePart(this, TEXT("CapEarR"), Cyl,  HeadGear, FVector(-1.f,  11.f, 0.f),  FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f)));
+	Gear(TEXT("Cap"),     Sphere, FVector(-2.f, 0.f, 3.5f),  FRotator::ZeroRotator,    FVector(0.225f, 0.235f, 0.20f), false);
+	Gear(TEXT("CapEarL"), Cyl,    FVector(-1.f, -11.f, 0.f), FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f),  true);
+	Gear(TEXT("CapEarR"), Cyl,    FVector(-1.f,  11.f, 0.f), FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f),  true);
 
 	// ---- fins (long freediving-style blades, ~55 cm, slightly flexed) -------
 	FinMeshes.Add(MakePart(this, TEXT("FinPocketL"), Cyl,  FootGearL, FVector(9.f, 0.f, -3.f),  FRotator(90.f, 0.f, 0.f), FVector(0.13f, 0.13f, 0.26f)));
@@ -721,13 +837,22 @@ void ASnorkelerCharacter::BuildBody()
 		FRotator::ZeroRotator, FVector(0.125f, 0.030f, 0.025f)));
 	StickMeshes.Add(MakePart(this, TEXT("StickButt"), Sphere, StickRoot, FVector(-6.2f, 0.f, 0.f),
 		FRotator::ZeroRotator, FVector(0.034f, 0.032f, 0.028f)));
-	StickMeshes.Add(MakePart(this, TEXT("StickGroove0"), Cyl, StickRoot, FVector(-2.6f, 0.f, -1.0f),
-		FRotator(0.f, 0.f, 90.f), FVector(0.016f, 0.016f, 0.032f)));
-	StickMeshes.Add(MakePart(this, TEXT("StickGroove1"), Cyl, StickRoot, FVector(1.4f, 0.f, -1.0f),
-		FRotator(0.f, 0.f, 90.f), FVector(0.016f, 0.016f, 0.032f)));
-	// Knuckle guard: the taller flange between the grip and the blade.
-	StickMeshes.Add(MakePart(this, TEXT("StickGuard"), Cube, StickRoot, FVector(7.4f, 0.f, 0.2f),
-		FRotator::ZeroRotator, FVector(0.030f, 0.034f, 0.048f)));
+	// Grooves and guard are 1.6-3.4 cm trim on a 35 cm stick: tier-1 detail.
+	{
+		UStaticMeshComponent* G0 = MakePart(this, TEXT("StickGroove0"), Cyl, StickRoot, FVector(-2.6f, 0.f, -1.0f),
+			FRotator(0.f, 0.f, 90.f), FVector(0.016f, 0.016f, 0.032f));
+		UStaticMeshComponent* G1 = MakePart(this, TEXT("StickGroove1"), Cyl, StickRoot, FVector(1.4f, 0.f, -1.0f),
+			FRotator(0.f, 0.f, 90.f), FVector(0.016f, 0.016f, 0.032f));
+		// Knuckle guard: the taller flange between the grip and the blade.
+		UStaticMeshComponent* Guard = MakePart(this, TEXT("StickGuard"), Cube, StickRoot, FVector(7.4f, 0.f, 0.2f),
+			FRotator::ZeroRotator, FVector(0.030f, 0.034f, 0.048f));
+		StickMeshes.Add(G0);
+		StickMeshes.Add(G1);
+		StickMeshes.Add(Guard);
+		DetailTier1Parts.Add(G0);
+		DetailTier1Parts.Add(G1);
+		DetailTier1Parts.Add(Guard);
+	}
 
 	// Blade: four overlapping 6 cm boxes stepped along a shallow arc that turns 56 deg toward -Y.
 	// 4.8 cm of advance each gives ~19 cm of arc; 45 mm tall and 18 mm thick, so the concave (-Y)
@@ -753,9 +878,13 @@ void ASnorkelerCharacter::BuildBody()
 			const float MidRad = FMath::DegreesToRadians(MidDeg);
 			const FVector2D Dir(FMath::Cos(MidRad), FMath::Sin(MidRad));
 			const FVector2D Centre2D = P + Dir * (StepLen * 0.5f);
-			StickMeshes.Add(MakePart(this, *FString::Printf(TEXT("StickBlade%d"), i), Cube, StickRoot,
+			UStaticMeshComponent* Blade = MakePart(this, *FString::Printf(TEXT("StickBlade%d"), i), Cube, StickRoot,
 				FVector(Centre2D.X, Centre2D.Y, 0.f), FRotator(0.f, MidDeg, 0.f),
-				FVector(SegLen * 0.01f, 0.018f, 0.045f)));
+				FVector(SegLen * 0.01f, 0.018f, 0.045f));
+			StickMeshes.Add(Blade);
+			// The four boxes overlap along the arc, so one of them alone still reads as a blade at
+			// distance: keep Blade0 at every tier and drop the three that only round off the hook.
+			if (i > 0) { DetailTier1Parts.Add(Blade); }
 			P += Dir * StepLen;
 			Heading += TurnDeg;
 		}
@@ -769,6 +898,161 @@ void ASnorkelerCharacter::BuildBody()
 
 	for (UStaticMeshComponent* C : StickMeshes) { C->SetVisibility(false); }
 	for (UStaticMeshComponent* C : PrimitiveBody) { C->SetVisibility(false); }
+}
+
+// ---------------------------------------------------------------------------
+// iOS / mobile render budget (branch ios-render; docs/ios_rendering.md)
+//
+// Three independent, presentation-only levers over the 72 static mesh components BuildBody makes:
+//   1. shadows      - every part is a second draw in the shadow-depth pass; only the human needs it
+//   2. low-poly     - the engine sphere is ~960 tris and a pawn carries twelve of them
+//   3. detail tiers - distance-driven visibility, in three steps
+// None of this moves, detaches or destroys a component: StickBladeTip and SnorkelTop keep their
+// transforms at every tier, so GetStickPoint(), the pick-up band and UBreathComponent are unchanged.
+// ---------------------------------------------------------------------------
+void ASnorkelerCharacter::ResolveBodyShapes()
+{
+	// Soft paths with a graceful fallback: Scripts/build_level.py generates these at the SAME 100 cm
+	// size as the engine primitives, so nothing in BuildBody's scale maths changes. Missing assets
+	// simply leave the engine shapes in place and the Windows build looks exactly as it did.
+	UStaticMesh* LowSphere = SphereMeshPath.LoadSynchronous();
+	UStaticMesh* LowCylinder = CylinderMeshPath.LoadSynchronous();
+	if (!LowSphere && !LowCylinder) { return; }
+
+	UStaticMesh* EngineSphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UStaticMesh* EngineCylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+
+	int32 Swapped = 0;
+	auto SwapIn = [&](const TArray<TObjectPtr<UStaticMeshComponent>>& Parts)
+	{
+		for (UStaticMeshComponent* C : Parts)
+		{
+			if (!C) { continue; }
+			const UStaticMesh* Current = C->GetStaticMesh();
+			// The parts are Movable (they are animated every tick), so swapping the mesh at BeginPlay
+			// is legal; the material override survives because both meshes have one section.
+			if (LowSphere && EngineSphere && Current == EngineSphere)         { C->SetStaticMesh(LowSphere);   ++Swapped; }
+			else if (LowCylinder && EngineCylinder && Current == EngineCylinder) { C->SetStaticMesh(LowCylinder); ++Swapped; }
+		}
+	};
+	SwapIn(PrimitiveBody);
+	SwapIn(HandMeshes);
+	SwapIn(GearMeshes);
+	SwapIn(FinMeshes);
+	SwapIn(StickMeshes);
+
+	if (Swapped > 0)
+	{
+		UE_LOG(LogSnorkeler, Verbose, TEXT("%s: %d body primitives swapped to the low-poly shapes (%s / %s)."),
+			*GetName(), Swapped,
+			LowSphere ? *LowSphere->GetName() : TEXT("-"),
+			LowCylinder ? *LowCylinder->GetName() : TEXT("-"));
+	}
+}
+
+void ASnorkelerCharacter::ApplyBodyShadowSettings()
+{
+	// One flag over every built primitive. CastShadow is the master switch: with it off the part
+	// never enters a shadow-depth pass at all, which is the half of the pawn draw cost that buys
+	// nothing on a pawn the player is not looking at from behind.
+	const bool bShadow = bCastBodyShadows;
+	auto Apply = [bShadow](const TArray<TObjectPtr<UStaticMeshComponent>>& Parts)
+	{
+		for (UStaticMeshComponent* C : Parts)
+		{
+			if (C && static_cast<bool>(C->CastShadow) != bShadow) { C->SetCastShadow(bShadow); }
+		}
+	};
+	Apply(PrimitiveBody);
+	Apply(HandMeshes);
+	Apply(GearMeshes);
+	Apply(FinMeshes);
+	Apply(StickMeshes);
+	Apply(VestMeshes);   // referee vest; empty on a player pawn
+}
+
+bool ASnorkelerCharacter::IsHiddenByDetailTier(UStaticMeshComponent* Part) const
+{
+	// Tier 0 is the overwhelmingly common case (the human, and every pawn in the headless sim), so
+	// it costs one compare. Past that the lists are 35 and 4 entries long and are only consulted
+	// for the two groups whose visibility something else rewrites per tick.
+	if (CurrentDetailTier <= 0 || !Part) { return false; }
+	if (CurrentDetailTier >= 2 && DetailTier2Parts.Contains(Part)) { return true; }
+	return DetailTier1Parts.Contains(Part);
+}
+
+void ASnorkelerCharacter::SetDetailTier(int32 NewTier)
+{
+	NewTier = FMath::Clamp(NewTier, 0, 2);
+	if (NewTier == CurrentDetailTier) { return; }
+	CurrentDetailTier = NewTier;
+
+	// Re-showing is conditional: other rules already hide some of these parts and the LOD must not
+	// override them. The pusher is stowed on the deck (UpdateGear), the hands and the flesh go away
+	// behind a real mannequin (ApplyGearMaterials), and a referee's fist and pusher are held down by
+	// bHiddenInGame, which SetVisibility cannot undo anyway.
+	const bool bInWater = GetSwimState() != ESwimState::None;
+	auto Apply = [&](const TArray<TObjectPtr<UStaticMeshComponent>>& Parts, int32 HideFromTier)
+	{
+		const bool bTierHidden = (CurrentDetailTier >= HideFromTier);
+		for (UStaticMeshComponent* C : Parts)
+		{
+			if (!C) { continue; }
+			bool bWant = !bTierHidden;
+			if (bWant)
+			{
+				if (StickMeshes.Contains(C))     { bWant = bInWater; }
+				else if (HandMeshes.Contains(C)) { bWant = !bHasSkeletalBody; }
+			}
+			if (C->IsVisible() != bWant) { C->SetVisibility(bWant); }
+		}
+	};
+	Apply(DetailTier1Parts, 1);
+	Apply(DetailTier2Parts, 2);
+}
+
+void ASnorkelerCharacter::UpdateDetailLod(float DeltaSeconds)
+{
+	// Nothing to draw, nothing to do. FApp::CanEverRender() is false under -nullrhi, which is how
+	// the headless sim batches run (Content/Python/claude_sim.py): they keep a local player and a
+	// camera manager, so the "no viewer" test below would NOT catch them. Leaving every pawn at
+	// tier 0 there means the sim sees exactly the rig it has always seen.
+	if (IsRunningDedicatedServer() || !FApp::CanEverRender()) { return; }
+	if (!bDistanceDetailLod)
+	{
+		if (CurrentDetailTier != 0) { SetDetailTier(0); }
+		return;
+	}
+
+	DetailLodTimer -= DeltaSeconds;
+	if (DetailLodTimer > 0.f) { return; }
+	DetailLodTimer = FMath::Max(DetailLodInterval, 0.05f);
+
+	// snorkeler.PawnDetail pins every pawn to a tier so a `stat rhi` reading can be attributed.
+	const int32 Forced = CVarSnorkelerPawnDetail.GetValueOnGameThread();
+	if (Forced >= 0) { SetDetailTier(Forced); return; }
+
+	// The viewer is the first local player's camera manager, which in PIE is the PIE viewport's
+	// camera - the right reference for every pawn, AI ones included, since they are all drawn into
+	// that one view. No local player yet (a bot spawned at BeginPlay before the controller, or a
+	// headless run that still ticks pawns) means no distance to measure: stay at full detail.
+	APlayerCameraManager* CamMgr = UGameplayStatics::GetPlayerCameraManager(this, 0);
+	if (!CamMgr)
+	{
+		SetDetailTier(0);
+		return;
+	}
+
+	// Hysteresis: a pawn hovering on a threshold must come DetailTierHysteresis back inside before
+	// the coarser tier is given up, so parts cannot flicker in and out every quarter second.
+	float T1 = DetailTier1Distance;
+	float T2 = FMath::Max(DetailTier2Distance, DetailTier1Distance);
+	if (CurrentDetailTier >= 1) { T1 -= DetailTierHysteresis; }
+	if (CurrentDetailTier >= 2) { T2 -= DetailTierHysteresis; }
+
+	const float Distance = static_cast<float>(FVector::Dist(CamMgr->GetCameraLocation(), GetActorLocation()));
+	const int32 Tier = (Distance > T2) ? 2 : ((Distance > T1) ? 1 : 0);
+	SetDetailTier(Tier);
 }
 
 void ASnorkelerCharacter::ApplyGearMaterials()
@@ -823,18 +1107,23 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		C->SetMaterial(0, StickCol);
 	}
 	// Hands ride the procedural joints, so they follow the primitive body's visibility.
+	// (SetTeam re-runs this at any time, so - like UpdateGear - it has to leave parts the current
+	// detail tier has dropped alone rather than re-showing them.)
 	for (UStaticMeshComponent* C : HandMeshes)
 	{
 		C->SetMaterial(0, C->GetName().StartsWith(TEXT("GloveR")) ? GloveCol : Skin);
-		C->SetVisibility(!bHasSkeletalBody);
+		C->SetVisibility(!bHasSkeletalBody && !IsHiddenByDetailTier(C));
 	}
 	for (UStaticMeshComponent* C : PrimitiveBody)
 	{
 		const FString N = C->GetName();
 		const bool bSuit = N.Contains(TEXT("Chest")) || N.Contains(TEXT("Belly")) || N.Contains(TEXT("Hips"));
 		C->SetMaterial(0, bSuit ? Suit : Skin);
-		C->SetVisibility(!bHasSkeletalBody);
+		C->SetVisibility(!bHasSkeletalBody && !IsHiddenByDetailTier(C));
 	}
+	// A referee's cap / gloves are re-tinted over the team colours every time (SetTeam re-runs this
+	// after BeginPlay); the kit itself is only built once, so the call is idempotent.
+	if (bReferee && HasActorBegunPlay()) { ApplyRefereeKit(); }
 }
 
 void ASnorkelerCharacter::AttachGearToSkeleton()
@@ -911,9 +1200,12 @@ void ASnorkelerCharacter::UpdateGear()
 	// The pusher is part of the kit, not a pickup: it is carried whenever the player is in the
 	// water and stowed on the deck. (The old rule showed it only while a puck was held, which made
 	// it pop into existence on contact.)
+	// ...except for the pieces the current detail tier has dropped: SetDetailTier owns those, so ask
+	// before re-showing or this per-tick rewrite would undo the LOD on the next frame.
 	for (UStaticMeshComponent* C : StickMeshes)
 	{
-		if (C->IsVisible() != bInWater) { C->SetVisibility(bInWater); }
+		const bool bWant = bInWater && !IsHiddenByDetailTier(C);
+		if (C->IsVisible() != bWant) { C->SetVisibility(bWant); }
 	}
 }
 
@@ -1318,6 +1610,7 @@ void ASnorkelerCharacter::Input_Move(const FInputActionValue& Value)
 {
 	const FVector2D Axis = Value.Get<FVector2D>();
 	if (!Controller) { return; }
+	if (bAutoPilot) { return; }   // dead ball: the pawn is swimming itself back to the wall
 
 	const FRotator ControlRot = Controller->GetControlRotation();
 	const FRotator YawRot(0.f, ControlRot.Yaw, 0.f);
@@ -1348,6 +1641,7 @@ void ASnorkelerCharacter::Input_Look(const FInputActionValue& Value)
 void ASnorkelerCharacter::Input_DescendStarted()
 {
 	if (!SnorkelerMovement) { return; }
+	if (bAutoPilot) { return; }
 	if (SnorkelerMovement->IsSwimmingCustom())
 	{
 		SnorkelerMovement->SetDescendHeld(true);
@@ -1362,6 +1656,7 @@ void ASnorkelerCharacter::Input_DescendTriggered()
 {
 	// Held. Also covers jumping in off the deck with Space still down: as soon as the swim
 	// state turns on, the hold becomes a descend without the player re-pressing anything.
+	if (bAutoPilot) { return; }
 	if (SnorkelerMovement && SnorkelerMovement->IsSwimmingCustom())
 	{
 		SnorkelerMovement->SetDescendHeld(true);
@@ -1377,21 +1672,25 @@ void ASnorkelerCharacter::Input_DescendCompleted()
 // Left Ctrl: hold to rise. Does nothing on the deck.
 void ASnorkelerCharacter::Input_AscendStarted()
 {
+	if (bAutoPilot) { return; }
 	if (SnorkelerMovement && SnorkelerMovement->IsSwimmingCustom()) { SnorkelerMovement->SetAscendHeld(true); }
 }
 
 void ASnorkelerCharacter::Input_AscendTriggered()
 {
+	if (bAutoPilot) { return; }
 	if (SnorkelerMovement && SnorkelerMovement->IsSwimmingCustom()) { SnorkelerMovement->SetAscendHeld(true); }
 }
 
 void ASnorkelerCharacter::Input_AscendCompleted()
 {
+	// The auto-pilot owns the ascend while it is on; a release must not cut its held rise short.
+	if (bAutoPilot) { return; }
 	if (SnorkelerMovement) { SnorkelerMovement->SetAscendHeld(false); }
 }
 
-void ASnorkelerCharacter::Input_SprintStart() { if (SnorkelerMovement) SnorkelerMovement->bSprinting = true; }
-void ASnorkelerCharacter::Input_SprintEnd()   { if (SnorkelerMovement) SnorkelerMovement->bSprinting = false; }
+void ASnorkelerCharacter::Input_SprintStart() { if (SnorkelerMovement && !bAutoPilot) SnorkelerMovement->bSprinting = true; }
+void ASnorkelerCharacter::Input_SprintEnd()   { if (SnorkelerMovement && !bAutoPilot) SnorkelerMovement->bSprinting = false; }
 
 // Left mouse button / right trigger. A click bumps the puck 24 in along the stick; holding past
 // FlickHoldTime primes a flick (HUD marker + a wind-up on the blade) and releasing sends it 4 ft
@@ -1408,6 +1707,9 @@ float ASnorkelerCharacter::StickHeldSeconds() const
 
 void ASnorkelerCharacter::Input_StickStarted()
 {
+	// Dead ball: the stick does nothing until the buzzer.
+	if (bAutoPilot) { return; }
+
 	// Pressing the stick button next to a puck somebody else is carrying is a STEAL, and that is all
 	// this press does: bStickHeld stays false, so the release is not read as a bump or a flick on the
 	// puck we have just taken. With nothing to steal this is the unchanged bump/flick path.
@@ -1430,12 +1732,20 @@ void ASnorkelerCharacter::Input_StickTriggered()
 	// Held. The priming clock lives in UpdatePuckInteraction; this only keeps the flag alive if a
 	// Started was ever missed (entering the water with the button already down). A press that has
 	// already been spent on a steal stays spent until it is released.
-	if (bStickPressConsumed) { return; }
+	if (bAutoPilot || bStickPressConsumed) { return; }
 	bStickHeld = true;
 }
 
 void ASnorkelerCharacter::Input_StickCompleted()
 {
+	if (bAutoPilot)
+	{
+		// A press that started before the goal (or during the dead ball) is simply dropped.
+		bStickPressConsumed = false;
+		bStickHeld = false;
+		bFlickPrimed = false;
+		return;
+	}
 	if (bStickPressConsumed)
 	{
 		// This press stole a puck; releasing it must not also bump the puck we just won.
@@ -1485,6 +1795,100 @@ void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt)
 	}
 	// APuckActor::Bump / Flick already drop both sides of the carry; belt and braces.
 	CarriedPuck = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Auto-pilot (dead-ball restarts, docs/referees.md)
+//
+// After a goal the human's pawn swims itself back to its wall spot exactly as the bots do: the
+// move / stick / dive handlers above are muted while bAutoPilot, the look stays with the player
+// (the camera is never yanked), and UpdateAutoPilot drives the movement component from Tick.
+// ---------------------------------------------------------------------------
+void ASnorkelerCharacter::SetAutoPilot(bool bOn, FVector Target)
+{
+	if (bOn)
+	{
+		AutoPilotTarget = Target;
+		// Whatever the hands were doing is over: no held press can bump the puck on release, and
+		// the pawn's own vertical intent is replaced by the auto-pilot's from this frame on.
+		bStickHeld = false;
+		bFlickPrimed = false;
+		bStickPressConsumed = false;
+		if (SnorkelerMovement)
+		{
+			SnorkelerMovement->SetDescendHeld(false);
+			SnorkelerMovement->bSprinting = false;
+		}
+		if (!bAutoPilot)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("Auto-pilot on: %s to %s"), *GetName(), *Target.ToCompactString());
+		}
+		bAutoPilot = true;
+		return;
+	}
+	if (bAutoPilot)
+	{
+		// Hand the controls back with nothing latched: Ctrl / Space / Shift are read fresh.
+		if (SnorkelerMovement)
+		{
+			SnorkelerMovement->SetAscendHeld(false);
+			SnorkelerMovement->SetDescendHeld(false);
+			SnorkelerMovement->bSprinting = false;
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("Auto-pilot off: %s"), *GetName());
+	}
+	bAutoPilot = false;
+}
+
+void ASnorkelerCharacter::UpdateAutoPilot(float DeltaSeconds)
+{
+	if (!bAutoPilot || !SnorkelerMovement) { return; }
+	if (bSpectator) { return; }                  // parked outside the match: never steered anywhere
+	const ESwimState Swim = GetSwimState();
+	if (Swim == ESwimState::None) { return; }   // on the deck: nothing to steer
+
+	// 1. Up first: hold the ascend until the swim state is Surface (the movement component
+	//    auto-surfaces on arrival), then let it go.
+	const bool bAtSurface = (Swim == ESwimState::Surface);
+	SnorkelerMovement->SetDescendHeld(false);
+	SnorkelerMovement->SetAscendHeld(!bAtSurface);
+
+	// 2. Toward the spot in the horizontal plane: full input beyond 150 cm, proportional inside,
+	//    none inside 60 cm. Sprint across a long leg so the swim back does not eat the restart.
+	FVector ToSpot = AutoPilotTarget - GetActorLocation();
+	ToSpot.Z = 0.0;
+	const float Dist = static_cast<float>(ToSpot.Size());
+	if (Dist > 60.f)
+	{
+		const FVector Dir = ToSpot.GetSafeNormal();
+		const float Scale = (Dist >= 150.f) ? 1.f : FMath::Clamp(Dist / 150.f, 0.f, 1.f);
+		AddMovementInput(Dir, Scale);
+		SnorkelerMovement->bSprinting = (Dist > 500.f);
+		return;
+	}
+	SnorkelerMovement->bSprinting = false;
+
+	// 3. On the spot: turn the BODY toward the centre of the pitch. Only the actor rotation, never
+	//    the control rotation, so the player's camera is left exactly where they were looking. (The
+	//    movement component keeps the current facing while the swimmer is drifting, so this sticks.)
+	FVector Centre = FVector(2500.0, 1250.0, 0.0);
+	if (const UWorld* World = GetWorld())
+	{
+		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			const FBox Arena = GM->GetArena();
+			Centre = FVector((Arena.Min.X + Arena.Max.X) * 0.5, (Arena.Min.Y + Arena.Max.Y) * 0.5, 0.0);
+		}
+	}
+	FVector Face = Centre - GetActorLocation();
+	Face.Z = 0.0;
+	if (!Face.IsNearlyZero())
+	{
+		const FRotator Wanted(0.f, static_cast<float>(Face.Rotation().Yaw), 0.f);
+		const FRotator Current = GetActorRotation();
+		const FRotator Next = FMath::RInterpConstantTo(Current, Wanted, DeltaSeconds, 120.f);
+		SetActorRotation(FRotator(Current.Pitch, Next.Yaw, Current.Roll));
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -26,10 +26,12 @@ class POOLSNORKELER_API USimScenarioLibrary : public UBlueprintFunctionLibrary
 
 public:
 	/** Build one scenario in the world of WorldContextObject from a run spec (docs/sim_harness.md
-	    "Run spec"). Setup order: bSpawnOpponent off, RemoveAllBots, formations, seed, human, SpawnBot per
-	    entry, ResetMatch, every breath to 1, human, puck, place, carrier, every AI ResetAiState.
-	    False (with OutError filled in) on a malformed spec, a missing game mode or a failed spawn;
-	    the world may then be half set up. */
+	    "Run spec"). Setup order: bSpawnOpponent off, RemoveAllBots, formations, seed, human, referees
+	    ("referees", default 3; respawned only when the count changes), SpawnBot per entry, ResetMatch
+	    (phase Ready), every breath to 1, puck, place, carrier, every AI ResetAiState, then - unless the
+	    spec is a plain line-up ("kickoff" defaults to false when place / carrier / puck are given) - the
+	    buzzer, so a staged scenario is live at once. False (with OutError filled in) on a malformed
+	    spec, a missing game mode or a failed spawn; the world may then be half set up. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|Sim", meta = (WorldContext = "WorldContextObject"))
 	static bool SetupScenario(UObject* WorldContextObject, const FString& SpecJson, FString& OutError);
 

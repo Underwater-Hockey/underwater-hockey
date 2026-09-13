@@ -14,6 +14,7 @@
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerMovementComponent.h"
+#include "SnorkelerRefereeController.h"
 #include "UwhTypes.h"
 
 #include "Engine/Engine.h"
@@ -368,6 +369,8 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 			{
 				Human->bSpectator = true;
 				Human->SetActorHiddenInGame(true);
+				// A kickoff hold from the game mode's BeginPlay must not steer the parked pawn.
+				Human->SetAutoPilot(false);
 				SimHarnessDropPuck(Human);
 				const FVector Park(600.0, 1250.0, SimHarnessSurfaceZ(Human, GM));
 				if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
@@ -384,6 +387,28 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 		{
 			OutError = FString::Printf(TEXT("SetupScenario: human '%s' is not 'spectator' or 'keep'"), *HumanMode);
 			return false;
+		}
+	}
+
+	// ---- 4b. referees --------------------------------------------------------------
+	// "referees" (default 3, 0 to play without them). Spawned BEFORE the bots and kept across the
+	// runs of a batch when the count already matches (a respawn would only re-play the log lines).
+	// RefereeCount follows the spec so ResetMatch below neither adds referees to a run that asked
+	// for none nor doubles the ones just spawned.
+	{
+		const int32 WantedReferees = FMath::Max(0, static_cast<int32>(SimHarnessNumber(SpecPtr, TEXT("referees"), 3.0)));
+		GM->RefereeCount = WantedReferees;
+		if (GM->GetReferees().Num() != WantedReferees)
+		{
+			GM->RemoveAllReferees();
+			for (int32 Index = 0; Index < WantedReferees; ++Index)
+			{
+				if (!GM->SpawnReferee(Index))
+				{
+					OutError = FString::Printf(TEXT("SetupScenario: referee %d failed to spawn"), Index + 1);
+					return false;
+				}
+			}
 		}
 	}
 
@@ -606,8 +631,24 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 		if (IsValid(*It)) { It->ResetAiState(); }
 	}
 
-	UE_LOG(LogSnorkeler, Log, TEXT("[Sim] scenario '%s' set up: %d bot(s), seed %d, White %s, Black %s"),
-		*RunName, SpawnedBots.Num(), Seed, UwhFormationName(GM->WhiteFormation), UwhFormationName(GM->BlackFormation));
+	// ---- 12. kickoff or live play --------------------------------------------------
+	// ResetMatch left the match in the Ready phase (referees signalling, players held on their walls
+	// for KickoffReadySeconds, then the buzzer). That is the real kickoff and the default for a plain
+	// line-up; a scenario that PLACES bots or hands the puck to a carrier is mid-play by construction,
+	// so play is made live at once (the buzzer now) - otherwise the dead-ball rule would send every
+	// placed bot back to its wall and drop the carried puck. "kickoff": true / false overrides.
+	{
+		const bool bStaged = Spec->HasField(TEXT("place")) || Spec->HasField(TEXT("carrier")) || Spec->HasField(TEXT("puck"));
+		const bool bKickoff = SimHarnessBool(SpecPtr, TEXT("kickoff"), !bStaged);
+		if (!bKickoff)
+		{
+			GM->OnBuzzer();
+		}
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Sim] scenario '%s' set up: %d bot(s), %d referee(s), seed %d, White %s, Black %s, phase %s"),
+		*RunName, SpawnedBots.Num(), GM->GetReferees().Num(), Seed,
+		UwhFormationName(GM->WhiteFormation), UwhFormationName(GM->BlackFormation), UwhMatchPhaseName(GM->GetMatchPhase()));
 	return true;
 }
 
@@ -641,6 +682,9 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 	Writer->WriteValue(GM ? GM->ScoreBlack : 0);
 	Writer->WriteArrayEnd();
 
+	// Match phase (docs/referees.md): "Playing" / "GoalSignal" / "PuckReturn" / "Ready".
+	Writer->WriteValue(TEXT("phase"), FString(GM ? UwhMatchPhaseName(GM->GetMatchPhase()) : TEXT("Playing")));
+
 	Writer->WriteArrayStart(TEXT("pawns"));
 	for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 	{
@@ -653,12 +697,15 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 		if (!Breath) { continue; }
 
 		const ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Pawn->GetController());
+		// A water referee: "team" REF, "pos" its role, "state" / "detail" from its own controller.
+		const ASnorkelerRefereeController* RefBrain = Pawn->bReferee
+			? Cast<ASnorkelerRefereeController>(Pawn->GetController()) : nullptr;
 		const FVector Loc = Pawn->GetActorLocation();
 
 		Writer->WriteObjectStart();
 		Writer->WriteValue(TEXT("n"), SimHarnessNameOf(Pawn));
-		Writer->WriteValue(TEXT("team"), FString(UwhTeamName(Pawn->GetTeam())));
-		Writer->WriteValue(TEXT("ai"), Pawn->bAiPawn);
+		Writer->WriteValue(TEXT("team"), Pawn->bReferee ? FString(TEXT("REF")) : FString(UwhTeamName(Pawn->GetTeam())));
+		Writer->WriteValue(TEXT("ai"), Pawn->bAiPawn || Pawn->bReferee);
 		Writer->WriteValue(TEXT("x"), FMath::RoundToInt32(Loc.X));
 		Writer->WriteValue(TEXT("y"), FMath::RoundToInt32(Loc.Y));
 		Writer->WriteValue(TEXT("z"), FMath::RoundToInt32(Loc.Z));
@@ -666,9 +713,18 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 		Writer->WriteRawJSONValue(TEXT("breath"), SimHarnessFixed(static_cast<double>(Breath->GetBreathFraction()), 3));
 		Writer->WriteValue(TEXT("speed"), FMath::RoundToInt32(Pawn->GetVelocity().Size()));
 		Writer->WriteValue(TEXT("carry"), Pawn->CarriedPuck.IsValid() ? 1 : 0);
-		Writer->WriteValue(TEXT("state"), Brain ? Brain->GetAiStateName() : FString());
-		Writer->WriteValue(TEXT("detail"), Brain ? Brain->GetAiDetail() : FString());
-		Writer->WriteValue(TEXT("pos"), Brain ? Brain->GetPositionName() : FString());
+		if (RefBrain)
+		{
+			Writer->WriteValue(TEXT("state"), RefBrain->GetRefStateName());
+			Writer->WriteValue(TEXT("detail"), RefBrain->GetRefDetail());
+			Writer->WriteValue(TEXT("pos"), RefBrain->GetRoleName());
+		}
+		else
+		{
+			Writer->WriteValue(TEXT("state"), Brain ? Brain->GetAiStateName() : FString());
+			Writer->WriteValue(TEXT("detail"), Brain ? Brain->GetAiDetail() : FString());
+			Writer->WriteValue(TEXT("pos"), Brain ? Brain->GetPositionName() : FString());
+		}
 		Writer->WriteRawJSONValue(TEXT("blade"), SimHarnessFixed(FVector::Dist(Pawn->GetStickPoint(), PuckLoc), 1));
 		Writer->WriteObjectEnd();
 	}

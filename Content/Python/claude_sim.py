@@ -32,6 +32,7 @@ FORMATIONS = ('3-3', '2-3-1', '3-2-1', '3-1-2', '2-2-2')
 ARENA_X0, ARENA_X1, ARENA_Y0, ARENA_Y1 = 1214.0, 3786.0, 500.0, 2000.0
 WALL_Y_MIN, WALL_Y_MAX = 550.0, 1950.0     # game mode BotWallY clamp range along a team's wall
 BOTTOM_Z = -260.0                          # floor -300 + swim capsule half height 40
+REFEREES = 3                               # water referees per scenario (docs/referees.md); 0..3
 LEVEL = '/Game/Pool/Maps/PoolLevel'
 SIM_ARGS = ['-game', '-nullrhi', '-nosound', '-unattended', '-nosplash', '-NoVerifyGC']
 
@@ -113,21 +114,24 @@ def _place(bot, x, y, yaw, down=True, breath=None, z=None):
     return d
 
 
-def _spec(name, seed, seconds, formations, bots, **extra):
-    s = dict(name=name, seed=int(seed), seconds=float(seconds), formations=formations, bots=bots, human='spectator')
+def _spec(name, seed, seconds, formations, bots, referees=REFEREES, **extra):
+    """Run spec skeleton. `referees` (0..3, default 3) = water referees SetupScenario spawns before the players."""
+    s = dict(name=name, seed=int(seed), seconds=float(seconds), formations=formations, bots=bots, human='spectator',
+             referees=int(referees))
     s.update({k: v for k, v in extra.items() if v is not None})
     return s
 
 
-def kickoff(seed, white='3-3', black='3-3', n=6, seconds=90, stop_score=0, **overrides):
+def kickoff(seed, white='3-3', black='3-3', n=6, seconds=90, stop_score=0, referees=REFEREES, **overrides):
     """n v n kickoff from the walls, random skills, puck on the centre spot (ResetMatch).
     stop_score > 0 = a game to that many goals (`seconds` becomes the safety cap)."""
-    s = _spec('kickoff', seed, seconds, {'White': white, 'Black': black}, _bots(n, n), stop_score=(int(stop_score) or None))
+    s = _spec('kickoff', seed, seconds, {'White': white, 'Black': black}, _bots(n, n), referees=referees,
+              stop_score=(int(stop_score) or None))
     s.update(overrides)
     return s
 
 
-def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', **overrides):
+def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', referees=REFEREES, **overrides):
     """6 v 6, puck in the defending team's corner; their back bot carries it, two defenders and three
     attackers already down around it, everyone else at their wall."""
     defending = 'Black' if str(defending).lower().startswith('b') else 'White'
@@ -147,56 +151,72 @@ def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', **over
     for i, (dx, dy) in zip(a_idx[:3], ((420, 180), (380, 350), (520, 250))):  # three attackers 400..600 cm
         x, y = px + dx * ax, py + dy * ay
         place.append(_place(i, x, y, _yaw_to(x, y, px, py)))
-    s = _spec('corner_%s' % defending.lower(), seed, seconds, {'White': white, 'Black': black}, bots,
+    s = _spec('corner_%s' % defending.lower(), seed, seconds, {'White': white, 'Black': black}, bots, referees=referees,
               puck=[px, py], carrier=carrier, place=place)
     s.update(overrides)
     return s
 
 
-def wall(seed, seconds=45, white='3-3', black='3-3', **overrides):
+def wall(seed, seconds=45, white='3-3', black='3-3', referees=REFEREES, **overrides):
     """6 v 6, puck on the Y 500 wall at X 2500; a White carrier on it facing +X, Black's nearest bot 300 cm ahead."""
     bots = _bots(6, 6)
     px, py = 2500.0, 560.0
     w = min(_team_indices(bots, 'White'), key=lambda i: abs(bots[i]['y'] - py))
     b = min(_team_indices(bots, 'Black'), key=lambda i: abs(bots[i]['y'] - py))
     place = [_place(w, px - 40, py, 0.0), _place(b, px + 300, py, 180.0)]
-    s = _spec('wall', seed, seconds, {'White': white, 'Black': black}, bots, puck=[px, py], carrier=w, place=place)
+    s = _spec('wall', seed, seconds, {'White': white, 'Black': black}, bots, referees=referees, puck=[px, py], carrier=w, place=place)
     s.update(overrides)
     return s
 
 
-def press(seed, seconds=30, **overrides):
+def goal_restart(seed, seconds=60, white='3-3', black='3-3', referees=REFEREES, **overrides):
+    """6 v 6 with three referees; the puck at (3600, 1250), 150 cm short of the East goal line, on the stick of a White
+    carrier facing +X, everybody else at their wall. A White goal follows within seconds, so the run measures the
+    whole restart sequence (Playing -> GoalSignal -> PuckReturn -> Ready -> Playing): restart_mean_s,
+    puck_return_mean_s, players_at_wall_at_buzzer_frac."""
+    bots = _bots(6, 6)
+    px, py = 3600.0, 1250.0
+    w = min(_team_indices(bots, 'White'), key=lambda i: abs(bots[i]['y'] - py))
+    place = [_place(w, px - 40, py, 0.0)]
+    s = _spec('goal_restart', seed, seconds, {'White': white, 'Black': black}, bots, referees=referees,
+              puck=[px, py], carrier=w, place=place)
+    s.update(overrides)
+    return s
+
+
+def press(seed, seconds=30, referees=REFEREES, **overrides):
     """1 Black carrier at (2000,1250) facing -X (toward the West goal it attacks) vs 2 White pressers
     down 350 cm ahead of it, +-200 Y."""
     bots = [dict(team='Black', y=1250.0, skills=None), dict(team='White', y=1050.0, skills=None), dict(team='White', y=1450.0, skills=None)]
     px, py = 2000.0, 1250.0
     place = [_place(0, px, py, 180.0), _place(1, px - 350, py - 200, 0.0), _place(2, px - 350, py + 200, 0.0)]
-    s = _spec('press', seed, seconds, {'White': '3-3', 'Black': '3-3'}, bots, puck=[px, py], carrier=0, place=place)
+    s = _spec('press', seed, seconds, {'White': '3-3', 'Black': '3-3'}, bots, referees=referees, puck=[px, py], carrier=0, place=place)
     s.update(overrides)
     return s
 
 
-def handoff(seed, seconds=30, **overrides):
+def handoff(seed, seconds=30, referees=REFEREES, **overrides):
     """2 White (carrier with breath 0.40 at (2200,1250) facing +X, teammate down 150 cm ahead-right,
     inside the handoff pass range of FlickDistance x 1.6 ~ 195 cm) vs 1 Black down 600 cm ahead facing the carrier."""
     bots = [dict(team='White', y=1250.0, skills=None), dict(team='White', y=1450.0, skills=None), dict(team='Black', y=1250.0, skills=None)]
     px, py = 2200.0, 1250.0
     d = 150.0 / math.sqrt(2.0)   # ahead-right at 45 deg (facing +X, right is +Y); 250 was outside pass range
     place = [_place(0, px, py, 0.0, breath=0.40), _place(1, px + d, py + d, 0.0), _place(2, px + 600, py, 180.0)]
-    s = _spec('handoff', seed, seconds, {'White': '3-3', 'Black': '3-3'}, bots, puck=[px, py], carrier=0, place=place)
+    s = _spec('handoff', seed, seconds, {'White': '3-3', 'Black': '3-3'}, bots, referees=referees, puck=[px, py], carrier=0, place=place)
     s.update(overrides)
     return s
 
 
 def custom(**kw):
-    """Passthrough: any run-spec keys; missing name/seed/seconds/formations/bots/human get defaults."""
+    """Passthrough: any run-spec keys; missing name/seed/seconds/formations/bots/human/referees get defaults."""
     s = _spec(kw.pop('name', 'custom'), kw.pop('seed', 1), kw.pop('seconds', 60),
-              kw.pop('formations', {'White': '3-3', 'Black': '3-3'}), kw.pop('bots', None) or _bots(6, 6))
+              kw.pop('formations', {'White': '3-3', 'Black': '3-3'}), kw.pop('bots', None) or _bots(6, 6),
+              referees=kw.pop('referees', REFEREES))
     s.update(kw)
     return s
 
 
-PRESETS = dict(kickoff=kickoff, corner=corner, wall=wall, press=press, handoff=handoff, custom=custom)
+PRESETS = dict(kickoff=kickoff, corner=corner, wall=wall, goal_restart=goal_restart, press=press, handoff=handoff, custom=custom)
 
 
 # ---- validation (pure) ----------------------------------------------------------------------
@@ -273,6 +293,8 @@ def validate_run_spec(spec):
                     e.append('place[%d].down not a bool' % i)
     if 'stop_score' in spec and (not isinstance(spec['stop_score'], int) or isinstance(spec['stop_score'], bool) or spec['stop_score'] < 0):
         e.append('stop_score must be a non-negative int')
+    if 'referees' in spec and (not isinstance(spec['referees'], int) or isinstance(spec['referees'], bool) or not (0 <= spec['referees'] <= 3)):
+        e.append('referees must be an int 0..3')
     if spec.get('human', 'spectator') not in ('spectator', 'keep'):
         e.append('human %r not spectator|keep' % (spec.get('human'),))
     return e
@@ -613,7 +635,8 @@ def visual_stop():
 def help():
     return (
         'claude_sim: headless bot-vs-bot batches (docs/sim_harness.md)\n'
-        '  presets: kickoff(seed, white, black, n, seconds) corner(seed, defending) wall(seed) press(seed) handoff(seed) custom(**kw)\n'
+        '  presets: kickoff(seed, white, black, n, seconds) corner(seed, defending) wall(seed) goal_restart(seed, seconds)\n'
+        '           press(seed) handoff(seed) custom(**kw); every preset takes referees=0..3 (default 3)\n'
         '  make_batch(name, [(group, preset|spec)...], repeats, seed, hz, sample_hz) -> spec dict; validate_run_spec(spec) -> [errors]\n'
         '  batch(name, runs, repeats=3, seed=1, hz=30, sample_hz=10, build=False, launch=True, config=DebugGame)\n'
         '      writes Saved/Experiments/sim/<name>/spec.json, optional UBT build (DebugGame editor DLL), launches the -nullrhi process\n'

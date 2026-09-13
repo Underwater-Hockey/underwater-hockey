@@ -1,4 +1,5 @@
-// PoolSnorkeler - single-player underwater-hockey match rules (score, goal reset).
+// PoolSnorkeler - single-player underwater-hockey match rules (score, match phases, dead-ball
+// restarts, the water referees). Design contract: docs/referees.md.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -8,6 +9,7 @@
 
 class ASnorkelerCharacter;
 class ASnorkelerAIController;
+class ASnorkelerRefereeController;
 
 UCLASS()
 class POOLSNORKELER_API ASnorkelerGameMode : public AGameModeBase
@@ -17,6 +19,7 @@ public:
 	ASnorkelerGameMode();
 
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 
 	// ---- score --------------------------------------------------------------
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Score") int32 ScoreWhite = 0;
@@ -25,8 +28,41 @@ public:
 	/** The side the human plays for. White defends the WEST goal (X ~ 1250) and attacks the EAST one. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") EUwhTeam PlayerTeam = EUwhTeam::White;
 
-	/** Seconds between the goal and the restart. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") float GoalResetDelay = 1.5f;
+	// ---- match phase (docs/referees.md "Match phases") ------------------------
+	/** Playing -> (goal) GoalSignal -> PuckReturn -> Ready -> (buzzer) Playing. Advanced by Tick. */
+	UPROPERTY(BlueprintReadOnly, Category = "UWH|Match") EUwhMatchPhase MatchPhase = EUwhMatchPhase::Playing;
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") EUwhMatchPhase GetMatchPhase() const { return MatchPhase; }
+	/** True only in Playing: the puck may be played, steals happen, the human has control. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") bool IsPlayLive() const { return MatchPhase == EUwhMatchPhase::Playing; }
+	/** True once the goal referee has dropped the puck on the centre spot (or ResetMatch put it there). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") bool IsPuckPlaced() const { return bPuckPlaced; }
+	/** World time of the last buzzer; the HUD flashes PLAY! from here. */
+	UPROPERTY(BlueprintReadOnly, Category = "UWH|Match") float LastBuzzerTime = -1000.f;
+	/** The side DEFENDING the goal the last puck went into (White = the West trough). */
+	UPROPERTY(BlueprintReadOnly, Category = "UWH|Match") EUwhTeam LastGoalDefendingTeam = EUwhTeam::White;
+	/** Goal-line X of the goal DefendingTeam defends (1250 West / 3750 East on the shipped court). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") float GetGoalX(EUwhTeam DefendingTeam) const;
+	/** The referee that signalled the last goal and is bringing the puck back; null outside a restart. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") ASnorkelerCharacter* GetGoalReferee() const { return GoalReferee.Get(); }
+
+	// ---- restart tunables (docs/referees.md) -----------------------------------
+	/** STOP wave, then both arms up, given by the goal referee at the surface (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float StopSignalSeconds = 1.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float GoalSignalSeconds = 2.0f;
+	/** READY signal (one arm up) after a goal, then the buzzer (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float ReadySignalSeconds = 1.5f;
+	/** READY signal at a match start (BeginPlay / ResetMatch), then the buzzer (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float KickoffReadySeconds = 2.0f;
+	/** Rule 15.1.6: the restart happens this long after the goal at the latest; stragglers are teleported (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float RestartTimeout = 30.f;
+	/** The carried puck is dropped on the centre spot once inside this of it (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float PuckPlaceRadius = 40.f;
+	/** A referee counts as in position within this of its restart spot (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float RefereeReadyRadius = 100.f;
+	/** A player counts as back on its wall within this of its restart spot (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") float PlayerReadyRadius = 150.f;
+	/** Water referees fielded at BeginPlay / ResetMatch (0 = none; the puck is then re-spotted by the mode). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Restart") int32 RefereeCount = 3;
 
 	// ---- restart geometry (cm; see CLAUDE.md "Conventions") ------------------
 	/** Pool interior: X 0..PoolLengthX, Y 0..PoolWidthY. */
@@ -49,9 +85,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Arena") FBox ArenaBounds = FBox(FVector(1214.f, 500.f, -300.f), FVector(3786.f, 2000.f, -10.f));
 	/** Restart spots sit this far inside the arena end walls (the human's camera boom needs room). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Arena") float ArenaWallInset = 150.f;
+	/** Goal lines of the CMAS court (the troughs sit just outside them, inside the arena kerb). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Arena") float WestGoalX = 1250.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Arena") float EastGoalX = 3750.f;
 	/** The arena if enabled, else the pool basin (floor to surface). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetArena() const;
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") bool UsesArena() const { return bUseArena; }
+	/** Centre spot of the pitch (PuckResetXY), on the floor. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetCentreSpot() const;
 
 	// ---- AI opponent --------------------------------------------------------
 	/** The AI-controlled opponent (the other team). Null until it has spawned. */
@@ -88,6 +129,32 @@ public:
 	UFUNCTION(Exec) void AddBot(const FString& TeamName, float WallY = -1.f);
 	UFUNCTION(Exec) void RemoveBots();
 
+	// ---- water referees (docs/referees.md "Referee bots") ---------------------
+	/** Every referee alive, in role order (0 West, 1 East, 2 Side). Not in `Bots`: RemoveAllBots and
+	    the restarts leave them alone, and GetTeamPlayers never lists them. */
+	UPROPERTY() TArray<TWeakObjectPtr<ASnorkelerCharacter>> Referees;
+	/** Spawn referee `Index` (role Index % 3) floating at its restart spot, bAiPawn + bReferee set
+	    before FinishSpawning, fixed skills ("Ref-N", swim 165, sprint x1.6, lungs 30 s, recovery 3 s,
+	    reach 150), possessed by an ASnorkelerRefereeController. Returns the pawn. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Referee") ASnorkelerCharacter* SpawnReferee(int32 Index);
+	/** Spawn RefereeCount referees if none are alive. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Referee") void SpawnReferees();
+	/** The live referees, in role order. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Referee") TArray<ASnorkelerCharacter*> GetReferees() const;
+	/** Destroy every referee (and its controller). */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Referee") void RemoveAllReferees();
+	/** Teleport every referee to its restart spot at the surface, facing the centre, state cleared. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Referee") void ResetRefereesToSpots();
+	/** Restart spot of role `Index` (rule 15.1.4): West (goal line + 5 m, south sideline + 2 m),
+	    East mirrored, Side at the centre of the north sideline 60 cm off the kerb. Z is the surface
+	    fallback; the caller replaces it with GetSurfaceCapsuleZ once a pawn exists. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Referee") FVector GetRefereeSpot(int32 Index) const;
+	/** Console: `AddReferee` (next role), `RemoveReferees`. */
+	UFUNCTION(Exec) void AddReferee();
+	UFUNCTION(Exec) void RemoveReferees();
+	/** Referee names, per the contract: "Ref-1".."Ref-3". */
+	static FString RefereeName(int32 Index) { return FString::Printf(TEXT("Ref-%d"), Index + 1); }
+
 	// ---- formations ---------------------------------------------------------
 	/** The shape each side plays. Bots take the formation's positions in order by their index inside
 	    the team; a human on a side occupies the first position. See docs/ai_tactics.md. */
@@ -109,20 +176,74 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Score") FString LastGoalText;
 
 	// ---- api ----------------------------------------------------------------
-	/** Called by AUwhGoalActor. Increments, logs, flashes the HUD and queues the restart. */
+	/** Called by AUwhGoalActor. Counts only while Playing; then logs, flashes the HUD, goes to
+	    GoalSignal and sends everybody back to the walls (BeginRestart). */
 	UFUNCTION(BlueprintCallable, Category = "UWH") void ScoreGoal(EUwhTeam ScoringTeam);
 
-	/** Puck to the centre spot, and both swimmers against their own end wall at the surface facing
-	    the centre (the AI's state machine is reset with it). */
+	/** TELEPORT helper (a match start, not a goal): puck to the centre spot and every swimmer against
+	    its own end wall at the surface facing the centre (the AI's state machine is reset with it).
+	    No longer called after a goal - the referee carries the puck back and the players swim. */
 	UFUNCTION(BlueprintCallable, Category = "UWH") void ResetAfterGoal();
 
-	/** Console: `ResetMatch` - zero the score and restart the positions. */
+	/** Console: `ResetMatch` - zero the score, everybody teleported to the kickoff positions, phase
+	    Ready with the KickoffReadySeconds timer, then the buzzer. */
 	UFUNCTION(Exec) void ResetMatch();
+
+	/** The restart buzzer: phase Playing, HUD flash, every player AI gets its kickoff reaction, the
+	    human gets control back, referees go back to covering. Safe to call from any phase (the sim
+	    harness uses it to make play live at once). */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Match") void OnBuzzer();
+	/** The referee drops the puck on the centre spot: APuckActor::ResetTo (both sides of the carry
+	    cleared) and bPuckPlaced. Also the fallback at the restart timeout. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Match") void PlacePuckAtCentre();
 
 	UFUNCTION(BlueprintPure, Category = "UWH") FVector GetTeamStartLocation(EUwhTeam Team) const;
 	UFUNCTION(BlueprintPure, Category = "UWH") float GetTeamStartYaw(EUwhTeam Team) const;
+	/** Restart spot for `Team` at wall Y `WallY` (clamped inside the pitch); the bots' own spots, and
+	    where they swim back to during a dead ball. Z is the surface fallback. */
+	UFUNCTION(BlueprintPure, Category = "UWH") FVector GetTeamStartLocationAt(EUwhTeam Team, float WallY) const;
 
 protected:
+	// ---- match phases ---------------------------------------------------------
+	/** Log + set the phase (and its start time). No-op if already there. */
+	void EnterPhase(EUwhMatchPhase NewPhase);
+	/** Phase Ready for Seconds, referees signalling READY for as long. */
+	void EnterReady(float Seconds);
+	/** Advance the dead-ball phases; called from Tick. */
+	void UpdateMatchPhase(float DeltaSeconds);
+	/** After a goal: every player AI to ReturnToWall, the human to auto-pilot, the goal referee picked. */
+	void BeginRestart();
+	/** The referee nearest the goal the puck went into, or null with no referees. */
+	ASnorkelerCharacter* FindGoalReferee() const;
+	/** Every referee within RefereeReadyRadius of its spot (true with no referees). */
+	bool AreRefereesAtSpots() const;
+	/** Every bot within PlayerReadyRadius of its wall spot, and the human of its own (a spectator is
+	    never counted). */
+	bool ArePlayersAtWalls() const;
+	/** Restart timeout: place the puck if it still is not, teleport whoever is not back yet. */
+	void ForceRestartPositions();
+	/** Kickoff: the human on auto-pilot at its own spot (so nothing moves before the buzzer). */
+	void HoldHumanForKickoff();
+	/** The human's pawn if it is in the match (a spectator does not count), else null. */
+	ASnorkelerCharacter* GetHumanPawn() const;
+
+	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
+	bool bPuckPlaced = true;
+	/** How long the current Ready phase lasts (ReadySignalSeconds after a goal, KickoffReadySeconds at a start). */
+	float ReadyDuration = 2.f;
+	/** World time the current phase was entered (a double: GetTimeSeconds() is one in 5.8). */
+	double PhaseStartTime = 0.0;
+	/** The goal referee of the restart in progress. */
+	TWeakObjectPtr<ASnorkelerCharacter> GoalReferee;
+
+	// ---- referees -------------------------------------------------------------
+	/** Drop destroyed referees out of `Referees`. */
+	void PruneReferees();
+	/** One referee back to its spot. Null / destroyed referees are ignored. */
+	void ResetRefereeToSpot(ASnorkelerCharacter* Ref, int32 Index);
+	/** The referee controller driving Ref, or null. */
+	static ASnorkelerRefereeController* RefereeBrainOf(const ASnorkelerCharacter* Ref);
+
 	void ResetPuckToCentre();
 	void ResetPlayerToOwnWall();
 	/** Every live bot back to its own end wall at its own RestartWallY, facing the centre, AI state
@@ -166,6 +287,4 @@ protected:
 	int32 ResolvedSkillSeed = 0;
 	/** So the human is only dealt a profile once, however often SpawnOpponent is retried. */
 	bool bHumanSkillsApplied = false;
-
-	FTimerHandle GoalResetTimer;
 };

@@ -130,6 +130,35 @@ FORCEINLINE bool UwhFormationFromString(const FString& In, EUwhFormation& Out)
 	return false;
 }
 
+/**
+ * Where the match is between one buzzer and the next (docs/referees.md "Match phases"). Play is only
+ * live in Playing; the three dead-ball phases run from a goal to the restart buzzer.
+ */
+UENUM(BlueprintType)
+enum class EUwhMatchPhase : uint8
+{
+	/** Normal play; referees hold the triangle. Leaves on ScoreGoal. */
+	Playing		UMETA(DisplayName = "Playing"),
+	/** The goal referee surfaces and gives STOP then GOAL; every player heads for its wall. */
+	GoalSignal	UMETA(DisplayName = "Goal signal"),
+	/** The goal referee carries the puck back to the centre spot; everybody else takes its spot. */
+	PuckReturn	UMETA(DisplayName = "Puck return"),
+	/** Puck placed, referees and players in position, READY signal up; the buzzer follows. */
+	Ready		UMETA(DisplayName = "Ready"),
+};
+
+FORCEINLINE const TCHAR* UwhMatchPhaseName(EUwhMatchPhase Phase)
+{
+	switch (Phase)
+	{
+	case EUwhMatchPhase::GoalSignal: return TEXT("GoalSignal");
+	case EUwhMatchPhase::PuckReturn: return TEXT("PuckReturn");
+	case EUwhMatchPhase::Ready:      return TEXT("Ready");
+	case EUwhMatchPhase::Playing:
+	default:                         return TEXT("Playing");
+	}
+}
+
 /** The team that scores when the puck lands in a goal defended by DefendingTeam. */
 FORCEINLINE EUwhTeam UwhOtherTeam(EUwhTeam Team)
 {

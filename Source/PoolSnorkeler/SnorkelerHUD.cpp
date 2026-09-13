@@ -1,6 +1,7 @@
 #include "SnorkelerHUD.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerPlayerController.h"
 #include "BreathComponent.h"
 
 #include "GameFramework/PlayerController.h"
@@ -25,11 +26,32 @@ namespace
 			FMath::Lerp(A.B, B.B, BlendAlpha),
 			FMath::Lerp(A.A, B.A, BlendAlpha));
 	}
+
+	/** The word drawn inside each touch button. Same distinctive-naming rule as above. */
+	const TCHAR* SnorkelerHudTouchButtonLabel(ESnorkelerTouchButton Button)
+	{
+		switch (Button)
+		{
+		case ESnorkelerTouchButton::Dive:  return TEXT("DIVE");
+		case ESnorkelerTouchButton::Rise:  return TEXT("RISE");
+		case ESnorkelerTouchButton::Stick: return TEXT("STICK");
+		case ESnorkelerTouchButton::View:  return TEXT("VIEW");
+		default:                           return TEXT("");
+		}
+	}
 }
 
 ASnorkelerHUD::ASnorkelerHUD()
 {
 	PrimaryActorTick.bCanEverTick = false;
+}
+
+float ASnorkelerHUD::GetUiScale() const
+{
+	if (!Canvas) { return 1.f; }
+	const float Lo = FMath::Max(0.05f, UiScaleMin);
+	const float Hi = FMath::Max(Lo, UiScaleMax);
+	return FMath::Clamp(FMath::Min(Canvas->ClipX / 1280.f, Canvas->ClipY / 720.f), Lo, Hi);
 }
 
 void ASnorkelerHUD::DrawHUD()
@@ -49,6 +71,20 @@ void ASnorkelerHUD::DrawHUD()
 
 	const float CentreX = Canvas->ClipX * 0.5f;
 
+	// --- one scale and one set of safe-area insets for the whole HUD. Everything below is quoted at
+	// 1280x720 and multiplied by UiScale; the insets keep the score out from under the Dynamic
+	// Island and the breath bar off the home indicator. On a desktop monitor the platform reports no
+	// safe zone, so this is the 4% fallback and the layout is unchanged in spirit, just inset.
+	const float UiScale = GetUiScale();
+	{
+		const FSnorkelerSafeArea Safe = ASnorkelerPlayerController::GetSafeAreaPadding(
+			FMath::RoundToInt(Canvas->ClipX), FMath::RoundToInt(Canvas->ClipY), SafeAreaFallbackFraction);
+		SafeAreaLeft = Safe.Left;
+		SafeAreaTop = Safe.Top;
+		SafeAreaRight = Safe.Right;
+		SafeAreaBottom = Safe.Bottom;
+	}
+
 	// --- "WHITE  n  :  n  BLACK", drawn in three pieces so one side can be highlighted.
 	const FString LeftText = FString::Printf(TEXT("WHITE  %d"), GM->ScoreWhite);
 	const FString MidText = TEXT("  :  ");
@@ -56,13 +92,13 @@ void ASnorkelerHUD::DrawHUD()
 
 	// Local names are deliberately not X / Y / Scale: the module builds with
 	// ShadowVariableWarningLevel=Error and short names in an AActor subclass are a trap.
-	const float TextScale = FMath::Max(0.1f, ScoreScale);
+	const float TextScale = FMath::Max(0.1f, ScoreScale) * UiScale;
 	const float LeftW = static_cast<float>(Font->GetStringSize(*LeftText)) * TextScale;
 	const float MidW = static_cast<float>(Font->GetStringSize(*MidText)) * TextScale;
 	const float RightW = static_cast<float>(Font->GetStringSize(*RightText)) * TextScale;
 
 	float DrawX = CentreX - (LeftW + MidW + RightW) * 0.5f;
-	const float DrawY = ScoreTopMargin;
+	const float DrawY = SafeAreaTop + ScoreTopMargin * UiScale;
 
 	const bool bPlayerIsWhite = (GM->PlayerTeam == EUwhTeam::White);
 	DrawText(LeftText, bPlayerIsWhite ? PlayerTeamColor : NeutralColor, DrawX, DrawY, Font, TextScale);
@@ -92,7 +128,7 @@ void ASnorkelerHUD::DrawHUD()
 			FLinearColor ProfileColor = NeutralColor;
 			ProfileColor.A *= 0.75f;
 			DrawText(ProfileText, ProfileColor, CentreX - ProfileW * 0.5f,
-				DrawY + Font->GetMaxCharHeight() * TextScale + 2.f, Font, ProfileScale);
+				DrawY + Font->GetMaxCharHeight() * TextScale + 2.f * UiScale, Font, ProfileScale);
 		}
 
 		// --- FLICK marker: the local swimmer has held the stick button past FlickHoldTime and letting
@@ -100,39 +136,76 @@ void ASnorkelerHUD::DrawHUD()
 		if (Swimmer && Swimmer->IsFlickPrimed())
 		{
 			const FString PrimeText = TEXT("FLICK");
-			const float PrimeScale = FMath::Max(0.1f, FlickScale);
+			const float PrimeScale = FMath::Max(0.1f, FlickScale) * UiScale;
 			const float PrimeW = static_cast<float>(Font->GetStringSize(*PrimeText)) * PrimeScale;
 			DrawText(PrimeText, FlickPrimedColor, CentreX - PrimeW * 0.5f,
-				Canvas->ClipY * 0.5f + FlickDropPixels, Font, PrimeScale);
+				Canvas->ClipY * 0.5f + FlickDropPixels * UiScale, Font, PrimeScale);
 		}
 
 		// --- Breath bar, bottom-left. Null-safe all the way down: no pawn, not a snorkeler, or a
 		// snorkeler without a UBreathComponent all simply draw nothing.
 		if (Swimmer)
 		{
-			const float UiScale = FMath::Clamp(
-				FMath::Min(Canvas->ClipX / 1280.f, Canvas->ClipY / 720.f), 0.5f, 4.f);
 			DrawBreathIndicator(Swimmer->GetBreath(), Font, UiScale);
+		}
+
+		// --- touch overlay, on top of the readouts and under the banners. The controller owns the
+		// layout and the finger tracking; this only paints what it reports.
+		if (const ASnorkelerPlayerController* TouchPC = Cast<ASnorkelerPlayerController>(PlayerOwner))
+		{
+			const FSnorkelerTouchState& TouchState = TouchPC->GetTouchState();
+			if (TouchState.bEnabled)
+			{
+				DrawTouchControls(TouchState, Font, UiScale);
+			}
 		}
 	}
 
-	// --- GOAL! banner, fading out over GoalFlashSeconds.
-	if (GM->LastGoalText.IsEmpty() || GoalFlashSeconds <= 0.f) { return; }
+	// --- restart banners (docs/referees.md): one of GOAL! / READY / PLAY!, centred a third down.
+	const float BannerScale = FMath::Max(0.1f, GoalScale) * UiScale;
+	const float BannerY = Canvas->ClipY * 0.33f;
+	auto DrawBanner = [&](const FString& Banner, FLinearColor BannerColor, float Alpha)
+	{
+		BannerColor.A = FMath::Clamp(Alpha, 0.f, 1.f);
+		const float BannerW = static_cast<float>(Font->GetStringSize(*Banner)) * BannerScale;
+		DrawText(Banner, BannerColor, CentreX - BannerW * 0.5f, BannerY, Font, BannerScale);
+	};
 
-	// LastGoalTime is a float and GetTimeSeconds() a double, so on the scoring frame itself Since
-	// comes out at about -2e-5 and a "< 0" guard would swallow the banner's first frame. The guard
-	// only exists to catch a genuinely stale / never-set timestamp, so give it a small tolerance.
+	const EUwhMatchPhase Phase = GM->GetMatchPhase();
+	if (Phase == EUwhMatchPhase::GoalSignal || Phase == EUwhMatchPhase::PuckReturn)
+	{
+		// Held solid for the whole of the referee's signal and the puck's return.
+		if (!GM->LastGoalText.IsEmpty())
+		{
+			DrawBanner(FString::Printf(TEXT("GOAL!  %s  -  returning to walls"), *GM->LastGoalText), GoalBannerColor, 1.f);
+		}
+		return;
+	}
+	if (Phase == EUwhMatchPhase::Ready)
+	{
+		DrawBanner(TEXT("READY"), ReadyBannerColor, 1.f);
+		return;
+	}
+
+	// Playing: PLAY! fading out after the buzzer, else the old GOAL! fade (a goal without referees
+	// and without a restart phase, e.g. a game mode with the phases driven from outside).
+	// The timestamps are floats and GetTimeSeconds() a double, so on the frame itself Since comes
+	// out at about -2e-5 and a "< 0" guard would swallow the first frame; the guard only exists to
+	// catch a genuinely stale / never-set timestamp, so it gets a small tolerance.
+	if (PlayFlashSeconds > 0.f)
+	{
+		const float SinceBuzzer = static_cast<float>(World->GetTimeSeconds() - GM->LastBuzzerTime);
+		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)
+		{
+			DrawBanner(TEXT("PLAY!"), PlayBannerColor, 1.f - FMath::Max(SinceBuzzer, 0.f) / PlayFlashSeconds);
+			return;
+		}
+	}
+	if (GM->LastGoalText.IsEmpty() || GoalFlashSeconds <= 0.f) { return; }
 	const float Since = static_cast<float>(World->GetTimeSeconds() - GM->LastGoalTime);
 	if (Since < -0.05f || Since >= GoalFlashSeconds) { return; }
-
-	const float Alpha = FMath::Clamp(1.f - FMath::Max(Since, 0.f) / GoalFlashSeconds, 0.f, 1.f);
-	const FString Banner = FString::Printf(TEXT("GOAL!  %s"), *GM->LastGoalText);
-	const float BannerScale = FMath::Max(0.1f, GoalScale);
-	const float BannerW = static_cast<float>(Font->GetStringSize(*Banner)) * BannerScale;
-
-	FLinearColor BannerColor = GoalBannerColor;
-	BannerColor.A = Alpha;
-	DrawText(Banner, BannerColor, CentreX - BannerW * 0.5f, Canvas->ClipY * 0.33f, Font, BannerScale);
+	DrawBanner(FString::Printf(TEXT("GOAL!  %s"), *GM->LastGoalText), GoalBannerColor,
+		1.f - FMath::Max(Since, 0.f) / GoalFlashSeconds);
 }
 
 // ---------------------------------------------------------------------------
@@ -182,8 +255,9 @@ void ASnorkelerHUD::DrawBreathIndicator(const UBreathComponent* BreathComp, UFon
 	// --- geometry, all quoted at 1280x720 and scaled from there.
 	const float BarW = FMath::Max(1.f, BreathBarWidth * UiScale);
 	const float BarH = FMath::Max(1.f, BreathBarHeight * UiScale);
-	const float BarX = BreathBarMarginX * UiScale;
-	const float BarY = Canvas->ClipY - BreathBarMarginY * UiScale - BarH;
+	// Inset by the safe area so the bar clears the home indicator in landscape on a phone.
+	const float BarX = SafeAreaLeft + BreathBarMarginX * UiScale;
+	const float BarY = Canvas->ClipY - SafeAreaBottom - BreathBarMarginY * UiScale - BarH;
 	const float Border = FMath::Max(0.f, BreathBarBorder * UiScale);
 
 	DrawRect(BreathBackingColor, BarX - Border, BarY - Border, BarW + Border * 2.f, BarH + Border * 2.f);
@@ -223,5 +297,158 @@ void ASnorkelerHUD::DrawBreathIndicator(const UBreathComponent* BreathComp, UFon
 		WarnColor.A = PulseAlpha;
 		DrawText(WarnText, WarnColor, Canvas->ClipX * 0.5f - WarnW * 0.5f,
 			Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), InFont, WarnScale);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Canvas primitives
+// ---------------------------------------------------------------------------
+// AHUD hands us rectangles, lines and text. That is enough: a disc is a stack of horizontal
+// scanline rectangles and a ring is a closed polyline. Doing it this way keeps the overlay free of
+// any texture, material or Slate dependency - no new assets, which is the house rule.
+
+void ASnorkelerHUD::DrawDisc(const FVector2D& Centre, float Radius, const FLinearColor& DiscColor)
+{
+	if (!Canvas || Radius <= 0.5f || DiscColor.A <= 0.f) { return; }
+
+	// FVector2D is double-precision in UE5 (LWC) and every canvas call takes floats, so the centre is
+	// narrowed once here rather than at a dozen call sites.
+	const float CX = static_cast<float>(Centre.X);
+	const float CY = static_cast<float>(Centre.Y);
+
+	// One row every ~1 px is indistinguishable from a real circle at these sizes, and the row count
+	// is clamped so a huge disc on a 4K screen still costs a bounded number of DrawRect calls.
+	const int32 Rows = FMath::Clamp(FMath::CeilToInt(Radius), 8, 96);
+	const float RowHeight = (Radius * 2.f) / static_cast<float>(Rows);
+
+	for (int32 Row = 0; Row < Rows; ++Row)
+	{
+		// Half-width at the vertical centre of this row: sqrt(R^2 - dy^2).
+		const float RowTop = CY - Radius + Row * RowHeight;
+		const float DeltaY = (RowTop + RowHeight * 0.5f) - CY;
+		const float HalfWidth = FMath::Sqrt(FMath::Max(0.f, Radius * Radius - DeltaY * DeltaY));
+		if (HalfWidth <= 0.25f) { continue; }
+		DrawRect(DiscColor, CX - HalfWidth, RowTop, HalfWidth * 2.f, RowHeight + 0.5f);
+	}
+}
+
+void ASnorkelerHUD::DrawRing(const FVector2D& Centre, float Radius, float Thickness, const FLinearColor& RingColor)
+{
+	DrawArc(Centre, Radius, Thickness, 1.f, RingColor);
+}
+
+void ASnorkelerHUD::DrawArc(const FVector2D& Centre, float Radius, float Thickness, float Fraction, const FLinearColor& ArcColor)
+{
+	if (!Canvas || Radius <= 0.5f || ArcColor.A <= 0.f) { return; }
+
+	const float Sweep = FMath::Clamp(Fraction, 0.f, 1.f);
+	if (Sweep <= 0.f) { return; }
+
+	const int32 Segments = FMath::Max(3, FMath::CeilToInt(FMath::Max(3, TouchCircleSegments) * Sweep));
+	const float Line = FMath::Max(1.f, Thickness);
+	const float CX = static_cast<float>(Centre.X);
+	const float CY = static_cast<float>(Centre.Y);
+
+	// Starts at 12 o'clock and sweeps clockwise, because that is how a filling timer reads.
+	float PrevX = CX;
+	float PrevY = CY - Radius;
+	for (int32 Step = 1; Step <= Segments; ++Step)
+	{
+		const float Alpha = static_cast<float>(Step) / static_cast<float>(Segments);
+		const float Angle = -(UE_PI * 0.5f) + Alpha * Sweep * 2.f * UE_PI;
+		const float PointX = CX + FMath::Cos(Angle) * Radius;
+		const float PointY = CY + FMath::Sin(Angle) * Radius;
+		DrawLine(PrevX, PrevY, PointX, PointY, ArcColor, Line);
+		PrevX = PointX;
+		PrevY = PointY;
+	}
+}
+
+void ASnorkelerHUD::DrawCentredText(const FString& Text, const FVector2D& Centre, UFont* InFont, float InScale, const FLinearColor& TextColor)
+{
+	if (!InFont || Text.IsEmpty()) { return; }
+	const float Scale = FMath::Max(0.05f, InScale);
+	const float Width = static_cast<float>(InFont->GetStringSize(*Text)) * Scale;
+	const float Height = InFont->GetMaxCharHeight() * Scale;
+	DrawText(Text, TextColor, static_cast<float>(Centre.X) - Width * 0.5f,
+		static_cast<float>(Centre.Y) - Height * 0.5f, InFont, Scale);
+}
+
+// ---------------------------------------------------------------------------
+// Touch overlay
+// ---------------------------------------------------------------------------
+// The floating move stick on the left (base ring where the thumb landed, thumb disc where it is
+// now, a SPRINT pip once it is out at the rim), and the four buttons up the right edge. The STICK
+// button carries a filling arc that closes at ASnorkelerCharacter::FlickHoldTime, so the player can
+// see the flick coming instead of counting to half a second - the existing FLICK marker under the
+// crosshair then confirms it is primed.
+//
+// Nothing here decides anything: every position, radius and pressed flag comes from
+// ASnorkelerPlayerController::GetTouchState(), which is also what the fingers are hit-tested
+// against. One source of truth for where the buttons are.
+void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State, UFont* InFont, float InUiScale)
+{
+	if (!Canvas) { return; }
+
+	const float UiScale = FMath::Max(0.01f, InUiScale);
+	const float Line = FMath::Max(1.f, TouchLineThickness * UiScale);
+	const float BaseAlpha = FMath::Clamp(TouchOpacity, 0.f, 1.f);
+	const float ActiveAlpha = FMath::Clamp(TouchActiveOpacity, 0.f, 1.f);
+
+	auto Tint = [](FLinearColor InColor, float Alpha)
+	{
+		InColor.A = Alpha;
+		return InColor;
+	};
+
+	// --- the floating move stick. Drawn only while a thumb is down: an empty ring sitting in the
+	// corner of the screen would be a lie, since the stick appears wherever the thumb lands.
+	if (State.bStickActive && State.StickRadius > 0.f)
+	{
+		DrawRing(State.StickAnchor, State.StickRadius, Line, Tint(TouchBaseColor, BaseAlpha));
+
+		const float ThumbRadius = FMath::Max(4.f, State.StickRadius * FMath::Clamp(TouchThumbFraction, 0.1f, 1.f));
+		const bool bDeflected = !State.StickValue.IsNearlyZero();
+		const FLinearColor ThumbColor = (bDeflected && !State.bAutoPilot) ? TouchActiveColor : TouchBaseColor;
+		DrawDisc(State.StickThumb, ThumbRadius, Tint(ThumbColor, bDeflected ? ActiveAlpha : BaseAlpha));
+
+		// SPRINT pip: auto-sprint has no button of its own, so it needs a tell.
+		if (State.bSprinting && !State.bAutoPilot)
+		{
+			DrawRing(State.StickAnchor, State.StickRadius + Line * 2.f, Line, Tint(TouchSprintColor, ActiveAlpha));
+			DrawCentredText(FString(TEXT("SPRINT")),
+				FVector2D(State.StickAnchor.X, State.StickAnchor.Y - State.StickRadius - 14.f * UiScale),
+				InFont, FMath::Max(0.1f, TouchLabelScale) * UiScale * 0.85f,
+				Tint(TouchSprintColor, ActiveAlpha));
+		}
+	}
+
+	// --- the buttons. A press tints and fills; on auto-pilot (a dead-ball restart, when the pawn
+	// ignores move / stick / dive input anyway) the tint is held back so the overlay does not claim
+	// to be doing something the pawn is discarding.
+	const float LabelScale = FMath::Max(0.1f, TouchLabelScale) * UiScale;
+	for (const FSnorkelerTouchButtonState& Button : State.Buttons)
+	{
+		if (Button.Radius <= 0.f) { continue; }
+
+		const bool bLit = Button.bPressed && !State.bAutoPilot;
+		const FLinearColor Face = bLit ? TouchActiveColor : TouchBaseColor;
+
+		// A filled disc only while held; otherwise a faint fill plus the outline, so the button is
+		// legible against bright water without ever hiding the pool.
+		DrawDisc(Button.Centre, Button.Radius, Tint(Face, bLit ? ActiveAlpha * 0.55f : BaseAlpha * 0.35f));
+		DrawRing(Button.Centre, Button.Radius, Line, Tint(Face, bLit ? ActiveAlpha : BaseAlpha));
+
+		// STICK: the arc closes as the hold approaches FlickHoldTime; a release after it completes
+		// is a flick instead of a bump.
+		if (Button.Button == ESnorkelerTouchButton::Stick && State.StickHoldFraction > 0.f)
+		{
+			DrawArc(Button.Centre, Button.Radius - Line, Line * 2.f, State.StickHoldFraction,
+				Tint(TouchFlickArcColor, ActiveAlpha));
+		}
+
+		DrawCentredText(FString(SnorkelerHudTouchButtonLabel(Button.Button)), Button.Centre, InFont,
+			(Button.Button == ESnorkelerTouchButton::View) ? LabelScale * 0.8f : LabelScale,
+			Tint(TouchLabelColor, bLit ? 1.f : FMath::Max(BaseAlpha * 2.2f, 0.55f)));
 	}
 }

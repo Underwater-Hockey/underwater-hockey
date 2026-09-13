@@ -20,7 +20,15 @@ public class PoolSnorkeler : ModuleRules
 			// FJsonSerializer / FJsonObject and FJsonObjectConverter for the headless simulation
 			// harness (Source/PoolSnorkeler/SimHarness.*): run specs in, sample rows out.
 			"Json",
-			"JsonUtilities"
+			"JsonUtilities",
+			// FSlateApplication::SetGameIsFakingTouchEvents, so `snorkeler.TouchControls 1` can drive
+			// the touch overlay with the mouse in PIE without editing Project Settings
+			// (Source/PoolSnorkeler/SnorkelerPlayerController.cpp). Both are already public
+			// dependencies of Engine; they are named here so the include is honest.
+			"Slate",
+			"SlateCore",
+			// FDisplayMetrics::RebuildDisplayMetrics for the notch / home-indicator safe area.
+			"ApplicationCore"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

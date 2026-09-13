@@ -20,6 +20,17 @@ sample counts by `t[1]-t[0]`, which is short when the first sample lands at t=0.
 that is a fraction is sample-count based like before. Team names are normalised to WHITE / BLACK,
 skills dicts may use editor snake_case ("name") or UPROPERTY ("Name") keys, and pawn rows without a
 "pos" key (older files) are tolerated.
+
+Referees and restarts (docs/referees.md): pawns with `"team": "REF"` are dropped from every play
+metric (a referee carrying the puck back counts as a loose puck), and every play metric is computed
+over the samples whose `"phase"` is "Playing" (a missing phase = "Playing", so old files are
+unchanged). A dead ball (Playing -> GoalSignal) ends the running carry and resets the carrier chain,
+so the pickup after the buzzer is a pickup but never a handoff / turnover. `duration_s` stays the
+full run; `playing_frac` says how much of it was live. The referee / restart metrics
+(REFEREE_METRICS) are None (counts 0) when there are no referees / restarts. Among them, the
+`ref_player_*` family measures how far the referees stay out of the players' way: the 3D distance
+between every referee and every player capsule centre over the live samples, thresholded at
+REF_CONTACT_CM (110) for a collision and REF_CLOSE_CM (200) for "in the way".
 """
 import json
 import math
@@ -68,9 +79,34 @@ DEFAULT_METRICS = [
     'white_far15m_frac', 'black_far15m_frac', 'white_surface_events_per_min', 'black_surface_events_per_min',
 ]
 
+# Referee / restart metrics (docs/referees.md); appended to the default list by summary_table / compare /
+# the single-run table whenever any run in the batch has referees or restarts.
+REFEREE_METRICS = [
+    'ref_count', 'ref_puck_dist_mean', 'ref_triangle_min_edge_mean', 'ref_puck_inside_triangle_frac',
+    'ref_bearing_spread_mean', 'ref_down_frac', 'ref_cover_state_frac',
+    'ref_player_contacts_per_min', 'ref_player_contact_frac', 'ref_player_close_frac',
+    'ref_player_min_dist_mean', 'ref_player_min_dist_p10',
+    'playing_frac', 'restart_count', 'restart_mean_s', 'puck_return_mean_s', 'players_at_wall_at_buzzer_frac',
+]
+
 # Metrics that are counts (formatted without decimals when the value is integral).
 INTEGRAL_METRICS = {'samples', 'score_white', 'score_black', 'goals', 'steals', 'handoffs', 'turnovers',
-                    'pickups', 'wall_episodes'}
+                    'pickups', 'wall_episodes', 'ref_count', 'restart_count'}
+
+# ---- referee / restart constants (docs/referees.md) ----
+REF_TEAM = 'REF'
+PHASE_PLAYING, PHASE_GOAL, PHASE_RETURN, PHASE_READY = 'Playing', 'GoalSignal', 'PuckReturn', 'Ready'
+CENTRE_SPOT = (2500.0, 1250.0)
+PUCK_AT_CENTRE_CM = 60.0                   # puck_return_mean_s: "puck placed" radius
+RESTART_WALL_X = {'WHITE': 1364.0, 'BLACK': 3636.0}   # game mode restart X per team (inside the arena)
+AT_WALL_CM = 200.0                         # players_at_wall_at_buzzer_frac: |x - wall X| tolerance
+
+# Referee-vs-player proximity (3D, capsule centre to capsule centre). Two 38 cm swim capsules touch
+# at 76 cm; 110 is that plus the gap a 10 Hz sample rate can hide (a referee and a player closing on
+# each other at ~150 cm/s each move ~30 cm between samples), so it is a "they collided" test rather
+# than an instantaneous-overlap test. REF_CLOSE_CM is the softer "in the players' way" band.
+REF_CONTACT_CM = 110.0
+REF_CLOSE_CM = 200.0
 
 
 # ---- small helpers --------------------------------------------------------------------------
@@ -115,6 +151,27 @@ def _median(v):
     return v[n // 2] if n % 2 else 0.5 * (v[n // 2 - 1] + v[n // 2])
 
 
+def _percentile(v, q):
+    """Linear-interpolation percentile (numpy's default method), q in 0..100; None for no samples."""
+    v = sorted(x for x in v if x is not None)
+    if not v:
+        return None
+    if len(v) == 1:
+        return v[0]
+    k = (len(v) - 1) * (max(0.0, min(100.0, q)) / 100.0)
+    lo = int(math.floor(k))
+    hi = min(lo + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
+
+
+def _dist3(a, b):
+    """3D distance between two pawn rows (capsule centres)."""
+    dx = float(a['x']) - float(b['x'])
+    dy = float(a['y']) - float(b['y'])
+    dz = float(a.get('z') or 0.0) - float(b.get('z') or 0.0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
 def _wall_dist(r):
     y = r['puck'][1]
     return min(y - ARENA_Y0, ARENA_Y1 - y)
@@ -128,46 +185,250 @@ def _sub_of(detail):
     return (detail or ''), ''
 
 
+def _is_ref(p):
+    return _team_key(p.get('team')) == REF_TEAM
+
+
+def _phase(r):
+    """Row phase; rows written before the referee work have none and were always live play."""
+    return str(r.get('phase') or PHASE_PLAYING)
+
+
+def _puck_xy(r):
+    return float(r['puck'][0]), float(r['puck'][1])
+
+
+def _point_in_triangle(pt, a, b, c):
+    """XY point-in-triangle by edge signs (points on an edge count as inside; a degenerate triangle never contains)."""
+    def cross(o, p, q):
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    d1, d2, d3 = cross(a, b, pt), cross(b, c, pt), cross(c, a, pt)
+    if d1 == 0 and d2 == 0 and d3 == 0:
+        return False
+    has_neg = d1 < 0 or d2 < 0 or d3 < 0
+    has_pos = d1 > 0 or d2 > 0 or d3 > 0
+    return not (has_neg and has_pos)
+
+
+def _min_bearing_gap_deg(px, py, pts):
+    """Smallest angular gap (deg, 0..360) between the bearings of `pts` as seen from (px, py); None for < 2 points."""
+    if len(pts) < 2:
+        return None
+    b = sorted(math.degrees(math.atan2(y - py, x - px)) % 360.0 for x, y in pts)
+    gaps = [b[i + 1] - b[i] for i in range(len(b) - 1)] + [360.0 - b[-1] + b[0]]
+    return min(gaps)
+
+
+# ---- referees / restarts ----------------------------------------------------------------------
+def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
+    """Fill m with the REFEREE_METRICS (docs/referees.md).
+
+    all_rows: every sample; play_rows: the same rows with referees stripped (players only); refs_by_row: the
+    referee pawns per row; live_mask: phase == Playing per row; playing_s: seconds of live play. Triangle /
+    bearing / distance / down / Cover numbers are over live samples (the triangle is a Playing-phase
+    behaviour). Restart timings key on the phase edges: a restart starts at a Playing -> GoalSignal edge and
+    ends at the next Playing entry; the puck is "back" at the first PuckReturn / Ready sample inside
+    PUCK_AT_CENTRE_CM of the centre spot."""
+    ref_count = max([len(refs) for refs in refs_by_row] + [0])
+    m['ref_count'] = ref_count
+    dist = []
+    edge = []
+    inside = []
+    spread = []
+    down = []
+    cover = []
+    for r, refs, live in zip(all_rows, refs_by_row, live_mask):
+        if not live or not refs:
+            continue
+        px, py = _puck_xy(r)
+        pts = [(float(p['x']), float(p['y'])) for p in refs]
+        for x, y in pts:
+            dist.append(math.hypot(x - px, y - py))
+        for p in refs:
+            down.append(1 if p.get('swim') == 2 else 0)
+            cover.append(1 if (p.get('state') or '') == 'Cover' else 0)
+        gap = _min_bearing_gap_deg(px, py, pts)
+        if gap is not None:
+            spread.append(gap)
+        if len(pts) == 3:
+            a, b, c = pts
+            edge.append(min(math.hypot(a[0] - b[0], a[1] - b[1]), math.hypot(b[0] - c[0], b[1] - c[1]),
+                            math.hypot(c[0] - a[0], c[1] - a[1])))
+            inside.append(1 if _point_in_triangle((px, py), a, b, c) else 0)
+    m['ref_puck_dist_mean'] = _mean(dist)
+    m['ref_triangle_min_edge_mean'] = _mean(edge)
+    m['ref_puck_inside_triangle_frac'] = _mean(inside)
+    m['ref_bearing_spread_mean'] = _mean(spread)
+    m['ref_down_frac'] = _mean(down)
+    m['ref_cover_state_frac'] = _mean(cover)
+
+    # ---- referees in the players' way (docs/referees.md "Player avoidance") ----
+    # Over the live samples that have both a referee and a player: the 3D centre-to-centre distance of
+    # every referee-player pair. A pair closer than REF_CONTACT_CM counts as touching; the EVENT count
+    # only rises when a pair enters contact, so one long scrape is one contact, not one per sample. A
+    # dead ball clears the pair state (everybody swims away to restart, so the next touch is a new one).
+    contact_hit = []       # per sample: 1 when any referee is in contact with any player
+    close_hit = []         # per sample: 1 when the nearest referee-player pair is inside REF_CLOSE_CM
+    min_dist = []          # per sample: the smallest referee-player distance
+    contact_events = 0
+    touching = set()       # (ref name, player name) pairs in contact on the previous counted sample
+    for r, pr, refs, live in zip(all_rows, play_rows, refs_by_row, live_mask):
+        players = pr['pawns']
+        if not live or not refs or not players:
+            touching = set()
+            continue
+        row_min = None
+        now_touching = set()
+        for rp in refs:
+            for pp in players:
+                d = _dist3(rp, pp)
+                if row_min is None or d < row_min:
+                    row_min = d
+                if d < REF_CONTACT_CM:
+                    pair = (rp.get('n'), pp.get('n'))
+                    now_touching.add(pair)
+                    if pair not in touching:
+                        contact_events += 1
+        touching = now_touching
+        min_dist.append(row_min)
+        contact_hit.append(1 if now_touching else 0)
+        close_hit.append(1 if row_min < REF_CLOSE_CM else 0)
+    m['ref_player_contacts_per_min'] = (contact_events / (playing_s / 60.0)) if (min_dist and playing_s > 0) else None
+    m['ref_player_contact_frac'] = _mean(contact_hit)
+    m['ref_player_close_frac'] = _mean(close_hit)
+    m['ref_player_min_dist_mean'] = _mean(min_dist)
+    m['ref_player_min_dist_p10'] = _percentile(min_dist, 10.0)
+
+    # ---- restarts ----
+    phases = [_phase(r) for r in all_rows]
+    restart_s = []
+    return_s = []
+    at_wall = []
+    restart_count = 0
+    i = 0
+    n = len(all_rows)
+    while i < n - 1:
+        if phases[i] == PHASE_PLAYING and phases[i + 1] == PHASE_GOAL:
+            restart_count += 1
+            t_goal = float(all_rows[i + 1]['t'])
+            j = i + 1
+            t_back = None
+            while j < n and phases[j] != PHASE_PLAYING:
+                if t_back is None and phases[j] in (PHASE_RETURN, PHASE_READY):
+                    px, py = _puck_xy(all_rows[j])
+                    if math.hypot(px - CENTRE_SPOT[0], py - CENTRE_SPOT[1]) <= PUCK_AT_CENTRE_CM:
+                        t_back = float(all_rows[j]['t'])
+                j += 1
+            if j < n:                                 # play resumed inside the run
+                restart_s.append(float(all_rows[j]['t']) - t_goal)
+            if t_back is not None:                    # the puck came back even if the buzzer is past the run's end
+                return_s.append(t_back - t_goal)
+            i = j
+            continue
+        i += 1
+    for i in range(1, n):
+        if phases[i] == PHASE_PLAYING and phases[i - 1] == PHASE_READY:
+            pawns = play_rows[i - 1]['pawns']       # the last sample before the buzzer
+            if pawns:
+                ok = 0
+                for p in pawns:
+                    wx = RESTART_WALL_X.get(_team_key(p.get('team')))
+                    if wx is not None and abs(float(p['x']) - wx) <= AT_WALL_CM:
+                        ok += 1
+                at_wall.append(ok / float(len(pawns)))
+    m['restart_count'] = restart_count
+    m['restart_mean_s'] = _mean(restart_s)
+    m['puck_return_mean_s'] = _mean(return_s)
+    m['players_at_wall_at_buzzer_frac'] = _mean(at_wall)
+
+
 # ---- one run --------------------------------------------------------------------------------
 def run_metrics(run):
     """Flat dict of scalar metrics for one run dict (see module doc). Missing values are None."""
-    rows = _rows(run)
+    all_rows = _rows(run)
     m = collections.OrderedDict()
     m['name'] = run.get('name')
-    m['samples'] = len(rows)
+    m['samples'] = len(all_rows)
     for k in ('hz', 'sample_hz', 'sim_seconds', 'wall_seconds'):
         m[k] = run.get(k)
     if run.get('sim_seconds') and run.get('wall_seconds'):
         m['sim_per_wall'] = float(run['sim_seconds']) / float(run['wall_seconds'])
     else:
         m['sim_per_wall'] = None
-    if len(rows) < 2:
-        m['duration_s'] = rows[0]['t'] if rows else 0.0
+    if len(all_rows) < 2:
+        m['duration_s'] = all_rows[0]['t'] if all_rows else 0.0
         return m
 
-    ts = [float(r['t']) for r in rows]
-    T = ts[-1]
+    # ---- referees out of the play rows: every play metric below sees players only, and a referee
+    #      carrying the puck (PuckReturn) reads as a loose puck ----
+    ref_names = set(p['n'] for r in all_rows for p in r['pawns'] if _is_ref(p) and p.get('n'))
+    refs_by_row = [[p for p in r['pawns'] if _is_ref(p)] for r in all_rows]
+    play_rows = []
+    for r in all_rows:
+        pr = dict(r)
+        pr['pawns'] = [p for p in r['pawns'] if not _is_ref(p)]
+        if (r.get('carrier') or '') in ref_names:
+            pr['carrier'] = ''
+        play_rows.append(pr)
+    live_mask = [_phase(r) == PHASE_PLAYING for r in all_rows]
+    live_idx = [i for i, live in enumerate(live_mask) if live]
+    rows = [play_rows[i] for i in live_idx]
+
+    ts_all = [float(r['t']) for r in all_rows]
+    T = ts_all[-1]
     m['duration_s'] = T
-    diffs = [b - a for a, b in zip(ts, ts[1:])]
-    dt_med = _median(diffs) or (T / max(1, len(rows) - 1))
-    dts = diffs + [dt_med]              # per-row forward time step (last one extended by the median)
+    diffs_all = [b - a for a, b in zip(ts_all, ts_all[1:])]
+    dt_med = _median(diffs_all) or (T / max(1, len(all_rows) - 1))
+    dts_all = diffs_all + [dt_med]      # per-row forward time step (last one extended by the median)
+    m['playing_frac'] = sum(1 for live in live_mask if live) / float(len(all_rows))
+    # Seconds of live play (== T for a run with no dead ball); the per-minute rates divide by this.
+    playing_s = T - sum(dt for dt, live in zip(dts_all, live_mask) if not live)
+
+    # ---- score (over the whole run; goals happen at the Playing -> GoalSignal edge) ----
+    s0 = all_rows[0].get('score') or [0, 0]
+    s1 = all_rows[-1].get('score') or [0, 0]
+    m['score_white'] = int(s1[0] - s0[0])
+    m['score_black'] = int(s1[1] - s0[1])
+    m['goals'] = m['score_white'] + m['score_black']
+    m['first_goal_t'] = next((r['t'] for r in all_rows if sum(r.get('score') or [0, 0]) > sum(s0)), None)
+
+    _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s)
+
+    if len(rows) < 2:
+        return dict(m)
     n_rows = len(rows)
+    ts = [float(r['t']) for r in rows]
+    T_live = ts[-1]
+    dts = [dt for dt, live in zip(dts_all, live_mask) if live]
+    diffs = [b - a for a, b in zip(ts, ts[1:])]
 
     # team of every pawn name seen anywhere in the run
     team = {}
-    for r in rows:
+    for r in play_rows:
         for p in r['pawns']:
             if p.get('n') and p['n'] not in team:
                 team[p['n']] = _team_key(p.get('team'))
-    bots = {tm: sorted(set(p['n'] for r in rows for p in r['pawns'] if p.get('ai') and _team_key(p.get('team')) == tm))
+    bots = {tm: sorted(set(p['n'] for r in play_rows for p in r['pawns'] if p.get('ai') and _team_key(p.get('team')) == tm))
             for tm in ('WHITE', 'BLACK')}
 
     # ---- possession, carrier changes, steals / handoffs / turnovers, pickups, carries ----
+    # Only live samples take part. A dead ball closes the running carry at its first sample and resets
+    # the chain (an entry with prev None), so the pickup after the buzzer is not a handoff / turnover.
     poss = {'WHITE': 0.0, 'BLACK': 0.0}
     changes = []                         # (t, prev_carrier, new_carrier); first entry has prev None
     prev = None
     first_pickup_t = None
-    for r, dt in zip(rows, dts):
+    was_live = True
+    for r, live, dt in zip(play_rows, live_mask, dts_all):
+        if not live:
+            if was_live and prev is not None:
+                if prev:
+                    changes.append((r['t'], prev, ''))
+                changes.append((r['t'], None, ''))
+                prev = ''
+            was_live = False
+            continue
+        was_live = True
         c = r.get('carrier') or ''
         if c and c in team:
             poss[team[c]] += dt
@@ -187,7 +448,7 @@ def run_metrics(run):
             steals += 1
         if a == '' and b:
             pickups += 1
-            pa = changes[i - 1][1]      # who had it before it went loose
+            pa = changes[i - 1][1]      # who had it before it went loose (None right after a dead ball)
             if pa and pa != b and pa in team and b in team:
                 if team[pa] == team[b]:
                     handoffs += 1
@@ -198,22 +459,16 @@ def run_metrics(run):
     for i in range(len(changes)):
         t, a, b = changes[i]
         if b:
-            t_end = changes[i + 1][0] if i + 1 < len(changes) else T
+            t_end = changes[i + 1][0] if i + 1 < len(changes) else T_live
             carries.append(t_end - t)
     m['carry_mean_s'] = _mean(carries)
-
-    # ---- score ----
-    s0 = rows[0].get('score') or [0, 0]
-    s1 = rows[-1].get('score') or [0, 0]
-    m['score_white'] = int(s1[0] - s0[0])
-    m['score_black'] = int(s1[1] - s0[1])
-    m['goals'] = m['score_white'] + m['score_black']
-    m['first_goal_t'] = next((r['t'] for r in rows if sum(r.get('score') or [0, 0]) > sum(s0)), None)
 
     # ---- puck progress while carried (cm/s toward the carrier's attacking goal) ----
     prog = 0.0
     prog_t = 0.0
-    for r1, r2, dt in zip(rows, rows[1:], diffs):
+    for r1, r2, dt, i1, i2 in zip(rows, rows[1:], diffs, live_idx, live_idx[1:]):
+        if i2 != i1 + 1:                # the interval spans a dead ball
+            continue
         c = r1.get('carrier') or ''
         if c and c == (r2.get('carrier') or '') and c in team and dt > 0:
             prog += (r2['puck'][0] - r1['puck'][0]) * ATTACK_SIGN.get(team[c], 0.0)
@@ -297,7 +552,7 @@ def run_metrics(run):
         m[pre + 'stacked_ge3_frac'] = sum(1 for x in near if x >= 3) / float(n_rows)
         m[pre + 'far15m_frac'] = (far_pairs / float(bot_samples)) if bot_samples else None
         nb = len(bots[tm])
-        m[pre + 'surface_events_per_min'] = (surf_events / (nb * T / 60.0)) if (nb and T > 0) else None
+        m[pre + 'surface_events_per_min'] = (surf_events / (nb * playing_s / 60.0)) if (nb and playing_s > 0) else None
         for st in STATES:
             m[pre + 'state_' + st] = (state_ct[st] / float(bot_samples)) if bot_samples else None
         for key in SUBS:
@@ -391,9 +646,21 @@ def load_batch(batch_dir):
     return dict(name=os.path.basename(batch_dir), dir=batch_dir, runs=runs, groups=groups, done=done)
 
 
+def has_referees(batch_or_batches):
+    """True when any run in the batches has referee pawns or a restart (then REFEREE_METRICS are worth showing)."""
+    for b in batch_or_batches:
+        for _, md in b['runs']:
+            if (md.get('ref_count') or 0) > 0 or (md.get('restart_count') or 0) > 0:
+                return True
+    return False
+
+
 def _metric_list(batch_or_batches, metrics):
     if metrics is None:
-        return list(DEFAULT_METRICS)
+        keys = list(DEFAULT_METRICS)
+        if has_referees(batch_or_batches):
+            keys += [k for k in REFEREE_METRICS if k not in keys]
+        return keys
     if metrics == 'all':
         seen = collections.OrderedDict()
         for b in batch_or_batches:

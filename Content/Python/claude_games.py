@@ -41,10 +41,14 @@ def game_summary(run):
         before = [r for r in rows if r['t'] < gt]
         scorers.append((before[-1].get('carrier') if before else '') or '?')
     m = M.run_metrics(run)
-    return dict(name=run.get('name'), seed=(run.get('spec') or {}).get('seed'), winner=winner, score=final,
+    return dict(name=run.get('name'), seed=(run.get('spec') or {}).get('seed'), stop_score=(run.get('spec') or {}).get('stop_score'),
+                winner=winner, score=final,
                 duration=float(run.get('sim_seconds') or rows[-1]['t']), wall=float(run.get('wall_seconds') or 0.0),
                 goals=goals, scorers=scorers, capped=(len(goals) == 0 or max(final) < int((run.get('spec') or {}).get('stop_score') or 0)),
-                formations=run.get('formations'), metrics=m)
+                formations=run.get('formations'), metrics=m,
+                # referee restarts (docs/referees.md); None for files without a "phase" field
+                restart_count=m.get('restart_count') or 0, restart_mean_s=m.get('restart_mean_s'),
+                puck_return_mean_s=m.get('puck_return_mean_s'), playing_frac=m.get('playing_frac'))
 
 
 def _stats(xs):
@@ -91,7 +95,7 @@ def games_report(dirs, per_game=True):
     if not games:
         return 'no games found in %s' % (dirs,)
     n = len(games)
-    out = ['# games to %s: %d games from %s' % ((games[0]['metrics'] and (M.load_run(os.path.join(dirs[0], games[0]['name'] + '.json')).get('spec') or {}).get('stop_score')), n, ', '.join(dirs)), '']
+    out = ['# games to %s: %d games from %s' % (games[0].get('stop_score'), n, ', '.join(dirs)), '']
     dur = _stats([g['duration'] for g in games])
     wall = sum(g['wall'] for g in games)
     sim = sum(g['duration'] for g in games)
@@ -119,8 +123,18 @@ def games_report(dirs, per_game=True):
             '| goals per game | mean %.2f (min %d, max %d) |' % (total_goals['mean'], total_goals['min'], total_goals['max']),
             '| winning margin | mean %.2f, %d shut-outs (5-0), %d one-goal games |' % (margins['mean'], sum(1 for g in games if min(g['score']) == 0), sum(1 for g in games if abs(g['score'][0] - g['score'][1]) == 1)),
             '| time to first goal | mean %s, median %s |' % (_mmss(fg['mean']), _mmss(fg['median'])),
-            '| time between goals | mean %s, median %s, max %s |' % (_mmss(gaps['mean']), _mmss(gaps['median']), _mmss(gaps['max'])),
-            '']
+            '| time between goals | mean %s, median %s, max %s |' % (_mmss(gaps['mean']), _mmss(gaps['median']), _mmss(gaps['max']))]
+    # referee restarts: per-game means weighted by each game's restart count (= the mean over all restarts)
+    with_restarts = [g for g in games if g.get('restart_mean_s') is not None and g.get('restart_count')]
+    if with_restarts:
+        n_restarts = sum(g['restart_count'] for g in with_restarts)
+        rs = sum(g['restart_mean_s'] * g['restart_count'] for g in with_restarts) / n_restarts
+        with_return = [g for g in with_restarts if g.get('puck_return_mean_s') is not None]
+        ret = (' (puck back on the spot after %.1f s)' % (sum(g['puck_return_mean_s'] * g['restart_count'] for g in with_return)
+                                                          / sum(g['restart_count'] for g in with_return))) if with_return else ''
+        pf = _stats([g['playing_frac'] for g in games if g.get('playing_frac') is not None])
+        out.append('| restart (goal → buzzer) mean | %.1f s over %d restarts%s; play live %.0f%% of the run |' % (rs, n_restarts, ret, 100.0 * pf['mean']))
+    out.append('')
     # score distribution
     from collections import Counter
     dist = Counter('%d-%d' % (g['score'][0], g['score'][1]) for g in games)
@@ -147,10 +161,15 @@ def games_report(dirs, per_game=True):
     # top scorers by position slot name (bot names are per game, positions are comparable)
     out.append('')
     if per_game:
-        out += ['## Games', '', '| # | batch | seed | score W-B | winner | length | goals (t, team) |', '|---:|---|---:|---:|---|---:|---|']
+        show_restart = any(g.get('restart_mean_s') is not None for g in games)
+        out += ['## Games', '', '| # | batch | seed | score W-B | winner | length | goals (t, team) |' + (' restart mean s |' if show_restart else ''),
+                '|---:|---|---:|---:|---|---:|---|' + ('---:|' if show_restart else '')]
         for i, g in enumerate(games, 1):
-            out.append('| %d | %s | %s | %d-%d | %s | %s | %s |' % (i, g['batch'], g['seed'], g['score'][0], g['score'][1], g['winner'], _mmss(g['duration']),
-                                                              ' '.join('%s %s' % (_mmss(t), tm[0]) for t, tm in g['goals'])))
+            line = '| %d | %s | %s | %d-%d | %s | %s | %s |' % (i, g['batch'], g['seed'], g['score'][0], g['score'][1], g['winner'], _mmss(g['duration']),
+                                                          ' '.join('%s %s' % (_mmss(t), tm[0]) for t, tm in g['goals']))
+            if show_restart:
+                line += ' %s |' % _fmt(g.get('restart_mean_s'), 1)
+            out.append(line)
     return '\n'.join(out)
 
 

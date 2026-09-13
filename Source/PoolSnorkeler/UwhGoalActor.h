@@ -53,8 +53,9 @@ protected:
 	/** World time of the last accepted goal. */
 	float LastGoalWorldTime = -1000.f;
 
-	/** The puck whose goal has already been counted. It sits in the trough until the game mode
-	    re-spots it GoalResetDelay seconds later, so the Tick poll has to keep ignoring it until
-	    it actually stops overlapping - the short time guard alone would score it again. */
+	/** The puck whose goal has already been counted. It sits in the trough until the goal referee
+	    lifts it out (or the restart timeout re-spots it), so the Tick poll has to keep ignoring it
+	    until it actually stops overlapping - the short time guard alone would score it again (the
+	    game mode also refuses every goal while play is not live). */
 	TWeakObjectPtr<APuckActor> LastScoringPuck;
 };
