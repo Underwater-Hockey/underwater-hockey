@@ -58,3 +58,7 @@ desktop.ini
 Makefile
 CMakeLists.txt
 .ignore
+
+# Python bytecode
+__pycache__/
+*.py[cod]
