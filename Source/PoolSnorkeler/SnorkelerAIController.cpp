@@ -330,6 +330,30 @@ void ASnorkelerAIController::ResetAiState()
 	TriggerReaction(Swimmer.Get(), TEXT("restart"));
 }
 
+void ASnorkelerAIController::BeginReturnToWall()
+{
+	// Whatever the bot was doing is over: no held steering to re-issue, no reaction in flight, no
+	// sprint. The ReturnToWall behaviour itself runs off the game mode's phase from the next tick.
+	ReactionTimer = 0.f;
+	bHasHeldSteer = false;
+	bHeldSprint = false;
+	if (ASnorkelerCharacter* Me = Swimmer.Get())
+	{
+		if (USnorkelerMovementComponent* MC = Me->GetSnorkelerMovement()) { MC->bSprinting = false; }
+	}
+	EnterState(EUwhAiState::ReturnToWall);
+	UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s: dead ball - returning to the wall"), *NameOf(Swimmer.Get()));
+}
+
+void ASnorkelerAIController::OnBuzzer()
+{
+	// The kickoff: exactly the opening state a teleported restart gets (timers, claims, slots and the
+	// tactical hold all cleared, and a fresh "restart" reaction delay sampled), minus the teleport -
+	// the bot swam back to its wall itself. ResetAiState never moves the pawn, so it IS that part.
+	ResetAiState();
+	UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s: buzzer - play"), *NameOf(Swimmer.Get()));
+}
+
 FString ASnorkelerAIController::StateToString(EUwhAiState S)
 {
 	switch (S)
@@ -340,6 +364,7 @@ FString ASnorkelerAIController::StateToString(EUwhAiState S)
 	case EUwhAiState::AttackGoal: return TEXT("AttackGoal");
 	case EUwhAiState::Recover:    return TEXT("Recover");
 	case EUwhAiState::Position:   return TEXT("Position");
+	case EUwhAiState::ReturnToWall: return TEXT("ReturnToWall");
 	case EUwhAiState::Idle:
 	default:                      return TEXT("Idle");
 	}
@@ -2208,6 +2233,38 @@ void ASnorkelerAIController::SteerToward(ASnorkelerCharacter* Me, const FVector&
 		const float Offset = SteeringNoiseDegrees * (0.7f * FMath::Sin(NoisePhaseA) + 0.3f * FMath::Sin(NoisePhaseB));
 		MoveDir = Dir.RotateAngleAxis(Offset, FVector::UpVector);
 	}
+
+	// Go round the water referees, not through them: a short-range repulsion from every referee at a
+	// similar depth (they lift off the tile to let play pass underneath, so a big vertical gap means no
+	// conflict). Deliberately weak and short - it bends the last metre of a line, it never changes
+	// where a bot is going. Together with the referees' own avoidance this is what keeps the
+	// referee-player contact metric down (docs/referees.md, "Player avoidance").
+	if (RefereeClearance > 0.f)
+	{
+		const UWorld* W = GetWorld();
+		if (const ASnorkelerGameMode* GM = W ? W->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
+		{
+			const FVector MyLoc = Me->GetActorLocation();
+			FVector Push = FVector::ZeroVector;
+			for (const ASnorkelerCharacter* Ref : GM->GetReferees())
+			{
+				if (!IsValid(Ref)) { continue; }
+				const FVector RefLoc = Ref->GetActorLocation();
+				if (FMath::Abs(RefLoc.Z - MyLoc.Z) > static_cast<double>(RefereeClearanceDepth)) { continue; }
+				FVector Away = MyLoc - RefLoc;
+				Away.Z = 0.0;
+				const float D = static_cast<float>(Away.Size());
+				if (D >= RefereeClearance || D < 1.f) { continue; }
+				const float Weight = RefereeAvoidGain * FMath::Square(1.f - D / RefereeClearance);
+				Push += Away / static_cast<double>(D) * static_cast<double>(Weight);
+			}
+			if (!Push.IsNearlyZero())
+			{
+				MoveDir = (MoveDir + Push).GetSafeNormal();
+				if (MoveDir.IsNearlyZero()) { MoveDir = Dir; }
+			}
+		}
+	}
 	Me->AddMovementInput(MoveDir, FMath::Clamp(InputScale, 0.f, 1.f));
 
 	if (USnorkelerMovementComponent* MC = Me->GetSnorkelerMovement())
@@ -2317,6 +2374,48 @@ void ASnorkelerAIController::HoldStation(ASnorkelerCharacter* Me, USnorkelerMove
 	bHeldSprint = false;
 }
 
+void ASnorkelerAIController::TickReturnToWall(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
+	const ASnorkelerGameMode* GM)
+{
+	if (!Me || !GM) { return; }
+	EnterState(EUwhAiState::ReturnToWall);
+
+	// My OWN spot on my wall: the Y I was spawned at, exactly where a teleported restart puts me.
+	const FVector MyLoc = Me->GetActorLocation();
+	FVector Spot = GM->GetTeamStartLocationAt(Me->GetTeam(), Me->RestartWallY);
+	Spot.Z = MyLoc.Z;
+	const float D = Dist2Df(MyLoc, Spot);
+
+	// At the surface the whole way: ascend held, never descend. (A held ascend at the surface is
+	// harmless; a bot that was on the bottom rises and auto-surfaces.)
+	SetVertical(MC, false, true);
+
+	if (D > FMath::Max(1.f, ReturnToWallStopDistance))
+	{
+		// Arrive easing over the last 2.5 m so the bot settles on the spot; sprint across a long leg.
+		// No wander noise: the walls are close and the spot is small.
+		const float Scale = FMath::Clamp(D / 250.f, 0.35f, 1.f);
+		SteerToward(Me, Spot, D > SprintDistance, Scale, /*bNoise=*/false);
+		SetSubState(TEXT("swim"));
+	}
+	else
+	{
+		// On the spot: no input, face the centre of the pitch, wait for the buzzer.
+		const FBox Arena = GM->GetArena();
+		const FVector Centre((Arena.Min.X + Arena.Max.X) * 0.5, (Arena.Min.Y + Arena.Max.Y) * 0.5, MyLoc.Z);
+		FVector Aim = Centre - MyLoc;
+		Aim.Z = 0.0;
+		if (!Aim.IsNearlyZero())
+		{
+			SetControlRotation(FRotator(0.f, static_cast<float>(Aim.Rotation().Yaw), 0.f));
+		}
+		if (MC) { MC->bSprinting = false; }
+		bHasHeldSteer = false;
+		bHeldSprint = false;
+		SetSubState(TEXT("wall"));
+	}
+}
+
 void ASnorkelerAIController::SwimToPuck(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const FVector& PuckLoc)
 {
 	SwimToPoint(Me, MC, PuckLoc, /*bChaseOrPress=*/true);
@@ -2364,6 +2463,20 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 		return;
 	}
 	if (!bRngSeeded) { SeedRandom(Me); }
+
+	// ---- dead ball --------------------------------------------------------------
+	// Between a goal and the buzzer the whole tree is bypassed: nobody chases, steals, positions or
+	// breathes tactically - everybody swims back to its wall (docs/referees.md). The reaction timer
+	// is not run down here either; the buzzer seeds a fresh one.
+	{
+		const UWorld* World = GetWorld();
+		const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		if (GM && !GM->IsPlayLive())
+		{
+			TickReturnToWall(Me, MC, GM);
+			return;
+		}
+	}
 
 	StateTime += DeltaSeconds;
 	StealTimer = FMath::Max(0.f, StealTimer - DeltaSeconds);

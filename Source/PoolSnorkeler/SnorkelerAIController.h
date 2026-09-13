@@ -10,6 +10,7 @@
 #include "SnorkelerAIController.generated.h"
 
 class ASnorkelerCharacter;
+class ASnorkelerGameMode;
 class APuckActor;
 class USnorkelerMovementComponent;
 class UBreathComponent;
@@ -32,7 +33,11 @@ enum class EUwhAiState : uint8
 	Recover		UMETA(DisplayName = "Recover"),
 	/** Not on the puck: hold a formation slot on the bottom, relative to the puck and the attack
 	    direction (forward slots ahead of the puck, back / cover slots goal-side of it). */
-	Position	UMETA(DisplayName = "Position")
+	Position	UMETA(DisplayName = "Position"),
+	/** Dead ball (a goal has been scored, the buzzer has not gone): surface and swim back to my own
+	    restart spot on the wall, stop there facing the centre. The whole tree is bypassed while the
+	    game mode says play is not live (docs/referees.md). */
+	ReturnToWall	UMETA(DisplayName = "Return to wall")
 };
 
 /**
@@ -165,6 +170,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") int32 GetDesiredDown() const { return EffectiveDesiredDown; }
 	/** Back to the opening state and all timers cleared; called by the game mode after a goal. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void ResetAiState();
+	/** A goal has been scored: swim back to my wall spot (state ReturnToWall) until the buzzer. The
+	    dead ball itself is read off the game mode's phase every tick, so this only clears the
+	    tactical hold and logs; called by ASnorkelerGameMode::BeginRestart. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void BeginReturnToWall();
+	/** The restart buzzer: leave ReturnToWall and run the kickoff reaction (ResetAiState semantics -
+	    it never teleports; the game mode does that at a match start). */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void OnBuzzer();
 
 	// ---- tunables -----------------------------------------------------------
 	/** Blade-tip distance at which a steal is attempted. 30.48 cm = 12 in, matching the pawn's own
@@ -195,6 +207,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float BoundsInset = 200.f;
 	/** The same, inside the arena kerb (a 40 cm barrier, not a pool wall): just capsule room. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float ArenaBoundsInset = 55.f;
+	/** Dead ball: the bot stops swimming back once inside this of its wall spot (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float ReturnToWallStopDistance = 60.f;
+	/** Players go round the water referees: horizontal repulsion inside this radius (cm; 0 = off),
+	    only from referees within RefereeClearanceDepth of the bot's own depth, weighted
+	    RefereeAvoidGain * (1 - d / RefereeClearance)^2 and added to the steer direction. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearance = 200.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearanceDepth = 130.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeAvoidGain = 1.4f;
 
 	// ---- court geometry (cm; see CLAUDE.md "Conventions") -------------------
 	/** Goal line defended by White (the human). */
@@ -482,6 +502,10 @@ protected:
 	void SwimToPoint(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const FVector& Point, bool bChaseOrPress);
 	/** At the slot: no movement input, hold the depth, put the nose on FaceTarget. */
 	void HoldStation(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const FVector& FaceTarget);
+	/** The dead-ball behaviour, run INSTEAD of the tree while play is not live: surface, swim to my own
+	    wall spot (ASnorkelerGameMode::GetTeamStartLocationAt with my RestartWallY), stop inside
+	    ReturnToWallStopDistance, face the centre, keep the ascend held. Sub-state "swim" / "wall". */
+	void TickReturnToWall(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const ASnorkelerGameMode* GM);
 	/** The basin the AI is allowed to swim in, shrunk by BoundsInset. */
 	FBox GetPlayBounds(const ASnorkelerCharacter* Me) const;
 	/** Point in the goal the AI is attacking (the goal its opponents defend). */

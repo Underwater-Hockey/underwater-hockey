@@ -17,6 +17,7 @@ What it does (each stage is independent and logged; failures fall back rather th
   4. saves everything
 Re-running is safe: assets are replaced, the level is rebuilt from scratch.
 """
+import math
 import os
 import unreal
 
@@ -27,7 +28,21 @@ TEX_PATH = "/Game/Pool/Textures"
 MAT_PATH = "/Game/Pool/Materials"
 AUD_PATH = "/Game/Pool/Audio"
 MAP_PATH = "/Game/Pool/Maps"
+MESH_PATH = "/Game/Pool/Meshes"
 MAP_NAME = "PoolLevel"
+
+# --- low-poly stand-ins for the engine primitives (docs/ios_rendering.md) -----------------
+# /Engine/BasicShapes/Sphere is a 32x32 UV sphere (~960 tris) and every procedural pawn carries
+# twelve of them - 71% of its triangle count. These are generated at exactly the SAME 100 cm size
+# as the engine shapes (sphere: radius 50 centred on the origin; cylinder: 100 cm tall, 100 cm
+# across, centred on the origin), so every scale value already in the C++ stays valid.
+SPHERE_LOW_THETA = 12      # longitude segments
+SPHERE_LOW_PHI = 8         # latitude segments  -> 168 tris
+CYLINDER_LOW_SEGMENTS = 16 # -> 60 tris
+# MeshDescription wants triangles wound CLOCKWISE as seen from the front face (the same convention
+# UProceduralMeshComponent documents); OBJ is the opposite, and its importer flips for us. If a
+# generated shape ever renders inside-out, flip this and re-run.
+LOWPOLY_MESH_DESC_CLOCKWISE = True
 
 POOL_L, POOL_W = 5000.0, 2500.0     # cm; must match the OlympicPoolActor defaults
 # UWH court footprint along X, used both by build_uwh_court and by the lane-rope gap on the pool.
@@ -96,6 +111,262 @@ def import_all():
     return tex
 
 
+# ------------------------------------------------------- 1b. low-poly primitive meshes
+# Three ways to get the same two meshes into /Game/Pool/Meshes, tried in order; the first that
+# works wins and the rest are skipped. If ALL of them fail the stage logs a warning and does
+# nothing else - ASnorkelerCharacter::ResolveBodyShapes falls straight back to the engine shapes,
+# so a failure here costs triangles and nothing else.
+#   1. GeometryScript   (unreal.GeometryScript_Primitives + GeometryScript_AssetUtils) - needs the
+#      GeometryScripting plugin; it owns the winding and the tangents, so it is the preferred path.
+#   2. MeshDescription  (unreal.StaticMesh.create_static_mesh_description + build_from_...) - plain
+#      Python, no plugin, but we own the winding (see LOWPOLY_MESH_DESC_CLOCKWISE).
+#   3. OBJ              - write RawAssets/SM_*.obj from the same arrays and import it. OBJ goes in
+#      through the mesh importer, which does the handedness flip itself.
+
+
+def _sphere_low_arrays(radius=50.0, n_theta=SPHERE_LOW_THETA, n_phi=SPHERE_LOW_PHI):
+    """UV sphere centred on the origin, the engine Sphere's own size and pivot (radius 50).
+
+    Returns (positions, normals, uvs, quads, tris); a quad is four vertex indices wound
+    counter-clockwise as seen from OUTSIDE the surface, a tri is three. The two pole rows are
+    emitted as triangles, not quads, because the quad's fourth corner sits on top of its first and
+    a degenerate triangle in a MeshDescription is a build warning at best.
+    With the defaults: 117 vertices, 168 triangles (the engine sphere is ~960).
+    """
+    pos, nrm, uvs = [], [], []
+    for i in range(n_phi + 1):                       # 0 = +Z pole, n_phi = -Z pole
+        phi = math.pi * i / n_phi
+        z, rr = math.cos(phi), math.sin(phi)
+        for j in range(n_theta + 1):                 # the seam column is duplicated for clean UVs
+            th = 2.0 * math.pi * j / n_theta
+            n = (rr * math.cos(th), rr * math.sin(th), z)
+            pos.append((n[0] * radius, n[1] * radius, n[2] * radius))
+            nrm.append(n)
+            uvs.append((float(j) / n_theta, float(i) / n_phi))
+    idx = lambda i, j: i * (n_theta + 1) + j
+    quads, tris = [], []
+    for i in range(n_phi):
+        for j in range(n_theta):
+            # (i,j) -> (i+1,j) -> (i+1,j+1) -> (i,j+1) is CCW seen from outside: at theta 0 the
+            # "down" and "round" edges cross to +X, which is the outward direction there.
+            a, b, c, d = idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)
+            if i == 0:                 # a and d are both the +Z pole
+                tris.append((a, b, c))
+            elif i == n_phi - 1:       # b and c are both the -Z pole
+                tris.append((a, c, d))
+            else:
+                quads.append((a, b, c, d))
+    return pos, nrm, uvs, quads, tris
+
+
+def _cylinder_low_arrays(radius=50.0, half_height=50.0, n=CYLINDER_LOW_SEGMENTS):
+    """Capped cylinder centred on the origin, 100 cm tall by default - the engine Cylinder's own
+    size and pivot, so existing scale values (diameter/100, length/100) are unchanged."""
+    pos, nrm, uvs, quads, tris = [], [], [], [], []
+
+    def add(p, n, uv):
+        pos.append(p)
+        nrm.append(n)
+        uvs.append(uv)
+        return len(pos) - 1
+
+    # side: two rings with a duplicated seam column so the wrap-around UV is clean
+    bot, top = [], []
+    for j in range(n + 1):
+        th = 2.0 * math.pi * j / n
+        c, s = math.cos(th), math.sin(th)
+        u = float(j) / n
+        bot.append(add((c * radius, s * radius, -half_height), (c, s, 0.0), (u, 1.0)))
+        top.append(add((c * radius, s * radius, half_height), (c, s, 0.0), (u, 0.0)))
+    for j in range(n):
+        # bottom(j) -> bottom(j+1) -> top(j+1) -> top(j): CCW seen from outside.
+        quads.append((bot[j], bot[j + 1], top[j + 1], top[j]))
+
+    # caps: their own vertices, because they need a +/-Z normal rather than the radial one
+    cap_t, cap_b = [], []
+    for j in range(n):
+        th = 2.0 * math.pi * j / n
+        c, s = math.cos(th), math.sin(th)
+        uv = (0.5 + 0.5 * c, 0.5 - 0.5 * s)
+        cap_t.append(add((c * radius, s * radius, half_height), (0.0, 0.0, 1.0), uv))
+        cap_b.append(add((c * radius, s * radius, -half_height), (0.0, 0.0, -1.0), uv))
+    for j in range(1, n - 1):
+        tris.append((cap_t[0], cap_t[j], cap_t[j + 1]))       # CCW seen from +Z
+        tris.append((cap_b[0], cap_b[j + 1], cap_b[j]))       # CCW seen from -Z
+    return pos, nrm, uvs, quads, tris
+
+
+def _ccw_triangles(quads, tris):
+    """Flatten quads + loose triangles to a triangle list, still CCW-as-seen-from-outside."""
+    out = list(tris)
+    for a, b, c, d in quads:
+        out.append((a, b, c))
+        out.append((a, c, d))
+    return out
+
+
+def _new_static_mesh(name):
+    path = MESH_PATH + "/" + name
+    if EAL.does_asset_exist(path):
+        EAL.delete_asset(path)
+    # StaticMesh is one of the classes AssetTools will create with no factory (Epic's own
+    # procedural-mesh Python snippet does exactly this).
+    return AT.create_asset(name, MESH_PATH, unreal.StaticMesh, None)
+
+
+def _default_shape_material():
+    for p in (MAT_PATH + "/M_Plastic", "/Engine/BasicShapes/BasicShapeMaterial"):
+        m = unreal.load_asset(p)
+        if m:
+            return m
+    return None
+
+
+def _lowpoly_via_geometry_script(name, kind):
+    """Preferred path: let GeometryScript build and bake the primitive. Raises if the plugin (or
+    any of the names below) is missing, and the caller moves on to the next method."""
+    prims = unreal.GeometryScript_Primitives
+    assets = unreal.GeometryScript_AssetUtils
+    dyn = unreal.new_object(unreal.DynamicMesh)
+    opts = unreal.GeometryScriptPrimitiveOptions()
+    xform = unreal.Transform()
+    if kind == "sphere":
+        prims.append_sphere_lat_long(dyn, opts, xform, radius=50.0,
+                                     steps_phi=SPHERE_LOW_PHI, steps_theta=SPHERE_LOW_THETA,
+                                     origin=unreal.GeometryScriptPrimitiveOriginMode.CENTER)
+    else:
+        prims.append_cylinder(dyn, opts, xform, radius=50.0, height=100.0,
+                              radial_steps=CYLINDER_LOW_SEGMENTS, height_steps=0, capped=True,
+                              origin=unreal.GeometryScriptPrimitiveOriginMode.CENTER)
+    mesh = _new_static_mesh(name)
+    mat = _default_shape_material()
+    if mat:
+        mesh.add_material(mat)
+    assets.copy_mesh_to_static_mesh(dyn, mesh, unreal.GeometryScriptCopyMeshToAssetOptions(),
+                                    unreal.GeometryScriptMeshWriteLOD())
+    return mesh
+
+
+def _lowpoly_via_mesh_description(name, pos, nrm, uvs, triangles):
+    """No-plugin path: build a MeshDescription vertex by vertex. We own the winding here - the
+    arrays are CCW-from-outside and MeshDescription wants clockwise-from-the-front, so the index
+    order is reversed unless LOWPOLY_MESH_DESC_CLOCKWISE is turned off."""
+    mesh = _new_static_mesh(name)
+    desc = unreal.StaticMesh.create_static_mesh_description()
+    group = desc.create_polygon_group()
+    verts = []
+    for p in pos:
+        v = desc.create_vertex()
+        desc.set_vertex_position(v, unreal.Vector(p[0], p[1], p[2]))
+        verts.append(v)
+    for tri in triangles:
+        order = (tri[0], tri[2], tri[1]) if LOWPOLY_MESH_DESC_CLOCKWISE else tri
+        insts = []
+        for vi in order:
+            inst = desc.create_vertex_instance(verts[vi])
+            try:
+                desc.set_vertex_instance_normal(inst, unreal.Vector(*nrm[vi]))
+            except Exception:
+                pass   # normals are recomputed at build time if the setter is not exposed
+            try:
+                desc.set_vertex_instance_uv(inst, unreal.Vector2D(*uvs[vi]), 0)
+            except Exception:
+                pass
+            insts.append(inst)
+        desc.create_triangle(group, insts)
+    mat = _default_shape_material()
+    if mat:
+        mesh.add_material(mat)
+    mesh.build_from_static_mesh_descriptions([desc], False, True)
+    return mesh
+
+
+def _lowpoly_via_obj(name, pos, nrm, uvs, triangles):
+    """Last resort: write an OBJ into RawAssets/ and import it. OBJ is right-handed and
+    counter-clockwise, which is exactly what the arrays already are, and the importer does the
+    handedness flip - so no winding decision of ours is involved."""
+    if not os.path.isdir(RAW_DIR):
+        os.makedirs(RAW_DIR)
+    obj_path = os.path.join(RAW_DIR, name + ".obj")
+    with open(obj_path, "w") as f:
+        f.write("# generated by Scripts/build_level.py - low-poly stand-in for an engine primitive\n")
+        f.write("o %s\n" % name)
+        for p in pos:
+            f.write("v %.6f %.6f %.6f\n" % p)
+        for t in uvs:
+            f.write("vt %.6f %.6f\n" % t)
+        for n in nrm:
+            f.write("vn %.6f %.6f %.6f\n" % n)
+        f.write("s 1\n")
+        for tri in triangles:
+            f.write("f %s\n" % " ".join("%d/%d/%d" % (i + 1, i + 1, i + 1) for i in tri))
+    path = MESH_PATH + "/" + name
+    if EAL.does_asset_exist(path):
+        EAL.delete_asset(path)
+    task = unreal.AssetImportTask()
+    task.filename = obj_path
+    task.destination_path = MESH_PATH
+    task.destination_name = name
+    task.automated = True
+    task.replace_existing = True
+    task.save = True
+    try:
+        ui = unreal.FbxImportUI()
+        ui.set_editor_property("import_mesh", True)
+        ui.set_editor_property("import_as_skeletal", False)
+        ui.set_editor_property("import_materials", False)
+        ui.set_editor_property("import_textures", False)
+        ui.set_editor_property("automated_import_should_detect_type", False)
+        ui.static_mesh_import_data.set_editor_property("combine_meshes", True)
+        ui.static_mesh_import_data.set_editor_property("generate_lightmap_u_vs", False)
+        task.options = ui
+    except Exception as e:
+        warn("OBJ import options unavailable (%r); importing with defaults" % e)
+    AT.import_asset_tasks([task])
+    asset = unreal.load_asset(path)
+    if not asset:
+        raise RuntimeError("OBJ import produced no asset at " + path)
+    return asset
+
+
+def _build_low_poly_shape(name, kind):
+    if kind == "sphere":
+        pos, nrm, uvs, quads, loose = _sphere_low_arrays()
+    else:
+        pos, nrm, uvs, quads, loose = _cylinder_low_arrays()
+    tris = _ccw_triangles(quads, loose)
+    attempts = (
+        ("GeometryScript", lambda: _lowpoly_via_geometry_script(name, kind)),
+        ("MeshDescription", lambda: _lowpoly_via_mesh_description(name, pos, nrm, uvs, tris)),
+        ("OBJ import", lambda: _lowpoly_via_obj(name, pos, nrm, uvs, tris)),
+    )
+    for how, fn in attempts:
+        try:
+            mesh = fn()
+            if not mesh:
+                raise RuntimeError("no asset returned")
+            EAL.save_loaded_asset(mesh)
+            log("%s built via %s (%d triangles)" % (name, how, len(tris)))
+            return mesh
+        except Exception as e:                                    # noqa: BLE001
+            warn("%s via %s failed: %r" % (name, how, e))
+    warn("%s could not be generated by any method; the C++ falls back to the engine primitive "
+         "and the pawn keeps its ~960-triangle spheres." % name)
+    return None
+
+
+def build_low_poly_shapes():
+    stage("low-poly primitives")
+    out = {}
+    for name, kind in (("SM_SphereLow", "sphere"), ("SM_CylinderLow", "cylinder")):
+        try:
+            out[name] = _build_low_poly_shape(name, kind)
+        except Exception as e:                                    # noqa: BLE001
+            warn("low-poly stage '%s' failed outright: %r" % (name, e))
+            out[name] = None
+    return out
+
+
 # --------------------------------------------------------------------------- 2. materials
 def new_material(name):
     path = MAT_PATH + "/" + name
@@ -136,7 +407,78 @@ def connect_prop(a, a_out, prop):
         warn("could not connect %s -> %s" % (a.get_name(), prop))
 
 
-def finish(mat):
+def set_props(mat, props, label=""):
+    """set_editor_property for each (name, value), probing rather than assuming: engine versions
+    move and rename material flags, and a missing one must not abort the build."""
+    for k, v in props:
+        try:
+            mat.set_editor_property(k, v)
+        except Exception as e:  # noqa: BLE001
+            warn("%s: no property '%s' (%r)" % (label or mat.get_name(), k, e))
+
+
+def mobile_switch(mat, x, y, desktop_expr, mobile_expr, what):
+    """A node whose ES3.1 (mobile) branch is `mobile_expr` and whose every other branch is
+    `desktop_expr`, so the desktop graph is bit-identical to what it was.
+
+    FeatureLevelSwitch is the right node; its input pins are an array indexed by feature level and
+    the Python connector addresses them by name, which has moved between versions - so probe.
+    QualitySwitch is the fallback (mobile runs the Low / Medium buckets). If neither can be wired
+    the desktop expression is returned unchanged and the warning tells you which two connections to
+    make by hand in the material editor; nothing is silently half-built.
+    """
+    def try_wire(cls_name, desktop_pins, mobile_pins):
+        cls = getattr(unreal, cls_name, None)
+        if cls is None:
+            return None
+        try:
+            n = node(mat, cls, x, y)
+        except Exception as e:  # noqa: BLE001
+            warn("%s: could not create %s (%r)" % (what, cls_name, e))
+            return None
+
+        def wire(src, pins):
+            for p in pins:
+                try:
+                    if MEL.connect_material_expressions(src, "", n, p):
+                        return True
+                except Exception:  # noqa: BLE001
+                    pass
+            return False
+        # The desktop pin has to take first, otherwise a half-wired switch would black out the
+        # branch it could not reach.
+        if wire(desktop_expr, desktop_pins) and wire(mobile_expr, mobile_pins):
+            log("%s: %s wired (mobile branch is the cheap one)" % (what, cls_name))
+            return n
+        return None
+
+    n = try_wire("MaterialExpressionFeatureLevelSwitch", ["Default", ""], ["ES3_1", "ES31", "ES3.1", "Inputs"])
+    if n:
+        return n
+    n = try_wire("MaterialExpressionQualitySwitch", ["Default", ""], ["Low"])
+    if n:
+        # Medium is a bonus: mobile scalability usually sits on Low, but a Medium bucket that still
+        # took the desktop branch would be the expensive one on a mid device.
+        try:
+            MEL.connect_material_expressions(mobile_expr, "", n, "Medium")
+        except Exception:  # noqa: BLE001
+            pass
+        return n
+    warn("%s: neither FeatureLevelSwitch nor QualitySwitch could be wired from Python. "
+         "The DESKTOP graph is intact; to get the mobile saving, open the material and insert a "
+         "FeatureLevelSwitch whose Default is '%s' and whose ES3_1 is '%s'."
+         % (what, desktop_expr.get_name(), mobile_expr.get_name()))
+    return desktop_expr
+
+
+def finish(mat, instanced=True):
+    """instanced: mark the material usable on InstancedStaticMeshComponents. Everything the pool
+    draws goes through the OlympicPoolActor's 25 ISMs, and a mobile build renders an un-flagged
+    material as the default checker, so this is on by default; the post-process material and the
+    water plane pass False (neither is ever instanced, and each flag is another permutation to
+    compile and ship)."""
+    if instanced:
+        set_props(mat, [("used_with_instanced_static_meshes", True)])
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("material built: " + mat.get_path_name())
@@ -220,6 +562,14 @@ def build_grass_material(tex):
 
 
 def build_simple(name, color, roughness, metallic=0.0, specular=0.5):
+    """Four constants into Base Colour / Roughness / Metallic / Specular, default lit shading model.
+
+    This is M_Plastic, the base under every one of the ~1,200 UMaterialInstanceDynamics the pawns
+    make (and under most of the pool). It is already as cheap as a lit material gets - no textures,
+    no sampler, no derived nodes - so there is nothing to strip for mobile; the only thing it needed
+    was the instanced-static-mesh usage flag, which finish() sets. Leave the shading model on the
+    default lit: unlit would flatten the whole cast, and none of the fancier models are wanted.
+    """
     mat = new_material(name)
     col = node(mat, unreal.MaterialExpressionVectorParameter, -400, 0, parameter_name="Color",
                default_value=unreal.LinearColor(*color))
@@ -332,12 +682,22 @@ def build_underwater_pp(tex):
     connect(cmul, "", cstr, "A")
     connect(strength, "", cstr, "B")
 
-    # up-facing mask from the GBuffer normal
+    # up-facing mask from the GBuffer normal.
+    #
+    # MOBILE: PostProcessInput0, SceneDepth, CustomDepth and CustomStencil are the SceneTexture IDs
+    # the mobile renderer supports in a post-process material (and only with r.MobileHDR=1, which is
+    # also what the After-Tonemapping blendable location above needs). WorldNormal is a GBuffer
+    # lookup and the mobile forward path has no GBuffer, so on ES3.1 this whole branch would read
+    # back black and the caustics would vanish. Swap it for a constant 1 there: the below-water
+    # world-position mask still keeps the caustics under the surface, they just also land on the
+    # walls instead of only on up-facing floor. Cheaper, and the alternative is no caustics at all.
     wn = node(mat, unreal.MaterialExpressionSceneTexture, -1400, 900, scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL)
     nz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 900, r=False, g=False, b=True, a=False)
     connect(wn, "Color", nz, "Input")
-    nzs = node(mat, unreal.MaterialExpressionSaturate, -1100, 900)
-    connect(nz, "", nzs, "Input")
+    nz_desktop = node(mat, unreal.MaterialExpressionSaturate, -1100, 900)
+    connect(nz, "", nz_desktop, "Input")
+    nz_mobile = node(mat, unreal.MaterialExpressionConstant, -1100, 1000, r=1.0)
+    nzs = mobile_switch(mat, -960, 900, nz_desktop, nz_mobile, "PP_Underwater up-facing mask")
     # below-water mask: saturate((WaterZ - worldZ) / 60)
     wz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 1050, r=False, g=False, b=True, a=False)
     connect(wpos, "", wz, "Input")
@@ -377,7 +737,7 @@ def build_underwater_pp(tex):
     connect(fogcol, "", lerp, "B")
     connect(fogpow, "", lerp, "Alpha")
     connect_prop(lerp, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    finish(mat)
+    finish(mat, instanced=False)
     return mat
 
 
@@ -429,6 +789,10 @@ def build_water_material(tex):
     mat = new_material("M_Water")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("two_sided", True)
+    # Mobile: this plane never takes part in a lightmap bake (it is a runtime-lit translucent
+    # surface over a fully dynamic scene), and leaving the flag on costs a whole extra shader
+    # permutation per platform. See docs/ios_rendering.md.
+    set_props(mat, [("used_with_static_lighting", False)], "M_Water")
     for prop, val in [("translucency_lighting_mode", "TLM_SURFACE_PER_PIXEL_LIGHTING"),
                       ("refraction_method", "RM_INDEX_OF_REFRACTION")]:
         try:
@@ -600,9 +964,13 @@ def build_water_material(tex):
     connect(gvm, "", gcol, "A")
     connect(suncol, "", gcol, "B")
 
-    emis_front = node(mat, unreal.MaterialExpressionAdd, 1400, 1250)
-    connect(skyfres, "", emis_front, "A")
-    connect(gcol, "", emis_front, "B")
+    # MOBILE: the glitter term is a dot, a saturate, a pow(.., 300) and three multiplies, and it is
+    # the one part of the surface nobody misses on a 6-inch screen. ES3.1 keeps the sky gradient
+    # only; every other feature level gets exactly the graph it had.
+    emis_front_desktop = node(mat, unreal.MaterialExpressionAdd, 1400, 1250)
+    connect(skyfres, "", emis_front_desktop, "A")
+    connect(gcol, "", emis_front_desktop, "B")
+    emis_front = mobile_switch(mat, 1540, 1250, emis_front_desktop, skyfres, "M_Water sun glitter")
 
     # ----------------------------------------------------------------- back face: TIR + Snell window
     # window = pow(c, SnellPower): 1 straight up, ~0.2 at the 48.6 deg critical angle, 0 at grazing.
@@ -687,8 +1055,14 @@ def build_water_material(tex):
     oadd = node(mat, unreal.MaterialExpressionAdd, 1840, 0)
     connect(olerp, "", oadd, "A")
     connect(ogain, "", oadd, "B")
-    opfront = node(mat, unreal.MaterialExpressionSaturate, 1980, 0)
-    connect(oadd, "", opfront, "Input")
+    opfront_desktop = node(mat, unreal.MaterialExpressionSaturate, 1980, 0)
+    connect(oadd, "", opfront_desktop, "Input")
+    # MOBILE: DepthFade is a scene-depth read inside a translucent pass, which on a tile-based
+    # deferred GPU forces a depth resolve; two of them is two resolves on a plane that fills the
+    # whole screen whenever the camera is under the surface. ES3.1 drops the long murk DepthFade
+    # and keeps only the view falloff (the short base-colour DepthFade stays: it is what makes the
+    # shallow/deep tint, and one read is affordable). The desktop branch is untouched.
+    opfront = mobile_switch(mat, 2120, 0, opfront_desktop, olerp, "M_Water murk DepthFade")
 
     uopu = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 600, parameter_name="UnderOpacityUp", default_value=0.30)
     uopg = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 700, parameter_name="UnderOpacityGrazing", default_value=0.99)
@@ -729,7 +1103,7 @@ def build_water_material(tex):
         connect_prop(ior, "", unreal.MaterialProperty.MP_REFRACTION)
     except Exception as e:
         warn("refraction pin: %r" % e)
-    finish(mat)
+    finish(mat, instanced=False)
     return mat
 
 
@@ -1202,6 +1576,9 @@ def set_default_map(full):
 
 def main():
     tex = import_all()
+    # Low-poly stand-ins for the engine sphere / cylinder. Independent of everything else and
+    # non-fatal: if the stage fails the C++ keeps using the engine primitives (docs/ios_rendering.md).
+    build_low_poly_shapes()
     mats = build_materials(tex)
     full = build_level(mats)
     set_default_map(full)

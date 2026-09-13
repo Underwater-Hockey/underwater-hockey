@@ -16,9 +16,20 @@ class UInputAction;
 class USoundBase;
 class UMaterialInterface;
 class USkeletalMesh;
+class UStaticMesh;
 class UAnimInstance;
 class APuckActor;
 struct FInputActionValue;
+
+/** Referee hand signals (CMAS rules 13.1.1 READY, 13.1.2 STOP, 13.1.8 GOAL); see docs/referees.md. */
+UENUM(BlueprintType)
+enum class ESnorkelerSignal : uint8
+{
+	None,
+	Ready   UMETA(DisplayName = "Ready (one arm up)"),
+	Stop    UMETA(DisplayName = "Stop (one arm up, waving)"),
+	Goal    UMETA(DisplayName = "Goal (both arms up)"),
+};
 
 UCLASS()
 class POOLSNORKELER_API ASnorkelerCharacter : public ACharacter
@@ -65,6 +76,29 @@ public:
 	    ResetPlayerToOwnWall leaves a spectator human where it is, and the sampler does not list
 	    them. Default false: nothing changes for a normal match. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") bool bSpectator = false;
+
+	// ---- water referee -------------------------------------------------------
+	/** True for the three water referees (docs/referees.md). Set by ASnorkelerGameMode::SpawnReferee
+	    before FinishSpawning. A referee is never on a roster (GetTeamPlayers skips it), never steals,
+	    only touches the puck while the match phase is PuckReturn, carries it in the hand (see
+	    GetStickPoint), wears the referee kit (ApplyRefereeKit) and can hold the hand signals. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UWH|Referee") bool bReferee = false;
+	/** Hold a hand signal for Seconds (None clears it). Drives UpdateSignalPose. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Referee") void SetSignal(ESnorkelerSignal Signal, float Seconds);
+	UFUNCTION(BlueprintPure, Category = "UWH|Referee") ESnorkelerSignal GetSignal() const { return CurrentSignal; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Referee") bool IsSignalling() const { return CurrentSignal != ESnorkelerSignal::None; }
+	/** Referee kit colours (CMAS 12.5.2: red cap, bright orange gloves; the vest is our "distinguishable shirt"). */
+	UPROPERTY(EditAnywhere, Category = "UWH|Referee") FLinearColor RefereeCapColor = FLinearColor(0.85f, 0.05f, 0.05f);
+	UPROPERTY(EditAnywhere, Category = "UWH|Referee") FLinearColor RefereeGloveColor = FLinearColor(1.0f, 0.45f, 0.0f);
+	UPROPERTY(EditAnywhere, Category = "UWH|Referee") FLinearColor RefereeVestColor = FLinearColor(1.0f, 0.42f, 0.0f);
+	/** How far ahead of the capsule a referee's hand-carried puck rides (cm). */
+	UPROPERTY(EditAnywhere, Category = "UWH|Referee") float RefereeCarryOffset = 55.f;
+
+	// ---- auto-pilot (dead-ball restarts) -------------------------------------
+	/** While on, the pawn ignores the player's move / stick / dive input and swims itself to Target
+	    at the surface (the human "returns to the wall" like the bots after a goal). Look input stays live. */
+	UFUNCTION(BlueprintCallable, Category = "UWH") void SetAutoPilot(bool bOn, FVector Target = FVector::ZeroVector);
+	UFUNCTION(BlueprintPure, Category = "UWH") bool IsAutoPilot() const { return bAutoPilot; }
 
 	// ---- skills --------------------------------------------------------------
 	/** This swimmer's ability profile. ApplySkills() pushes it into the movement / breath components and
@@ -124,6 +158,21 @@ public:
 	/** True once the stick button has been held past FlickHoldTime with a puck on the stick.
 	    Read by ASnorkelerHUD to draw the FLICK marker. */
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsFlickPrimed() const { return bFlickPrimed; }
+
+	// ---- input actions (read by the touch controls) --------------------------
+	// The seven Enhanced Input actions are built at runtime by BuildInputAssets() and owned by this
+	// pawn (there are no input .uassets). ASnorkelerPlayerController's on-screen touch controls
+	// inject into these very objects with InjectInputVectorForAction, so a thumb on the glass goes
+	// down exactly the same Input_* handlers as WASD and the gamepad - including the stick button's
+	// Started / Triggered / Completed chain, which is what the 0.5 s flick hold is measured from.
+	// Null until SetupPlayerInputComponent has run; every caller must cope with that.
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetMoveAction() const { return MoveAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetLookAction() const { return LookAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetDescendAction() const { return DescendAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetAscendAction() const { return AscendAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetSprintAction() const { return SprintAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetToggleViewAction() const { return ToggleViewAction; }
+	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetStickAction() const { return StickAction; }
 
 	// ---- steal --------------------------------------------------------------
 	/** How close the blade tip has to be to a puck carried by somebody ELSE to take it off them.
@@ -230,6 +279,20 @@ protected:
 	void AttachGearToSkeleton();
 	void UpdateGear();
 	void UpdateBodyAnimation(float DeltaSeconds);
+	// ---- referee-only code, in SnorkelerCharacterReferee.cpp ------------------
+	/** Vest, red cap, orange gloves, pusher hidden. Called from BeginPlay when bReferee. */
+	void ApplyRefereeKit();
+	/** Overrides the arm targets while a signal is held; runs right after UpdateBodyAnimation. */
+	void UpdateSignalPose(float DeltaSeconds);
+	/** Steers the pawn toward AutoPilotTarget while bAutoPilot (called from Tick before movement). */
+	void UpdateAutoPilot(float DeltaSeconds);
+	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> VestMeshes;
+	ESnorkelerSignal CurrentSignal = ESnorkelerSignal::None;
+	float SignalSecondsLeft = 0.f;
+	/** 0..1 blend of the signal pose, so arms swing up and back over ~0.25 s. */
+	float SignalBlend = 0.f;
+	bool bAutoPilot = false;
+	FVector AutoPilotTarget = FVector::ZeroVector;
 
 	// ---- assets (all optional; sensible lookups happen at BeginPlay) --------
 	/** Overrides the automatic search for the template mannequin (SKM_Manny). */
@@ -469,4 +532,72 @@ protected:
 	bool bStickPressConsumed = false;
 	/** 0..1 blend of the primed wind-up, applied to the pusher by UpdateGear. */
 	float FlickWindupBlend = 0.f;
+
+	// =========================================================================
+	// ===== iOS / mobile render budget (branch ios-render) ====================
+	// Everything in this block is PRESENTATION ONLY: no gameplay path reads it,
+	// nothing here moves, detaches or destroys a component, and the whole block
+	// is inert under -nullrhi (no viewer -> tier 0, i.e. exactly today's rig).
+	// Design, measured counts and the verification recipe: docs/ios_rendering.md.
+	// Kept as one contiguous block at the end of the class so that concurrent
+	// edits to the public API above merge without conflicts.
+	// =========================================================================
+
+	// ---- shadows -------------------------------------------------------------
+	/** Whether this pawn's procedural body / gear / pusher casts dynamic shadows. Every primitive is
+	    its own draw in the shadow-depth pass, so 72 parts x 16 pawns is roughly half the mobile draw
+	    budget spent on shadows nobody looks at. Defaults true - the human is the one swimmer whose
+	    own shadow the player ever sees - and BeginPlay forces it false on bAiPawn / bReferee pawns.
+	    The puck keeps its shadow either way (it is one tiny mesh and its shadow reads as contact). */
+	UPROPERTY(EditAnywhere, Category = "Render|Mobile") bool bCastBodyShadows = true;
+
+	// ---- low-poly primitives -------------------------------------------------
+	/** Low-poly stand-in for /Engine/BasicShapes/Sphere (32x32, ~960 tris - 71% of a pawn's triangles
+	    live in its 12 spheres). Scripts/build_level.py generates it at the SAME 100 cm diameter, so
+	    every scale value in BuildBody still holds. Missing asset -> the engine sphere, unchanged. */
+	UPROPERTY(EditAnywhere, Category = "Render|Mobile") TSoftObjectPtr<UStaticMesh> SphereMeshPath;
+	/** Same idea for /Engine/BasicShapes/Cylinder (~190 tris) -> SM_CylinderLow, 16 radial segments,
+	    100 cm tall and 100 cm across like the engine one. */
+	UPROPERTY(EditAnywhere, Category = "Render|Mobile") TSoftObjectPtr<UStaticMesh> CylinderMeshPath;
+	/** Swaps the engine sphere / cylinder on every built part for the low-poly versions above.
+	    Runs at BeginPlay (not in the constructor: the assets are cooked project content that may not
+	    exist yet when the CDO is built, and a failed load there is not recoverable). */
+	void ResolveBodyShapes();
+
+	// ---- distance detail tiers ------------------------------------------------
+	/** Master switch for the distance LOD. Off = every pawn always draws all 72 parts. */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") bool bDistanceDetailLod = true;
+	/** Closer than this (cm, camera -> capsule) the pawn draws everything (tier 0). */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTier1Distance = 800.f;
+	/** Past this the pawn also loses its hands (tier 2). */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTier2Distance = 2000.f;
+	/** How often the distance is measured (s). Not every tick: a 0.25 s tier is imperceptible and
+	    16 pawns x 1 distance is not worth a per-frame cost. */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailLodInterval = 0.25f;
+	/** Dead band (cm) a pawn must come back INSIDE before a tier is dropped again, so a swimmer
+	    hovering on a threshold does not flicker parts in and out every quarter second. */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTierHysteresis = 120.f;
+	/** Hidden from tier 1 up: both hands' finger and thumb segments, the glove pad and knuckle bar,
+	    the stick's grooves / guard / blades 1-3, the mask lens and strap, all three snorkel pieces
+	    and the two cap ear guards. 35 parts per player pawn. Filled in by BuildBody. */
+	UPROPERTY(VisibleAnywhere, Category = "Render|LOD") TArray<TObjectPtr<class UStaticMeshComponent>> DetailTier1Parts;
+	/** Hidden from tier 2 up, on top of tier 1: the palms and thenar pads, i.e. the hands go entirely.
+	    4 parts per player pawn. */
+	UPROPERTY(VisibleAnywhere, Category = "Render|LOD") TArray<TObjectPtr<class UStaticMeshComponent>> DetailTier2Parts;
+	/** 0 = full, 1 = no small detail, 2 = also no hands. Only ever changed by SetDetailTier. */
+	int32 CurrentDetailTier = 0;
+	/** Counts down to the next distance measurement. */
+	float DetailLodTimer = 0.f;
+	/** Measures the distance to the local viewer every DetailLodInterval and picks a tier. Safe with
+	    no viewport and no local player (headless sim): it falls back to tier 0 and changes nothing. */
+	void UpdateDetailLod(float DeltaSeconds);
+	/** The only writer of the tier arrays' visibility. Re-showing is conditional, because other rules
+	    already hide some of these parts (the pusher is stowed on the deck, the hands go away behind a
+	    real mannequin, a referee's fist and pusher are held down by bHiddenInGame). */
+	void SetDetailTier(int32 NewTier);
+	/** True while the current tier suppresses this part. UpdateGear / ApplyGearMaterials ask before
+	    re-showing anything, so a per-tick visibility rewrite cannot undo the LOD. */
+	bool IsHiddenByDetailTier(UStaticMeshComponent* Part) const;
+	/** Pushes bCastBodyShadows onto every built primitive (body, hands, gear, fins, stick, vest). */
+	void ApplyBodyShadowSettings();
 };

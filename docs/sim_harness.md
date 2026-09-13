@@ -73,7 +73,8 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
 {
   "name": "kickoff_33_r0",
   "seed": 1001,                                   // FMath::RandInit + SRandInit + skills stream
-  "seconds": 90,                                  // sampling length (headless only)
+  "seconds": 90,                                  // sampling length (headless only); with stop_score set it is the safety cap
+  "stop_score": 5,                                // optional: end the run as soon as either side has this many goals (a game to 5)
   "formations": {"White": "3-3", "Black": "2-3-1"},
   "bots": [                                       // spawn order = index used by place/carrier
     {"team": "White", "y": 700, "skills": null},  // null / missing = FSnorkelerSkills::MakeRandom(seeded stream, "Bot-White-1")
@@ -84,7 +85,8 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
   "place": [                                      // optional per-bot overrides applied after ResetMatch
     {"bot": 3, "x": 1500, "y": 600, "z": -260, "yaw": 180, "breath": 0.4, "down": true}
   ],
-  "human": "spectator"                            // "spectator" (default): bSpectator = true, hidden, parked at (600, 1250) surface. "keep": untouched.
+  "human": "spectator",                           // "spectator" (default): bSpectator = true, hidden, parked at (600, 1250) surface. "keep": untouched.
+  "referees": 3                                   // optional, 0..3 (default 3): water referees spawned BEFORE the players (docs/referees.md)
 }
 ```
 Setup order: `GM->bSpawnOpponent=false; GM->RemoveAllBots(); formations; seed; human (before the bots, so the roster the AI deals positions from never contains it); spawn bots (SpawnBot(team, y, skills)); GM->ResetMatch();
@@ -94,11 +96,14 @@ breath); carrier (TransferTo); every AI controller ResetAiState()`.
 ## Sample row (identical from C++ and the old Python sampler)
 
 ```json
-{"t": 12.3, "puck": [x, y, z], "carrier": "<pawn n or ''>", "motion": <EPuckMotion int>, "score": [white, black],
+{"t": 12.3, "phase": "Playing", "puck": [x, y, z], "carrier": "<pawn n or ''>", "motion": <EPuckMotion int>, "score": [white, black],
  "pawns": [{"n": "Bot-White-1", "team": "WHITE", "ai": true, "x": .., "y": .., "z": .., "swim": <ESwimState int: 1 surface, 2 underwater>,
-            "breath": 0.83, "speed": 120, "carry": 0, "state": "ChasePuck", "detail": "ChasePuck(claim)", "pos": "LF", "blade": 312.4}]}
+            "breath": 0.83, "speed": 120, "carry": 0, "state": "ChasePuck", "detail": "ChasePuck(claim)", "pos": "LF", "blade": 312.4},
+           {"n": "Ref-2", "team": "REF", "ai": true, ..., "state": "Cover", "detail": "Cover(hold)", "pos": "East", ...}]}
 ```
-`n` = `Skills.Name` when non-empty else the actor name. Spectators are not listed.
+`n` = `Skills.Name` when non-empty else the actor name. Spectators are not listed. `phase` is the match phase name
+(`Playing` / `GoalSignal` / `PuckReturn` / `Ready`, docs/referees.md); referees are listed with `"team": "REF"` and their role
+as `pos`. Rows written before the referee work have neither (`claude_metrics` reads a missing phase as `Playing`).
 
 ## Run output file `<out>/<run name>.json`
 
