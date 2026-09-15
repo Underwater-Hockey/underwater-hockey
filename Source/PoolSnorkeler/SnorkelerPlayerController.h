@@ -82,6 +82,8 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_PositionFirst = 320,
 	/** SnorkelerMenuAction_FormationFirst + EUwhFormation value (330 3-3 .. 334 2-2-2). */
 	SnorkelerMenuAction_FormationFirst = 330,
+	/** GAME SETTINGS: the GAME SPEED slider. Its value comes from where it is pressed, not from the action. */
+	SnorkelerMenuAction_GameSpeed = 340,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -100,6 +102,8 @@ enum class ESnorkelerMenuItemStyle : uint8
 	Danger,
 	/** BACK chip at the top-left of a sub-page. */
 	Back,
+	/** Full-width slider (GAME SPEED): label and value on the left, a draggable track with value marks. */
+	Slider,
 };
 
 /** Optional picture on a ChoiceTile. */
@@ -138,6 +142,15 @@ struct FSnorkelerMenuItem
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 PipsOtherTeam = 0;
 	/** Small words after the pips ("solo practice"). */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString PipsCaption;
+	/** Slider: the value, its range, and the track's left / right ends in viewport pixels. The controller
+	    hit-tests and the HUD draws against the same ends, so the thumb is always under the finger. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderValue = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMin = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMax = 1.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderTrackLeft = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderTrackRight = 0.f;
+	/** Slider: a value mark (and its label) every this much. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMarkStep = 0.f;
 };
 
 /** A section heading on a menu page ("VENUE"), left-aligned; Anchor is its left edge and vertical centre. */
@@ -374,6 +387,8 @@ public:
 	UFUNCTION(Exec) void PlayerPosition(const FString& PositionName);
 	/** Console: `PlayerFormation 2-3-1` (3-3, 2-3-1, 3-2-1, 3-1-2, 2-2-2). */
 	UFUNCTION(Exec) void PlayerFormation(const FString& FormationName);
+	/** Console: `GameSpeed 0.5` (or `x0.5`): slow motion down to 0.25, up to 1.5, 1 is normal. Saved. */
+	UFUNCTION(Exec) void GameSpeed(const FString& SpeedText);
 	/** Console: `EndGame` - END GAME without the confirmation tap. */
 	UFUNCTION(Exec) void EndGame();
 	/** This world's ASnorkelerVenue, spawned on first use. Null in a render-less process. */
@@ -473,7 +488,7 @@ protected:
 	    and lays it out while it is open. Called every PlayerTick. */
 	void UpdateMenuState();
 	void UpdateMenuLayout(const class ASnorkelerGameMode* GM);
-	/** The GAME SETTINGS page: a VENUE row and a FORMATION row, BACK at the bottom. */
+	/** The GAME SETTINGS page: a VENUE row, a FORMATION row and the GAME SPEED slider; BACK at the top-left. */
 	void UpdateSettingsLayout(int32 SizeX, int32 SizeY);
 	/** The PLAYER page: BODY + STICK HAND row, a PREFERRED POSITION row and this game's skills; BACK at the top-left. */
 	void UpdatePlayerLayout(int32 SizeX, int32 SizeY);
@@ -486,12 +501,20 @@ protected:
 	void SetMenuPause(bool bPause);
 	/** END GAME, confirmed: unpause, ASnorkelerGameMode::ReturnToSetupMenu, home page. */
 	void EndGameNow();
-	/** Hit-tests a press (viewport pixels) against the menu tiles; true if it landed on one. */
-	bool HandleMenuPress(const FVector2D& ScreenPos);
+	/** Hit-tests a press (viewport pixels) against the menu tiles; true if it landed on one. PointerId is the
+	    finger index, or SnorkelerMenuMousePointer for the mouse; a press on a slider track starts a drag with it. */
+	bool HandleMenuPress(const FVector2D& ScreenPos, int32 PointerId);
+	/** Moves the slider being dragged to ScreenX (live, not yet written to disk). */
+	void DragMenuSlider(double ScreenX);
+	/** Lets go of the slider, if one is held, and saves its value. */
+	void EndMenuSliderDrag();
+	/** Keys 5 / 6 on GAME SETTINGS: the next quarter down (-1) or up (+1). */
+	void StepGameSpeed(int32 Direction);
 	/** An ESnorkelerMenuAction (see FSnorkelerMenuItem::Action). */
 	void ChooseMenuItem(int32 Action);
 	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 9 end game (twice); GAME SETTINGS 1-3
-	    venue, 4 next formation, 0 back; PLAYER 1 body, 2 stick hand, 3 next position, 0 back. */
+	    venue, 4 next formation, 5 / 6 game speed down / up, 0 back; PLAYER 1 body, 2 stick hand, 3 next
+	    position, 0 back. */
 	void HandleMenuNumberKey(int32 Number);
 	void OnMenuKey9();
 	void OnMenuKey0();
@@ -525,6 +548,8 @@ protected:
 	bool bPausedByMenu = false;
 	/** Real time (FPlatformTime::Seconds) until which END GAME is armed; a press before then ends the game. */
 	double EndGameArmedUntil = 0.0;
+	/** The finger (or SnorkelerMenuMousePointer) dragging the GAME SPEED slider; INDEX_NONE when none is. */
+	int32 MenuSliderPointer = INDEX_NONE;
 
 	TArray<FSnorkelerTouchPoint> Touches;
 	bool bTouchControlsEnabled = false;
