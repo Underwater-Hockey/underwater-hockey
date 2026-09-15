@@ -3,6 +3,7 @@
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerAIController.h"
+#include "SnorkelerLocalization.h"
 #include "SnorkelerPlayerProfile.h"
 #include "SnorkelerVenue.h"
 
@@ -76,17 +77,6 @@ namespace
 	constexpr float SnorkelerUiSafeSidePoints = 16.f;
 	constexpr float SnorkelerUiSafeTopPoints = 10.f;
 	constexpr float SnorkelerUiSafeBottomPoints = 10.f;
-
-	/** "male, right-handed, any" -> "Male, right-handed, any". */
-	FString SnorkelerMenuSentence(const FString& Phrase)
-	{
-		FString Sentence = Phrase;
-		if (Sentence.Len() > 0)
-		{
-			Sentence[0] = FChar::ToUpper(Sentence[0]);
-		}
-		return Sentence;
-	}
 }
 
 ASnorkelerPlayerController::ASnorkelerPlayerController()
@@ -175,6 +165,8 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey4));
 	MenuBinding(InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey5));
 	MenuBinding(InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey6));
+	MenuBinding(InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey7));
+	MenuBinding(InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey8));
 	MenuBinding(InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey9));
 	MenuBinding(InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey0));
 	MenuBinding(InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
@@ -1007,6 +999,26 @@ void ASnorkelerPlayerController::PlayerFormation(const FString& FormationName)
 	if (MenuState.bOpen) { UpdateMenuState(); }
 }
 
+void ASnorkelerPlayerController::Language(const FString& LanguageName)
+{
+	const FString Wanted = LanguageName.TrimStartAndEnd();
+	if (Wanted.Equals(TEXT("auto"), ESearchCase::IgnoreCase) || Wanted.Equals(TEXT("device"), ESearchCase::IgnoreCase))
+	{
+		USnorkelerLocalization::FollowDeviceLanguage();
+	}
+	else
+	{
+		ESnorkelerLanguage Parsed = ESnorkelerLanguage::English;
+		if (!USnorkelerLocalization::ParseLanguage(Wanted, Parsed))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("Language: unknown '%s' - use en, fr, es, de, nl, it, pt, tr, ja, zh, a language name, or auto"), *LanguageName);
+			return;
+		}
+		USnorkelerLocalization::SetLanguage(Parsed);
+	}
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
 void ASnorkelerPlayerController::EndGame()
 {
 	EndGameNow();
@@ -1088,7 +1100,7 @@ void ASnorkelerPlayerController::ResetMenuPage(float PointPx)
 	MenuState.PointScale = PointPx;
 }
 
-float ASnorkelerPlayerController::AddMenuHeader(const TCHAR* PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY)
+float ASnorkelerPlayerController::AddMenuHeader(const FString& PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY)
 {
 	const float PointPx = MenuState.PointScale;
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
@@ -1097,7 +1109,7 @@ float ASnorkelerPlayerController::AddMenuHeader(const TCHAR* PageTitle, const FS
 	// BACK where iOS puts it: top-left, a 44 pt tall chip.
 	FSnorkelerMenuItem BackItem;
 	BackItem.Style = ESnorkelerMenuItemStyle::Back;
-	BackItem.Label = TEXT("BACK");
+	BackItem.Label = SnkText(ESnorkelerText::MenuBack);
 	BackItem.Action = SnorkelerMenuAction_Back;
 	BackItem.HalfSize = FVector2D(46.f * PointPx, 22.f * PointPx);
 	BackItem.Centre = FVector2D(Safe.Left + 46.f * PointPx, HeaderMidY);
@@ -1129,6 +1141,11 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		UpdatePlayerLayout(SizeX, SizeY);
 		return;
 	}
+	if (MenuState.Page == ESnorkelerMenuPage::Language)
+	{
+		UpdateLanguageLayout(SizeX, SizeY);
+		return;
+	}
 
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
@@ -1154,13 +1171,13 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	const float TileW = (AreaRight - GridLeft - Gap) * 0.5f;
 	const float TileH = (AreaBottom - GridTop - Gap) * 0.5f;
 
-	struct FSetupTile { EUwhGameSetup Setup; const TCHAR* Label; const TCHAR* Detail; int32 OwnTeam; int32 OtherTeam; const TCHAR* Caption; };
+	struct FSetupTile { EUwhGameSetup Setup; ESnorkelerText Label; ESnorkelerText Detail; int32 OwnTeam; int32 OtherTeam; bool bSoloCaption; };
 	static const FSetupTile Tiles[] =
 	{
-		{ EUwhGameSetup::FreeSwim,    TEXT("FREE SWIM"), TEXT("Just you, the puck and the goals"),     1, 0, TEXT("solo practice") },
-		{ EUwhGameSetup::OneVOne,     TEXT("1 v 1"),     TEXT("One opponent, three water referees"),   1, 1, TEXT("") },
-		{ EUwhGameSetup::ThreeVThree, TEXT("3 v 3"),     TEXT("You and two teammates against three"),  3, 3, TEXT("") },
-		{ EUwhGameSetup::SixVSix,     TEXT("6 v 6"),     TEXT("Full teams: you and five against six"), 6, 6, TEXT("") },
+		{ EUwhGameSetup::FreeSwim,    ESnorkelerText::SetupFreeSwim,    ESnorkelerText::HomeFreeSwimDetail,    1, 0, true },
+		{ EUwhGameSetup::OneVOne,     ESnorkelerText::SetupOneVOne,     ESnorkelerText::HomeOneVOneDetail,     1, 1, false },
+		{ EUwhGameSetup::ThreeVThree, ESnorkelerText::SetupThreeVThree, ESnorkelerText::HomeThreeVThreeDetail, 3, 3, false },
+		{ EUwhGameSetup::SixVSix,     ESnorkelerText::SetupSixVSix,     ESnorkelerText::HomeSixVSixDetail,     6, 6, false },
 	};
 	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Tiles)); ++Index)
 	{
@@ -1168,15 +1185,15 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		const int32 Col = Index % 2;
 		FSnorkelerMenuItem Item;
 		Item.Style = ESnorkelerMenuItemStyle::GameTile;
-		Item.Label = Tiles[Index].Label;
+		Item.Label = SnkText(Tiles[Index].Label);
 		Item.Action = static_cast<int32>(Tiles[Index].Setup);
 		Item.bCurrent = (Item.Action == CurrentSetup);
 		// Choosing the game being played starts it again from 0 : 0 (StartSetup -> ResetMatch).
-		Item.Detail = Item.bCurrent ? TEXT("Tap to restart with a fresh score") : Tiles[Index].Detail;
-		Item.Badge = TEXT("PLAYING");
+		Item.Detail = SnkText(Item.bCurrent ? ESnorkelerText::HomeRestartDetail : Tiles[Index].Detail);
+		Item.Badge = SnkText(ESnorkelerText::MenuPlaying);
 		Item.PipsOwnTeam = Tiles[Index].OwnTeam;
 		Item.PipsOtherTeam = Tiles[Index].OtherTeam;
-		Item.PipsCaption = Tiles[Index].Caption;
+		Item.PipsCaption = Tiles[Index].bSoloCaption ? FString(SnkText(ESnorkelerText::HomeFreeSwimCaption)) : FString();
 		Item.HalfSize = FVector2D(TileW * 0.5f, TileH * 0.5f);
 		Item.Centre = FVector2D(GridLeft + TileW * 0.5f + Col * (TileW + Gap), GridTop + TileH * 0.5f + Row * (TileH + Gap));
 		MenuState.Items.Add(Item);
@@ -1186,16 +1203,8 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	const float RowH = 44.f * PointPx;
 	FSnorkelerMenuItem PlayerRow;
 	PlayerRow.Style = ESnorkelerMenuItemStyle::Row;
-	PlayerRow.Label = TEXT("PLAYER");
-	{
-		const EUwhPreferredPosition PreferenceNow = USnorkelerPlayerProfile::GetPreferredPosition();
-		FString PositionWords = USnorkelerPlayerProfile::GetPreferredPositionLabel(PreferenceNow).ToLower();
-		if (PreferenceNow == EUwhPreferredPosition::Any) { PositionWords += TEXT(" position"); }
-		PlayerRow.Detail = SnorkelerMenuSentence(FString::Printf(TEXT("%s, %s, %s"),
-			*USnorkelerPlayerProfile::GetBodyTypeLabel(USnorkelerPlayerProfile::GetBodyType()).ToLower(),
-			*USnorkelerPlayerProfile::GetHandednessLabel(USnorkelerPlayerProfile::GetHandedness()).ToLower(),
-			*PositionWords));
-	}
+	PlayerRow.Label = SnkText(ESnorkelerText::HomePlayer);
+	PlayerRow.Detail = USnorkelerPlayerProfile::GetSummary();
 	PlayerRow.Action = SnorkelerMenuAction_OpenPlayer;
 	PlayerRow.HalfSize = FVector2D(ColumnW * 0.5f, RowH * 0.5f);
 	PlayerRow.Centre = FVector2D(ColumnCentreX, AreaBottom - RowH * 0.5f);
@@ -1204,10 +1213,10 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	const EUwhVenue VenueInUse = VenueNow ? VenueNow->GetVenue() : ASnorkelerVenue::LoadSavedVenue();
 	FSnorkelerMenuItem SettingsRow;
 	SettingsRow.Style = ESnorkelerMenuItemStyle::Row;
-	SettingsRow.Label = TEXT("GAME SETTINGS");
-	SettingsRow.Detail = SnorkelerMenuSentence(FString::Printf(TEXT("%s, formation %s"),
-		*FString(ASnorkelerVenue::GetVenueLabel(VenueInUse)).ToLower(),
-		UwhFormationName(USnorkelerPlayerProfile::GetPreferredFormation())));
+	SettingsRow.Label = SnkText(ESnorkelerText::HomeGameSettings);
+	SettingsRow.Detail = USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummary, {
+		FString(ASnorkelerVenue::GetVenueShortLabel(VenueInUse)),
+		FString(UwhFormationName(USnorkelerPlayerProfile::GetPreferredFormation())) });
 	SettingsRow.Action = SnorkelerMenuAction_OpenSettings;
 	SettingsRow.HalfSize = PlayerRow.HalfSize;
 	SettingsRow.Centre = FVector2D(ColumnCentreX, PlayerRow.Centre.Y - RowH - 6.f * PointPx);
@@ -1218,8 +1227,9 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	// pause menu (the score and two buttons share the column) and on a short screen.
 	const bool bShortScreen = AreaHeight < 330.f * PointPx;
 	MenuState.TitleSize = bCanResume ? (bShortScreen ? 24.f : 28.f) : (bShortScreen ? 28.f : 34.f);
-	MenuState.Title = TEXT("UNDERWATER");
-	MenuState.TitleAccent = TEXT("HOCKEY");
+	MenuState.Title = SnkText(ESnorkelerText::HomeWordmarkTop);
+	MenuState.TitleAccent = SnkText(ESnorkelerText::HomeWordmarkBottom);
+	MenuState.TitleMaxWidth = ColumnW;
 	MenuState.EyebrowAnchor = FVector2D(AreaLeft, GridTop + 6.f * PointPx);
 	MenuState.TitleAnchor = FVector2D(AreaLeft, GridTop + 20.f * PointPx);
 	// Two lines: the second starts 1.06 sizes down, and a Roboto line is 1.17 sizes tall.
@@ -1227,8 +1237,8 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 
 	if (!bCanResume)
 	{
-		MenuState.Eyebrow = TEXT("CMAS RULES, 25 x 15 M COURT");
-		MenuState.Subtitle = TEXT("Choose a game to start");
+		MenuState.Eyebrow = SnkText(ESnorkelerText::HomeEyebrow);
+		MenuState.Subtitle = SnkText(ESnorkelerText::HomeSubtitle);
 		MenuState.SubtitleAnchor = FVector2D(AreaLeft, TitleBottom + 14.f * PointPx);
 		return;
 	}
@@ -1236,7 +1246,7 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	// Over a running game this is the pause menu: the score, RESUME as the one filled button and END GAME
 	// under it. END GAME needs a second press within EndGameConfirmSeconds - the first only arms it - so a
 	// stray tap next to RESUME cannot throw a game away.
-	MenuState.Eyebrow = TEXT("PAUSED");
+	MenuState.Eyebrow = SnkText(ESnorkelerText::HomePaused);
 	MenuState.bShowScore = true;
 	MenuState.ScoreWhite = GM->ScoreWhite;
 	MenuState.ScoreBlack = GM->ScoreBlack;
@@ -1246,8 +1256,8 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	const bool bArmed = FPlatformTime::Seconds() <= EndGameArmedUntil;
 	FSnorkelerMenuItem EndItem;
 	EndItem.Style = ESnorkelerMenuItemStyle::Danger;
-	EndItem.Label = bArmed ? TEXT("TAP AGAIN TO END") : TEXT("END GAME");
-	EndItem.Detail = bArmed ? TEXT("This game will be lost") : TEXT("");
+	EndItem.Label = SnkText(bArmed ? ESnorkelerText::HomeEndGameArmed : ESnorkelerText::HomeEndGame);
+	EndItem.Detail = bArmed ? FString(SnkText(ESnorkelerText::HomeEndGameArmedDetail)) : FString();
 	EndItem.Action = SnorkelerMenuAction_EndGame;
 	EndItem.bCurrent = bArmed;
 	EndItem.HalfSize = FVector2D(ColumnW * 0.5f, 22.f * PointPx);
@@ -1256,7 +1266,7 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 
 	FSnorkelerMenuItem Resume;
 	Resume.Style = ESnorkelerMenuItemStyle::Primary;
-	Resume.Label = TEXT("RESUME");
+	Resume.Label = SnkText(ESnorkelerText::HomeResume);
 	Resume.Action = SnorkelerMenuAction_Resume;
 	Resume.HalfSize = FVector2D(ColumnW * 0.5f, 26.f * PointPx);
 	Resume.Centre = FVector2D(ColumnCentreX, EndItem.Centre.Y - EndItem.HalfSize.Y - 8.f * PointPx - Resume.HalfSize.Y);
@@ -1269,9 +1279,24 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
 	ResetMenuPage(PointPx);
-	float CursorY = AddMenuHeader(TEXT("GAME SETTINGS"),
-		bTouchControlsEnabled ? FString(TEXT("Changes apply right away")) : FString(TEXT("Keys: 1-3 venue, 4 next formation, 0 back")),
-		SizeX, SizeY);
+	// The header's right-hand end holds the LANGUAGE chip, so the "changes apply" / keys note moves down
+	// beside the VENUE heading.
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::HomeGameSettings), FString(), SizeX, SizeY);
+
+	// LANGUAGE: a Row chip (label, the language in use, a chevron) opening its own page. Same height and
+	// vertical centre as BACK (AddMenuHeader).
+	const ESnorkelerLanguage LanguageNow = USnorkelerLocalization::GetLanguage();
+	FSnorkelerMenuItem LanguageRow;
+	LanguageRow.Style = ESnorkelerMenuItemStyle::Row;
+	LanguageRow.Label = SnkText(ESnorkelerText::SettingsLanguage);
+	LanguageRow.Detail = USnorkelerLocalization::GetLanguageName(LanguageNow, LanguageNow);
+	LanguageRow.Action = SnorkelerMenuAction_OpenLanguage;
+	LanguageRow.HalfSize = FVector2D(95.f * PointPx, 22.f * PointPx);
+	LanguageRow.Centre = FVector2D(static_cast<float>(SizeX) - Safe.Right - 95.f * PointPx, Safe.Top + 26.f * PointPx);
+	MenuState.Items.Add(LanguageRow);
+	// The title stops short of the chip.
+	MenuState.TitleMaxWidth = FMath::Max(40.f * PointPx,
+		static_cast<float>(LanguageRow.Centre.X - LanguageRow.HalfSize.X - MenuState.TitleAnchor.X) - 16.f * PointPx);
 
 	const ASnorkelerVenue* VenueNow = GetVenueActor();
 	const EUwhVenue VenueInUse = VenueNow ? VenueNow->GetVenue() : ASnorkelerVenue::LoadSavedVenue();
@@ -1289,7 +1314,8 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 
 	// --- VENUE: choosing one applies it at once (the dimmed world behind the menu changes); the page stays.
 	FSnorkelerMenuHeading VenueHeading;
-	VenueHeading.Text = TEXT("VENUE");
+	VenueHeading.Text = SnkText(ESnorkelerText::SettingsVenue);
+	VenueHeading.Detail = SnkText(bTouchControlsEnabled ? ESnorkelerText::MenuChangesApply : ESnorkelerText::SettingsKeys);
 	VenueHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
 	MenuState.Headings.Add(VenueHeading);
 	CursorY += HeadingH;
@@ -1304,10 +1330,10 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 		Item.Art = ESnorkelerMenuArt::Venue;
 		Item.ArtValue = Index;
 		Item.Label = ASnorkelerVenue::GetVenueLabel(TileVenue);
-		Item.Detail = SnorkelerMenuSentence(ASnorkelerVenue::GetVenueDetail(TileVenue));
+		Item.Detail = ASnorkelerVenue::GetVenueDetail(TileVenue);
 		Item.Action = SnorkelerMenuAction_VenueFirst + Index;
 		Item.bCurrent = (TileVenue == VenueInUse);
-		Item.Badge = TEXT("CURRENT");
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
 		Item.HalfSize = FVector2D(VenueW * 0.5f, VenueH * 0.5f);
 		Item.Centre = FVector2D(AreaLeft + VenueW * 0.5f + Index * (VenueW + Gap), CursorY + VenueH * 0.5f);
 		MenuState.Items.Add(Item);
@@ -1317,8 +1343,8 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	// --- FORMATION (docs/player_profile.md): the shape the player's own team plays in 3 v 3 and 6 v 6, drawn
 	// as dots. Choosing one saves it and, in a running 3 v 3 / 6 v 6, re-shapes the team at once.
 	FSnorkelerMenuHeading FormationHeading;
-	FormationHeading.Text = TEXT("FORMATION");
-	FormationHeading.Detail = TEXT("Your team in 3 v 3 and 6 v 6, attacking upward");
+	FormationHeading.Text = SnkText(ESnorkelerText::SettingsFormation);
+	FormationHeading.Detail = SnkText(ESnorkelerText::SettingsFormationDetail);
 	FormationHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
 	MenuState.Headings.Add(FormationHeading);
 	CursorY += HeadingH;
@@ -1337,9 +1363,53 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 		Item.Label = USnorkelerPlayerProfile::GetFormationLabel(TileFormation);
 		Item.Action = SnorkelerMenuAction_FormationFirst + Index;
 		Item.bCurrent = (TileFormation == FormationPreferred);
-		Item.Badge = TEXT("CURRENT");
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
 		Item.HalfSize = FVector2D(FormationW * 0.5f, FormationH * 0.5f);
 		Item.Centre = FVector2D(AreaLeft + FormationW * 0.5f + Index * (FormationW + FormationGap), CursorY + FormationH * 0.5f);
+		MenuState.Items.Add(Item);
+	}
+}
+
+void ASnorkelerPlayerController::UpdateLanguageLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+	const bool bChosen = USnorkelerLocalization::HasChosenLanguage();
+	ESnorkelerText NoteText = ESnorkelerText::LanguageKeys;
+	if (bTouchControlsEnabled)
+	{
+		NoteText = bChosen ? ESnorkelerText::MenuChangesApply : ESnorkelerText::LanguageFollowingDevice;
+	}
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::SettingsLanguage), SnkText(NoteText), SizeX, SizeY) + 8.f * PointPx;
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 12.f * PointPx;
+
+	// Two rows of five. Each tile names its language in that language, and underneath in the language the
+	// menu is in now, so a player who lands in a language they cannot read still finds their own. Choosing
+	// one applies it at once (the page redraws in it) and remembers it; the page stays open.
+	const int32 LanguageCount = static_cast<int32>(ESnorkelerLanguage::Count);
+	const int32 Columns = 5;
+	const int32 Rows = (LanguageCount + Columns - 1) / Columns;
+	const float TileW = (AreaWidth - Gap * (Columns - 1)) / Columns;
+	const float TileH = FMath::Clamp((AreaBottom - CursorY - Gap * (Rows - 1)) / Rows, 56.f * PointPx, 130.f * PointPx);
+	const ESnorkelerLanguage LanguageNow = USnorkelerLocalization::GetLanguage();
+	for (int32 Index = 0; Index < LanguageCount; ++Index)
+	{
+		const ESnorkelerLanguage TileLanguage = static_cast<ESnorkelerLanguage>(Index);
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+		Item.Label = USnorkelerLocalization::GetNativeLabel(TileLanguage);
+		Item.Detail = USnorkelerLocalization::GetLanguageName(TileLanguage, LanguageNow);
+		Item.Action = SnorkelerMenuAction_LanguageFirst + Index;
+		Item.bCurrent = (TileLanguage == LanguageNow);
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+		Item.HalfSize = FVector2D(TileW * 0.5f, TileH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + TileW * 0.5f + (Index % Columns) * (TileW + Gap),
+			CursorY + TileH * 0.5f + (Index / Columns) * (TileH + Gap));
 		MenuState.Items.Add(Item);
 	}
 }
@@ -1349,8 +1419,8 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
 	ResetMenuPage(PointPx);
-	float CursorY = AddMenuHeader(TEXT("PLAYER"),
-		bTouchControlsEnabled ? FString(TEXT("Changes apply right away")) : FString(TEXT("Keys: 1 body, 2 stick hand, 3 next position, 0 back")),
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::HomePlayer),
+		SnkText(bTouchControlsEnabled ? ESnorkelerText::MenuChangesApply : ESnorkelerText::PlayerKeys),
 		SizeX, SizeY);
 
 	const float AreaLeft = Safe.Left;
@@ -1379,7 +1449,7 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 		{
 			const float PairLeft = (Pair == 0) ? AreaLeft : SecondPairLeft;
 			FSnorkelerMenuHeading PairHeading;
-			PairHeading.Text = (Pair == 0) ? TEXT("BODY") : TEXT("STICK HAND");
+			PairHeading.Text = SnkText((Pair == 0) ? ESnorkelerText::PlayerBody : ESnorkelerText::PlayerStickHand);
 			PairHeading.Anchor = FVector2D(PairLeft, CursorY + 8.f * PointPx);
 			MenuState.Headings.Add(PairHeading);
 			for (int32 Index = 0; Index < 2; ++Index)
@@ -1390,7 +1460,7 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 				{
 					const ESnorkelerBodyType TileBody = static_cast<ESnorkelerBodyType>(Index);
 					Item.Label = USnorkelerPlayerProfile::GetBodyTypeLabel(TileBody);
-					Item.Detail = (TileBody == ESnorkelerBodyType::Female) ? TEXT("One-piece suit") : TEXT("Jammers");
+					Item.Detail = USnorkelerPlayerProfile::GetBodyTypeDetail(TileBody);
 					Item.Action = SnorkelerMenuAction_BodyFirst + Index;
 					Item.bCurrent = (TileBody == BodyNow);
 				}
@@ -1398,11 +1468,11 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 				{
 					const ESnorkelerHandedness TileHand = static_cast<ESnorkelerHandedness>(Index);
 					Item.Label = USnorkelerPlayerProfile::GetHandednessLabel(TileHand);
-					Item.Detail = (TileHand == ESnorkelerHandedness::Left) ? TEXT("Stick in the left hand") : TEXT("Stick in the right hand");
+					Item.Detail = USnorkelerPlayerProfile::GetHandednessDetail(TileHand);
 					Item.Action = SnorkelerMenuAction_HandFirst + Index;
 					Item.bCurrent = (TileHand == HandNow);
 				}
-				Item.Badge = TEXT("CURRENT");
+				Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
 				Item.HalfSize = FVector2D(PairTileW * 0.5f, ChoiceH * 0.5f);
 				Item.Centre = FVector2D(PairLeft + PairTileW * 0.5f + Index * (PairTileW + Gap), CursorY + HeadingH + ChoiceH * 0.5f);
 				MenuState.Items.Add(Item);
@@ -1420,14 +1490,14 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 		EUwhFormation FormationNow = EUwhFormation::F_3_3;
 		const bool bHaveFormation = USnorkelerPlayerProfile::GetResolvedPosition(this, ResolvedNow, FormationNow);
 		FSnorkelerMenuHeading PositionHeading;
-		PositionHeading.Text = TEXT("PREFERRED POSITION");
+		PositionHeading.Text = SnkText(ESnorkelerText::PlayerPreferredPosition);
 		if (GM && GM->IsFreeSwim())
 		{
-			PositionHeading.Detail = TEXT("No team in free swim");
+			PositionHeading.Detail = SnkText(ESnorkelerText::PlayerNoTeamInFreeSwim);
 		}
 		else if (bHaveFormation)
 		{
-			PositionHeading.Detail = FString::Printf(TEXT("Your team plays %s"), UwhFormationName(FormationNow));
+			PositionHeading.Detail = USnorkelerLocalization::Format(ESnorkelerText::PlayerTeamPlays, { FString(UwhFormationName(FormationNow)) });
 		}
 		PositionHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
 		MenuState.Headings.Add(PositionHeading);
@@ -1442,11 +1512,12 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 			Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
 			Item.Label = USnorkelerPlayerProfile::GetPreferredPositionLabel(TilePreference);
 			Item.Detail = bHaveFormation
-				? FString::Printf(TEXT("Plays %s"), UwhPositionName(ASnorkelerAIController::ResolvePreferredPosition(FormationNow, TilePreference)))
-				: SnorkelerMenuSentence(USnorkelerPlayerProfile::GetPreferredPositionDetail(TilePreference));
+				? USnorkelerLocalization::Format(ESnorkelerText::PlayerPlays,
+					{ FString(UwhPositionName(ASnorkelerAIController::ResolvePreferredPosition(FormationNow, TilePreference))) })
+				: FString(USnorkelerPlayerProfile::GetPreferredPositionDetail(TilePreference));
 			Item.Action = SnorkelerMenuAction_PositionFirst + Index;
 			Item.bCurrent = (TilePreference == PreferenceNow);
-			Item.Badge = TEXT("CURRENT");
+			Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
 			Item.HalfSize = FVector2D(PositionW * 0.5f, ChoiceH * 0.5f);
 			Item.Centre = FVector2D(AreaLeft + PositionW * 0.5f + Index * (PositionW + Gap), CursorY + HeadingH + ChoiceH * 0.5f);
 			MenuState.Items.Add(Item);
@@ -1459,24 +1530,25 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 	{
 		const FSnorkelerSkills Profile = Swimmer->GetSkills();
 		FSnorkelerMenuHeading StatsHeading;
-		StatsHeading.Text = TEXT("YOUR SKILLS THIS GAME");
+		StatsHeading.Text = SnkText(ESnorkelerText::PlayerSkills);
 		StatsHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
 		MenuState.Headings.Add(StatsHeading);
 		CursorY += HeadingH;
 
-		auto AddStat = [this](const TCHAR* StatLabel, const FString& StatValue)
+		// The units (cm, cm/s, s) are SI symbols and read the same in every language.
+		auto AddStat = [this](ESnorkelerText StatLabel, const FString& StatValue)
 		{
 			FSnorkelerMenuStat Stat;
-			Stat.Label = StatLabel;
+			Stat.Label = SnkText(StatLabel);
 			Stat.Value = StatValue;
 			MenuState.Stats.Add(Stat);
 		};
-		AddStat(TEXT("SWIM"), FString::Printf(TEXT("%.0f cm/s"), Profile.SwimSpeed));
-		AddStat(TEXT("SPRINT"), FString::Printf(TEXT("x%.2f"), Profile.SprintMultiplier));
-		AddStat(TEXT("FLICK"), FString::Printf(TEXT("%.0f cm"), Profile.FlickDistance));
-		AddStat(TEXT("BUMP"), FString::Printf(TEXT("%.0f cm"), Profile.BumpDistance));
-		AddStat(TEXT("BREATH HOLD"), FString::Printf(TEXT("%.0f s"), Profile.LungCapacitySeconds));
-		AddStat(TEXT("RECOVERY"), FString::Printf(TEXT("%.1f s"), Profile.AirRecoverySeconds));
+		AddStat(ESnorkelerText::StatSwim, FString::Printf(TEXT("%.0f cm/s"), Profile.SwimSpeed));
+		AddStat(ESnorkelerText::StatSprint, FString::Printf(TEXT("x%.2f"), Profile.SprintMultiplier));
+		AddStat(ESnorkelerText::StatFlick, FString::Printf(TEXT("%.0f cm"), Profile.FlickDistance));
+		AddStat(ESnorkelerText::StatBump, FString::Printf(TEXT("%.0f cm"), Profile.BumpDistance));
+		AddStat(ESnorkelerText::StatBreathHold, FString::Printf(TEXT("%.0f s"), Profile.LungCapacitySeconds));
+		AddStat(ESnorkelerText::StatRecovery, FString::Printf(TEXT("%.1f s"), Profile.AirRecoverySeconds));
 		MenuState.StatsTopLeft = FVector2D(AreaLeft, CursorY);
 		MenuState.StatsSize = FVector2D(AreaWidth, FMath::Clamp(AreaBottom - CursorY, 40.f * PointPx, 56.f * PointPx));
 	}
@@ -1514,10 +1586,27 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		return;
 	}
 	EndGameArmedUntil = 0.0;
-	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer || Action == SnorkelerMenuAction_Back)
+	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
+		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_Back)
 	{
-		MenuState.Page = (Action == SnorkelerMenuAction_OpenSettings) ? ESnorkelerMenuPage::Settings
-			: ((Action == SnorkelerMenuAction_OpenPlayer) ? ESnorkelerMenuPage::Player : ESnorkelerMenuPage::Main);
+		switch (Action)
+		{
+		case SnorkelerMenuAction_OpenSettings: MenuState.Page = ESnorkelerMenuPage::Settings; break;
+		case SnorkelerMenuAction_OpenPlayer:   MenuState.Page = ESnorkelerMenuPage::Player; break;
+		case SnorkelerMenuAction_OpenLanguage: MenuState.Page = ESnorkelerMenuPage::Language; break;
+		default:
+			// BACK: LANGUAGE sits under GAME SETTINGS; every other page is one step from home.
+			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language) ? ESnorkelerMenuPage::Settings : ESnorkelerMenuPage::Main;
+			break;
+		}
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_LanguageFirst && Action < SnorkelerMenuAction_LanguageFirst + static_cast<int32>(ESnorkelerLanguage::Count))
+	{
+		// Every string is looked up as it is drawn, so the relaid page and the HUD are in the new language
+		// from this frame on.
+		USnorkelerLocalization::SetLanguage(static_cast<ESnorkelerLanguage>(Action - SnorkelerMenuAction_LanguageFirst));
 		UpdateMenuState();
 		return;
 	}
@@ -1580,12 +1669,28 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 {
 	if (!MenuState.bOpen) { return; }
 
+	if (MenuState.Page == ESnorkelerMenuPage::Language)
+	{
+		// LANGUAGE: 1-9 the first nine languages and 0 the tenth, in the order of the keyboard's top row. 0 is
+		// not BACK on this page; BackSpace is.
+		const int32 LanguageIndex = (Number == 0) ? 9 : Number - 1;
+		if (LanguageIndex >= 0 && LanguageIndex < static_cast<int32>(ESnorkelerLanguage::Count))
+		{
+			ChooseMenuItem(SnorkelerMenuAction_LanguageFirst + LanguageIndex);
+		}
+		return;
+	}
+
 	if (MenuState.Page == ESnorkelerMenuPage::Settings)
 	{
-		// GAME SETTINGS: 1-3 venue, 4 steps through the formations, 0 back.
+		// GAME SETTINGS: 1-3 venue, 4 steps through the formations, 5 language, 0 back.
 		if (Number == 0)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_Back);
+		}
+		else if (Number == 5)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_OpenLanguage);
 		}
 		else if (Number >= 1 && Number <= static_cast<int32>(EUwhVenue::Count))
 		{
@@ -1650,6 +1755,8 @@ void ASnorkelerPlayerController::OnMenuKey3() { HandleMenuNumberKey(3); }
 void ASnorkelerPlayerController::OnMenuKey4() { HandleMenuNumberKey(4); }
 void ASnorkelerPlayerController::OnMenuKey5() { HandleMenuNumberKey(5); }
 void ASnorkelerPlayerController::OnMenuKey6() { HandleMenuNumberKey(6); }
+void ASnorkelerPlayerController::OnMenuKey7() { HandleMenuNumberKey(7); }
+void ASnorkelerPlayerController::OnMenuKey8() { HandleMenuNumberKey(8); }
 void ASnorkelerPlayerController::OnMenuKey9() { HandleMenuNumberKey(9); }
 
 void ASnorkelerPlayerController::OnMenuBack()

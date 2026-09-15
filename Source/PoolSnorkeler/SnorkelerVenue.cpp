@@ -1,5 +1,6 @@
 #include "SnorkelerVenue.h"
 #include "PoolSnorkeler.h"
+#include "SnorkelerLocalization.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -70,9 +71,19 @@ const TCHAR* ASnorkelerVenue::GetVenueLabel(EUwhVenue ForVenue)
 {
 	switch (ForVenue)
 	{
-	case EUwhVenue::Indoor:  return TEXT("INDOOR POOL");
-	case EUwhVenue::Beach:   return TEXT("BEACH POOL");
-	default:                 return TEXT("OUTDOOR POOL");
+	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoor);
+	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeach);
+	default:                 return SnkText(ESnorkelerText::VenueOutdoor);
+	}
+}
+
+const TCHAR* ASnorkelerVenue::GetVenueShortLabel(EUwhVenue ForVenue)
+{
+	switch (ForVenue)
+	{
+	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoorShort);
+	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeachShort);
+	default:                 return SnkText(ESnorkelerText::VenueOutdoorShort);
 	}
 }
 
@@ -80,9 +91,9 @@ const TCHAR* ASnorkelerVenue::GetVenueDetail(EUwhVenue ForVenue)
 {
 	switch (ForVenue)
 	{
-	case EUwhVenue::Indoor:  return TEXT("covered hall, soft light");
-	case EUwhVenue::Beach:   return TEXT("sand, palms and the sea");
-	default:                 return TEXT("open air, grass and sky");
+	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoorDetail);
+	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeachDetail);
+	default:                 return SnkText(ESnorkelerText::VenueOutdoorDetail);
 	}
 }
 
@@ -191,7 +202,7 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 	ApplyWorldLook(NewVenue);
 
 	UE_LOG(LogSnorkeler, Log, TEXT("[Venue] %s (%d indoor parts, %d beach parts)"),
-		GetVenueLabel(NewVenue), IndoorParts.Num(), BeachParts.Num());
+		GetVenueToken(NewVenue), IndoorParts.Num(), BeachParts.Num());
 }
 
 void ASnorkelerVenue::CaptureWorld()

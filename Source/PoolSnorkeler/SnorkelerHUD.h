@@ -145,7 +145,11 @@ protected:
 		const FLinearColor& TextColor, float AlignX = 0.f, float AlignY = 0.f, bool bShadow = false);
 	/** Text shortened with "..." until it fits MaxWidth. */
 	FString FitUiText(const FString& Text, float SizePt, bool bBold, float MaxWidth) const;
-	/** Greedy word wrap into at most MaxLines lines (the last one ellipsised). Returns the lines drawn. */
+	/** The size, between MinPt and SizePt, at which Text fits MaxWidth (MinPt if it never does). For labels a
+	    translation can make much longer than the English they were laid out for. */
+	float FitUiTextSize(const FString& Text, float SizePt, float MinPt, bool bBold, float MaxWidth) const;
+	/** Greedy word wrap into at most MaxLines lines (the last one ellipsised); a run too wide for a line on its
+	    own (Japanese and Chinese have no spaces) breaks between characters. Returns the lines drawn. */
 	int32 DrawWrappedUiText(const FString& Text, float TextLeft, float TextTop, float MaxWidth, float SizePt,
 		bool bBold, const FLinearColor& TextColor, int32 MaxLines);
 
