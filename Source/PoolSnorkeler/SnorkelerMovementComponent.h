@@ -27,6 +27,10 @@ namespace SnorkelerMove
  *   Space     -> bDescendHeld: dive from the surface, then sink at DescendSpeed.
  *   Left Ctrl -> bAscendHeld:  rise at AscendSpeed (and auto-surface on arrival).
  *   neither   -> hover, with the small DivingResidualRise drift up.
+ *
+ * Look-to-swim (bLookDrivesVertical, set per frame by the character in first person): with neither
+ * key held, forward input goes where the view points - underwater the 3D heading keeps its vertical
+ * part, and at the surface looking LookDiveMinPitch below the horizon while pushing forward dives.
  */
 UCLASS()
 class POOLSNORKELER_API USnorkelerMovementComponent : public UCharacterMovementComponent
@@ -47,9 +51,10 @@ public:
 	void SetWaterBounds(const FBox& InBounds);
 
 	// ---- tuning -------------------------------------------------------------
-	/** Leisurely surface crawl, cm/s (1.8 m/s). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float MaxSurfaceSwimSpeed = 180.f;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float MaxUnderwaterSwimSpeed = 150.f;
+	/** Surface crawl, cm/s. Both swim speeds are 30% below the original 180 / 150 after device playtesting;
+	    in play the per-swimmer FSnorkelerSkills::SwimSpeed overrides them through ApplySkills. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float MaxSurfaceSwimSpeed = 126.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float MaxUnderwaterSwimSpeed = 105.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float SprintMultiplier = 1.6f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float WalkSprintMultiplier = 1.5f;
 	/** Interp speed toward the desired velocity while input is held (feel of water resistance). */
@@ -87,6 +92,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Underwater") float PassiveBuoyancyRise = 70.f;
 	/** Hover drift: with neither key held a diver still floats up very slowly. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Underwater") float DivingResidualRise = 6.f;
+	/** Look-to-swim: at the surface, pushing forward while looking at least this far below the horizon
+	    (deg) duck-dives exactly as holding DIVE does. Deeper than the mask view's -18 default pitch,
+	    so cruising along the surface with the default look never dives by itself. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|LookToSwim") float LookDiveMinPitch = 30.f;
+	/** ...and only with at least this much move input (0..1), so a resting thumb never dives. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|LookToSwim") float LookDiveMinInput = 0.3f;
+
+	/** Bottom snap: an underwater swimmer that comes down (moving down, or holding dive) to within this
+	    of the resting height over the floor snaps onto the bottom and stays there, swimming flat, until
+	    rise is held or (the human player) the view pitches more than BottomUnsnapPitch up (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Bottom") float BottomSnapDistance = 15.f;
+	/** Gap kept between the capsule and the floor while snapped (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Bottom") float BottomSnapGap = 1.f;
+	/** Fastest the snap may move the capsule vertically to stay on the floor (cm/s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Bottom") float BottomSnapSpeed = 250.f;
+	/** Looking up more than this (deg above the horizon) lets go of the bottom. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Bottom") float BottomUnsnapPitch = 25.f;
 
 	// ---- state --------------------------------------------------------------
 	/** Internal "underwater intent": true from the moment the player asks to descend until they
@@ -97,6 +119,23 @@ public:
 	/** Left Ctrl (or gamepad B) is down and we are in the water. */
 	UPROPERTY(BlueprintReadOnly, Category = "Swim") bool bAscendHeld = false;
 	UPROPERTY(BlueprintReadWrite, Category = "Swim") bool bSprinting = false;
+	/** Set every frame by the owning character (human player, first person): the swimmer goes where
+	    the view points. Underwater the 3D input heading keeps its vertical part instead of being
+	    overridden by the hover target; at the surface a steep enough look plus forward input dives.
+	    A held DIVE / RISE still wins. Bots never set it. */
+	UPROPERTY(Transient, BlueprintReadWrite, Category = "Swim") bool bLookDrivesVertical = false;
+	/** This frame's surface look-dive (PhysSwim), read by OnMovementUpdated's hand-over to Underwater. */
+	bool bLookDiving = false;
+	/** On the bottom and staying there (see BottomSnapDistance). Swimming is horizontal while set. */
+	UPROPERTY(BlueprintReadOnly, Category = "Swim") bool bSnappedToBottom = false;
+	UFUNCTION(BlueprintPure, Category = "Swim") bool IsSnappedToBottom() const { return bSnappedToBottom; }
+	/** Set every frame by the owning character: the human player's view is pitched more than
+	    BottomUnsnapPitch up, which lets go of the bottom. Bots and referees never set it. */
+	UPROPERTY(Transient, BlueprintReadWrite, Category = "Swim") bool bLookUpUnsnap = false;
+	/** Line trace straight down from Loc for walkable static geometry; true with the capsule-centre Z
+	    that would rest BottomSnapGap above it. Follows the real floor (kerbs, goal troughs), not the
+	    water box's Min.Z. */
+	bool ProbeFloorBelow(const FVector& Loc, float& OutRestCentreZ) const;
 
 	UFUNCTION(BlueprintPure, Category = "Swim") ESwimState GetSwimState() const;
 	UFUNCTION(BlueprintPure, Category = "Swim") bool IsSwimmingCustom() const { return GetSwimState() != ESwimState::None; }

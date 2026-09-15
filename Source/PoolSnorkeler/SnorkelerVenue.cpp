@@ -1,0 +1,740 @@
+#include "SnorkelerVenue.h"
+#include "PoolSnorkeler.h"
+
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/VolumetricCloudComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/App.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UObject/ConstructorHelpers.h"
+
+// Everything in here is prefixed SnorkelerVenue: UBT unity-builds the module into one translation
+// unit, so an anonymous-namespace helper called `DeckX0` would collide with somebody else's.
+namespace
+{
+	const TCHAR* SnorkelerVenueConfigSection = TEXT("/Script/PoolSnorkeler.SnorkelerVenue");
+	const TCHAR* SnorkelerVenueConfigKey = TEXT("Venue");
+	/** Component tag on parts that block the player while their venue is shown. */
+	const FName SnorkelerVenueBlockTag(TEXT("VenueBlock"));
+
+	// Outer edge of AOlympicPoolActor's deck ring: WallThickness 30 + DeckWidth 600 past the basin
+	// (X 0..5000, Y 0..2500), deck top at Z 0. build_level.py's grass starts at exactly this edge.
+	constexpr double SnorkelerVenueDeckX0 = -630.0;
+	constexpr double SnorkelerVenueDeckX1 = 5630.0;
+	constexpr double SnorkelerVenueDeckY0 = -630.0;
+	constexpr double SnorkelerVenueDeckY1 = 3130.0;
+	/** The grass planes sit here (-DECK_THICK in build_level.py); sand replaces them at the same height. */
+	constexpr double SnorkelerVenueGroundZ = -20.0;
+}
+
+ASnorkelerVenue::ASnorkelerVenue()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	SetCanBeDamaged(false);
+	bReplicates = false;
+
+	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Static);
+	SetRootComponent(Root);
+
+	// The same three engine assets AOlympicPoolActor finds, so they are already in the cook.
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> MatFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	CubeMesh = CubeFinder.Object;
+	CylinderMesh = CylFinder.Object;
+	FallbackMaterial = MatFinder.Object;
+
+	// Soft paths; every one of these is referenced by PoolLevel itself (pool actor properties), so
+	// the cooker ships them without a DirectoriesToAlwaysCook entry.
+	auto Soft = [](const TCHAR* Path) { return TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(Path)); };
+	PlasticMaterial = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
+	DeckMaterial    = Soft(TEXT("/Game/Pool/Materials/M_Deck.M_Deck"));
+	MetalMaterial   = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
+}
+
+// ---------------------------------------------------------------------------
+// Names, persistence, lookup
+// ---------------------------------------------------------------------------
+const TCHAR* ASnorkelerVenue::GetVenueLabel(EUwhVenue ForVenue)
+{
+	switch (ForVenue)
+	{
+	case EUwhVenue::Indoor:  return TEXT("INDOOR POOL");
+	case EUwhVenue::Beach:   return TEXT("BEACH POOL");
+	default:                 return TEXT("OUTDOOR POOL");
+	}
+}
+
+const TCHAR* ASnorkelerVenue::GetVenueDetail(EUwhVenue ForVenue)
+{
+	switch (ForVenue)
+	{
+	case EUwhVenue::Indoor:  return TEXT("covered hall, soft light");
+	case EUwhVenue::Beach:   return TEXT("sand, palms and the sea");
+	default:                 return TEXT("open air, grass and sky");
+	}
+}
+
+const TCHAR* ASnorkelerVenue::GetVenueToken(EUwhVenue ForVenue)
+{
+	switch (ForVenue)
+	{
+	case EUwhVenue::Indoor:  return TEXT("Indoor");
+	case EUwhVenue::Beach:   return TEXT("Beach");
+	default:                 return TEXT("Outdoor");
+	}
+}
+
+bool ASnorkelerVenue::ParseVenueName(const FString& VenueName, EUwhVenue& OutVenue)
+{
+	const FString Token = VenueName.TrimStartAndEnd().ToLower();
+	if (Token == TEXT("indoor") || Token == TEXT("indoors") || Token == TEXT("hall") || Token == TEXT("0"))
+	{
+		OutVenue = EUwhVenue::Indoor;
+		return true;
+	}
+	if (Token == TEXT("outdoor") || Token == TEXT("outdoors") || Token == TEXT("outside") || Token == TEXT("1"))
+	{
+		OutVenue = EUwhVenue::Outdoor;
+		return true;
+	}
+	if (Token == TEXT("beach") || Token == TEXT("sea") || Token == TEXT("2"))
+	{
+		OutVenue = EUwhVenue::Beach;
+		return true;
+	}
+	return false;
+}
+
+EUwhVenue ASnorkelerVenue::LoadSavedVenue()
+{
+	FString Saved;
+	EUwhVenue Parsed = EUwhVenue::Outdoor;
+	if (GConfig && GConfig->GetString(SnorkelerVenueConfigSection, SnorkelerVenueConfigKey, Saved, GGameUserSettingsIni)
+		&& ParseVenueName(Saved, Parsed))
+	{
+		return Parsed;
+	}
+	return EUwhVenue::Outdoor;
+}
+
+void ASnorkelerVenue::SaveVenueChoice(EUwhVenue ChosenVenue)
+{
+	if (!GConfig) { return; }
+	// GameUserSettings.ini is the engine's own per-user settings file: Saved/Config/<Platform>/ on
+	// desktop, and inside the app container on iOS (IOSPlatformFile maps writes to Documents /
+	// Library, never Library/Caches, so the OS does not purge it). Flushed at once so a force-quit
+	// straight after choosing still remembers it.
+	GConfig->SetString(SnorkelerVenueConfigSection, SnorkelerVenueConfigKey, GetVenueToken(ChosenVenue), GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+FBox ASnorkelerVenue::GetReservedDeckBox()
+{
+	return FBox(FVector(2150.0, -450.0, 0.0), FVector(2850.0, -80.0, 300.0));
+}
+
+ASnorkelerVenue* ASnorkelerVenue::FindOrSpawn(UWorld* World)
+{
+	if (!World || !FApp::CanEverRender()) { return nullptr; }
+	for (TActorIterator<ASnorkelerVenue> It(World); It; ++It)
+	{
+		if (IsValid(*It)) { return *It; }
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+	ASnorkelerVenue* Spawned = World->SpawnActor<ASnorkelerVenue>(ASnorkelerVenue::StaticClass(), FTransform::Identity, Params);
+	if (Spawned) { Spawned->ApplySavedVenueOnce(); }
+	return Spawned;
+}
+
+void ASnorkelerVenue::BeginPlay()
+{
+	Super::BeginPlay();
+	ApplySavedVenueOnce();
+}
+
+void ASnorkelerVenue::ApplySavedVenueOnce()
+{
+	if (bSavedVenueApplied || !FApp::CanEverRender()) { return; }
+	bSavedVenueApplied = true;
+	SetVenue(LoadSavedVenue(), false);
+}
+
+// ---------------------------------------------------------------------------
+// Switching
+// ---------------------------------------------------------------------------
+void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
+{
+	if (NewVenue >= EUwhVenue::Count) { NewVenue = EUwhVenue::Outdoor; }
+	if (bSaveChoice) { SaveVenueChoice(NewVenue); }
+
+	CurrentVenue = NewVenue;
+	if (!FApp::CanEverRender()) { return; }
+
+	CaptureWorld();
+	EnsureBuilt(NewVenue);
+	ShowParts(IndoorParts, NewVenue == EUwhVenue::Indoor);
+	ShowParts(BeachParts, NewVenue == EUwhVenue::Beach);
+	ApplyWorldLook(NewVenue);
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Venue] %s (%d indoor parts, %d beach parts)"),
+		GetVenueLabel(NewVenue), IndoorParts.Num(), BeachParts.Num());
+}
+
+void ASnorkelerVenue::CaptureWorld()
+{
+	if (Snapshot.bTaken) { return; }
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+	Snapshot.bTaken = true;
+
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* LevelActor = *It;
+		if (!IsValid(LevelActor) || LevelActor == this || LevelActor->IsA<APawn>()) { continue; }
+
+		TInlineComponentArray<UActorComponent*> ActorParts;
+		LevelActor->GetComponents(ActorParts);
+		for (UActorComponent* Part : ActorParts)
+		{
+			if (UDirectionalLightComponent* DirLight = Cast<UDirectionalLightComponent>(Part))
+			{
+				// The brightest directional light is the sun (the level has exactly one).
+				if (!Snapshot.Sun.IsValid() || DirLight->Intensity > Snapshot.SunIntensity)
+				{
+					Snapshot.Sun = DirLight;
+					Snapshot.SunIntensity = DirLight->Intensity;
+					Snapshot.SunColor = DirLight->LightColor;
+				}
+			}
+			else if (USkyLightComponent* Sky = Cast<USkyLightComponent>(Part))
+			{
+				if (!Snapshot.SkyLight.IsValid())
+				{
+					Snapshot.SkyLight = Sky;
+					Snapshot.SkyIntensity = Sky->Intensity;
+					Snapshot.SkyColor = Sky->LightColor;
+				}
+			}
+			else if (UExponentialHeightFogComponent* HeightFog = Cast<UExponentialHeightFogComponent>(Part))
+			{
+				if (!Snapshot.Fog.IsValid())
+				{
+					Snapshot.Fog = HeightFog;
+					Snapshot.FogDensity = HeightFog->FogDensity;
+					Snapshot.FogStartDistance = HeightFog->StartDistance;
+					Snapshot.FogColor = HeightFog->FogInscatteringLuminance;
+				}
+			}
+			else if (UVolumetricCloudComponent* Cloud = Cast<UVolumetricCloudComponent>(Part))
+			{
+				Snapshot.Clouds.Add(Cloud);
+				Snapshot.CloudVisible.Add(Cloud->GetVisibleFlag());
+			}
+			else if (UStaticMeshComponent* MeshPart = Cast<UStaticMeshComponent>(Part))
+			{
+				// Only the plain planes build_level.py spawned: the grass strips and the water. ISMs
+				// (the pool, every pawn part) and the court's cubes are never touched.
+				if (MeshPart->IsA<UInstancedStaticMeshComponent>()) { continue; }
+				const UStaticMesh* Mesh = MeshPart->GetStaticMesh();
+				if (!Mesh || Mesh->GetName() != TEXT("Plane")) { continue; }
+
+				// Non-const: UMaterialInterface::GetBaseMaterial is not marked const.
+				UMaterialInterface* Mat = MeshPart->GetMaterial(0);
+				const UMaterial* BaseMat = Mat ? Mat->GetBaseMaterial() : nullptr;
+				const FString MatName = BaseMat ? BaseMat->GetName() : (Mat ? Mat->GetName() : FString());
+				const double PlaneZ = MeshPart->GetComponentLocation().Z;
+
+				if (MatName.Contains(TEXT("Water")))
+				{
+					if (!Snapshot.Water.IsValid())
+					{
+						Snapshot.Water = MeshPart;
+						Snapshot.WaterMaterial = MeshPart->GetMaterial(0);
+					}
+				}
+				else if (MatName.Contains(TEXT("Grass"))
+					|| (FMath::Abs(PlaneZ - SnorkelerVenueGroundZ) < 5.0
+						&& FMath::Max(MeshPart->Bounds.BoxExtent.X, MeshPart->Bounds.BoxExtent.Y) > 2000.0))
+				{
+					Snapshot.Ground.Add(MeshPart);
+					Snapshot.GroundVisible.Add(MeshPart->GetVisibleFlag());
+				}
+			}
+		}
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Venue] captured level: sun %s, sky light %s, fog %s, %d cloud(s), %d ground plane(s), water %s"),
+		Snapshot.Sun.IsValid() ? TEXT("yes") : TEXT("NO"), Snapshot.SkyLight.IsValid() ? TEXT("yes") : TEXT("NO"),
+		Snapshot.Fog.IsValid() ? TEXT("yes") : TEXT("NO"), Snapshot.Clouds.Num(), Snapshot.Ground.Num(),
+		Snapshot.Water.IsValid() ? TEXT("yes") : TEXT("NO"));
+}
+
+void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
+{
+	const bool bIndoor = (NewVenue == EUwhVenue::Indoor);
+	const bool bBeach = (NewVenue == EUwhVenue::Beach);
+
+	// Lights: the fields are written directly and the render state rebuilt, rather than going
+	// through SetLightColor, because that round-trips the colour through sRGB and OUTDOOR has to
+	// put back the exact FColor the level was saved with.
+	if (UDirectionalLightComponent* Sun = Snapshot.Sun.Get())
+	{
+		float IntensityScale = 1.f;
+		FColor Colour = Snapshot.SunColor;
+		if (bIndoor) { IntensityScale = IndoorSunIntensityScale; Colour = IndoorSunColor.ToFColor(true); }
+		if (bBeach)  { IntensityScale = BeachSunIntensityScale;  Colour = BeachSunColor.ToFColor(true); }
+		Sun->Intensity = Snapshot.SunIntensity * FMath::Max(0.f, IntensityScale);
+		Sun->LightColor = Colour;
+		Sun->MarkRenderStateDirty();
+	}
+	if (USkyLightComponent* Sky = Snapshot.SkyLight.Get())
+	{
+		float IntensityScale = 1.f;
+		FColor Colour = Snapshot.SkyColor;
+		if (bIndoor) { IntensityScale = IndoorSkyIntensityScale; Colour = IndoorSkyColor.ToFColor(true); }
+		if (bBeach)  { IntensityScale = BeachSkyIntensityScale; }
+		Sky->Intensity = Snapshot.SkyIntensity * FMath::Max(0.f, IntensityScale);
+		Sky->LightColor = Colour;
+		Sky->MarkRenderStateDirty();
+	}
+	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())
+	{
+		float DensityScale = 1.f;
+		float FogStart = Snapshot.FogStartDistance;
+		FLinearColor FogColour = Snapshot.FogColor;
+		if (bIndoor) { DensityScale = IndoorFogDensityScale; FogStart = IndoorFogStartDistance; FogColour = IndoorFogColor; }
+		if (bBeach)  { DensityScale = BeachFogDensityScale; FogColour = BeachFogColor; }
+		HeightFog->SetFogDensity(Snapshot.FogDensity * FMath::Max(0.f, DensityScale));
+		HeightFog->SetStartDistance(FogStart);
+		HeightFog->SetFogInscatteringColor(FogColour);
+	}
+
+	// Clouds: nobody can see them through a roof, and hiding them is GPU time back on a phone.
+	for (int32 Index = 0; Index < Snapshot.Clouds.Num(); ++Index)
+	{
+		if (USceneComponent* Cloud = Snapshot.Clouds[Index].Get())
+		{
+			Cloud->SetVisibility(bIndoor ? false : Snapshot.CloudVisible[Index]);
+		}
+	}
+
+	// Grass: under the hall floor, or replaced by sand. Hidden rather than moved; its collision stays
+	// at Z -20 underneath, exactly where the floor / sand is anyway.
+	for (int32 Index = 0; Index < Snapshot.Ground.Num(); ++Index)
+	{
+		if (UStaticMeshComponent* Grass = Snapshot.Ground[Index].Get())
+		{
+			Grass->SetVisibility(NewVenue == EUwhVenue::Outdoor ? Snapshot.GroundVisible[Index] : false);
+		}
+	}
+
+	// Water: OUTDOOR gets the saved material back untouched; the others a MID over it whose emissive
+	// "sky" reflection matches what is actually overhead (build_water_material's parameters).
+	if (UStaticMeshComponent* WaterPlane = Snapshot.Water.Get())
+	{
+		UMaterialInterface* Original = Snapshot.WaterMaterial.Get();
+		if (NewVenue == EUwhVenue::Outdoor || !Original)
+		{
+			if (Original && WaterPlane->GetMaterial(0) != Original) { WaterPlane->SetMaterial(0, Original); }
+		}
+		else
+		{
+			if (!WaterMID) { WaterMID = UMaterialInstanceDynamic::Create(Original, this); }
+			if (WaterMID)
+			{
+				WaterMID->SetVectorParameterValue(TEXT("SkyHorizonColor"), bIndoor ? IndoorWaterHorizonColor : BeachWaterHorizonColor);
+				WaterMID->SetVectorParameterValue(TEXT("SkyZenithColor"), bIndoor ? IndoorWaterZenithColor : BeachWaterZenithColor);
+				WaterMID->SetScalarParameterValue(TEXT("SkyStrength"), bIndoor ? IndoorWaterSkyStrength : BeachWaterSkyStrength);
+				WaterMID->SetScalarParameterValue(TEXT("GlitterStrength"), bIndoor ? IndoorWaterGlitterStrength : BeachWaterGlitterStrength);
+				if (WaterPlane->GetMaterial(0) != WaterMID) { WaterPlane->SetMaterial(0, WaterMID); }
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Parts
+// ---------------------------------------------------------------------------
+void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
+{
+	if (ForVenue == EUwhVenue::Indoor && !bIndoorBuilt)
+	{
+		bIndoorBuilt = true;
+		BuildIndoor();
+	}
+	else if (ForVenue == EUwhVenue::Beach && !bBeachBuilt)
+	{
+		bBeachBuilt = true;
+		BuildBeach();
+	}
+}
+
+void ASnorkelerVenue::ShowParts(const TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Parts, bool bShow)
+{
+	for (UInstancedStaticMeshComponent* Part : Parts)
+	{
+		if (!IsValid(Part)) { continue; }
+		Part->SetVisibility(bShow);
+		if (Part->ComponentHasTag(SnorkelerVenueBlockTag))
+		{
+			Part->SetCollisionEnabled(bShow ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		}
+	}
+}
+
+UMaterialInterface* ASnorkelerVenue::LoadMaterial(const TSoftObjectPtr<UMaterialInterface>& Soft) const
+{
+	if (UMaterialInterface* Loaded = Soft.LoadSynchronous()) { return Loaded; }
+	UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] %s missing, using the engine's basic shape material"), *Soft.ToString());
+	return FallbackMaterial;
+}
+
+UMaterialInterface* ASnorkelerVenue::MakeTint(UMaterialInterface* Base, const FLinearColor& TintColor, float RoughnessValue)
+{
+	if (!Base) { return nullptr; }
+	UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Base, this);
+	if (!MID) { return Base; }
+	MID->SetVectorParameterValue(TEXT("Color"), TintColor);
+	MID->SetScalarParameterValue(TEXT("Roughness"), RoughnessValue);
+	BuiltMaterials.Add(MID);
+	return MID;
+}
+
+UInstancedStaticMeshComponent* ASnorkelerVenue::MakePart(TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Into, const TCHAR* PartName,
+	UStaticMesh* Mesh, UMaterialInterface* Material, bool bCollision)
+{
+	const FName UniqueName = MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), FName(PartName));
+	UInstancedStaticMeshComponent* Part = NewObject<UInstancedStaticMeshComponent>(this, UniqueName, RF_Transient);
+	Part->SetMobility(EComponentMobility::Static);
+	Part->SetStaticMesh(Mesh);
+	if (Material) { Part->SetMaterial(0, Material); }
+	// No shadow casting anywhere: every caster is a second draw in the shadow-depth pass, and a
+	// roof that shadowed the hall would leave it lit by one mobile cascade's worth of luck.
+	Part->SetCastShadow(false);
+	Part->SetCanEverAffectNavigation(false);
+	if (bCollision)
+	{
+		Part->ComponentTags.Add(SnorkelerVenueBlockTag);
+		Part->SetCollisionProfileName(TEXT("BlockAll"));
+		Part->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	}
+	else
+	{
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	Part->SetupAttachment(GetRootComponent());
+	Into.Add(Part);
+	return Part;
+}
+
+void ASnorkelerVenue::FinishParts(const TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Parts)
+{
+	// Registered only once every instance is in, so each part builds its render state once.
+	for (UInstancedStaticMeshComponent* Part : Parts)
+	{
+		if (!IsValid(Part) || Part->IsRegistered()) { continue; }
+		Part->RegisterComponent();
+		AddInstanceComponent(Part);
+	}
+}
+
+void ASnorkelerVenue::AddChecked(UInstancedStaticMeshComponent* Part, const FTransform& Transform)
+{
+	if (!Part) { return; }
+	// Every shape used here (engine Cube / Cylinder) is a 100 cm unit centred on its pivot.
+	const FBox InstanceBounds = FBox(FVector(-50.0), FVector(50.0)).TransformBy(Transform);
+	// Shrunk by a centimetre so a part that only touches the reserve (the hall floor's edge) passes.
+	const FBox Reserve = GetReservedDeckBox().ExpandBy(-1.0);
+	if (InstanceBounds.Intersect(Reserve))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] %s instance at %s would stand in the referees' table area; skipped"),
+			*Part->GetName(), *Transform.GetLocation().ToString());
+		return;
+	}
+	Part->AddInstance(Transform);
+}
+
+void ASnorkelerVenue::AddSpan(UInstancedStaticMeshComponent* Part, const FVector& MinCorner, const FVector& MaxCorner)
+{
+	const FVector Size = (MaxCorner - MinCorner).GetAbs();
+	if (Size.X <= 0.0 || Size.Y <= 0.0 || Size.Z <= 0.0) { return; }
+	AddChecked(Part, FTransform(FQuat::Identity, (MinCorner + MaxCorner) * 0.5, Size / 100.0));
+}
+
+void ASnorkelerVenue::AddTiledSpan(UInstancedStaticMeshComponent* Part, const FVector& MinCorner, const FVector& MaxCorner, double TileSize)
+{
+	const double Tile = FMath::Max(100.0, TileSize);
+	const int32 CountX = FMath::Max(1, FMath::CeilToInt((MaxCorner.X - MinCorner.X) / Tile));
+	const int32 CountY = FMath::Max(1, FMath::CeilToInt((MaxCorner.Y - MinCorner.Y) / Tile));
+	const double StepX = (MaxCorner.X - MinCorner.X) / CountX;
+	const double StepY = (MaxCorner.Y - MinCorner.Y) / CountY;
+	// Neighbouring tiles overlap by a centimetre: same material, same plane, so no seam and no fight.
+	for (int32 IndexX = 0; IndexX < CountX; ++IndexX)
+	{
+		for (int32 IndexY = 0; IndexY < CountY; ++IndexY)
+		{
+			const FVector TileMin(MinCorner.X + StepX * IndexX - (IndexX > 0 ? 1.0 : 0.0),
+				MinCorner.Y + StepY * IndexY - (IndexY > 0 ? 1.0 : 0.0), MinCorner.Z);
+			const FVector TileMax(MinCorner.X + StepX * (IndexX + 1), MinCorner.Y + StepY * (IndexY + 1), MaxCorner.Z);
+			AddSpan(Part, TileMin, TileMax);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// INDOOR POOL - a covered hall
+// ---------------------------------------------------------------------------
+// Plan (cm): hall interior X -1600..6600, Y -1500..4300, i.e. ~9.7 m of floor beyond the deck at
+// the ends, ~8.7 m on the south (the referees' side - kept clear), a 6-tier stand on the north.
+// Walls 40 thick: tiled band Z 0..220, wall 220..650, glazing 650..950, wall 950..1150; roof slab
+// 1150..1190 with two frosted roof-light strips over the water, trusses and fittings below it.
+void ASnorkelerVenue::BuildIndoor()
+{
+	constexpr double HallX0 = -1600.0;
+	constexpr double HallX1 = 6600.0;
+	constexpr double HallY0 = -1500.0;
+	constexpr double HallY1 = 4300.0;
+	constexpr double WallT = 40.0;
+	constexpr double RoofZ = 1150.0;
+	constexpr double TileLen = 2000.0;
+
+	UMaterialInterface* Plastic = LoadMaterial(PlasticMaterial);
+	UMaterialInterface* Deck = LoadMaterial(DeckMaterial);
+	UMaterialInterface* Metal = LoadMaterial(MetalMaterial);
+
+	// One component per (mesh, material) pair = one draw call each (see docs/venues.md).
+	UInstancedStaticMeshComponent* Floor = MakePart(IndoorParts, TEXT("IndoorFloor"), CubeMesh, Deck, true);
+	UInstancedStaticMeshComponent* Wall = MakePart(IndoorParts, TEXT("IndoorWall"), CubeMesh, MakeTint(Plastic, IndoorWallColor, 0.85f), true);
+	UInstancedStaticMeshComponent* Band = MakePart(IndoorParts, TEXT("IndoorTileBand"), CubeMesh, MakeTint(Plastic, IndoorTileBandColor, 0.25f), true);
+	UInstancedStaticMeshComponent* Glass = MakePart(IndoorParts, TEXT("IndoorGlass"), CubeMesh, MakeTint(Plastic, IndoorGlassColor, 0.08f), false);
+	UInstancedStaticMeshComponent* Steel = MakePart(IndoorParts, TEXT("IndoorSteel"), CubeMesh, Metal, false);
+	UInstancedStaticMeshComponent* Seats = MakePart(IndoorParts, TEXT("IndoorStand"), CubeMesh, MakeTint(Plastic, IndoorSeatColor, 0.55f), true);
+	UInstancedStaticMeshComponent* Fittings = MakePart(IndoorParts, TEXT("IndoorFittings"), CubeMesh, MakeTint(Plastic, IndoorFixtureColor, 1.f), false);
+
+	// --- floor: the deck ring continued out to the walls, top at Z 0 like the deck.
+	AddTiledSpan(Floor, FVector(HallX0, HallY0, -20.0), FVector(HallX1, SnorkelerVenueDeckY0, 0.0), TileLen);
+	AddTiledSpan(Floor, FVector(HallX0, SnorkelerVenueDeckY1, -20.0), FVector(HallX1, HallY1, 0.0), TileLen);
+	AddTiledSpan(Floor, FVector(HallX0, SnorkelerVenueDeckY0, -20.0), FVector(SnorkelerVenueDeckX0, SnorkelerVenueDeckY1, 0.0), TileLen);
+	AddTiledSpan(Floor, FVector(SnorkelerVenueDeckX1, SnorkelerVenueDeckY0, -20.0), FVector(HallX1, SnorkelerVenueDeckY1, 0.0), TileLen);
+
+	// --- the four walls, one horizontal course at a time. South / north runs own the corners.
+	auto WallCourse = [&](UInstancedStaticMeshComponent* Part, double Z0, double Z1)
+	{
+		AddTiledSpan(Part, FVector(HallX0 - WallT, HallY0 - WallT, Z0), FVector(HallX1 + WallT, HallY0, Z1), TileLen);
+		AddTiledSpan(Part, FVector(HallX0 - WallT, HallY1, Z0), FVector(HallX1 + WallT, HallY1 + WallT, Z1), TileLen);
+		AddTiledSpan(Part, FVector(HallX0 - WallT, HallY0, Z0), FVector(HallX0, HallY1, Z1), TileLen);
+		AddTiledSpan(Part, FVector(HallX1, HallY0, Z0), FVector(HallX1 + WallT, HallY1, Z1), TileLen);
+	};
+	WallCourse(Band, 0.0, 220.0);
+	WallCourse(Wall, 220.0, 650.0);
+	WallCourse(Glass, 650.0, 950.0);
+	WallCourse(Wall, 950.0, RoofZ);
+
+	// --- mullions every 6 m across the glazing, standing 10 cm proud of it.
+	for (double PosX = HallX0 + 600.0; PosX < HallX1; PosX += 600.0)
+	{
+		AddSpan(Steel, FVector(PosX - 10.0, HallY0 - WallT, 650.0), FVector(PosX + 10.0, HallY0 + 10.0, 950.0));
+		AddSpan(Steel, FVector(PosX - 10.0, HallY1 - 10.0, 650.0), FVector(PosX + 10.0, HallY1 + WallT, 950.0));
+	}
+	for (double PosY = HallY0 + 600.0; PosY < HallY1; PosY += 600.0)
+	{
+		AddSpan(Steel, FVector(HallX0 - WallT, PosY - 10.0, 650.0), FVector(HallX0 + 10.0, PosY + 10.0, 950.0));
+		AddSpan(Steel, FVector(HallX1 - 10.0, PosY - 10.0, 650.0), FVector(HallX1 + WallT, PosY + 10.0, 950.0));
+	}
+
+	// --- roof: solid slab with two frosted roof-light strips along the pool (Y 250..750, 1750..2250).
+	const double RoofBands[6] = { HallY0 - WallT, 250.0, 750.0, 1750.0, 2250.0, HallY1 + WallT };
+	for (int32 BandIndex = 0; BandIndex < 5; ++BandIndex)
+	{
+		UInstancedStaticMeshComponent* RoofPart = (BandIndex % 2 == 1) ? Glass : Wall;
+		AddTiledSpan(RoofPart, FVector(HallX0 - WallT, RoofBands[BandIndex], RoofZ),
+			FVector(HallX1 + WallT, RoofBands[BandIndex + 1], RoofZ + 40.0), TileLen);
+	}
+
+	// --- trusses across the hall every 8.2 m, purlins along the roof-light edges.
+	for (double PosX = HallX0 + 410.0; PosX < HallX1; PosX += 820.0)
+	{
+		AddTiledSpan(Steel, FVector(PosX - 15.0, HallY0, 1060.0), FVector(PosX + 15.0, HallY1, RoofZ), TileLen);
+	}
+	for (int32 EdgeIndex = 1; EdgeIndex < 5; ++EdgeIndex)
+	{
+		const double EdgeY = RoofBands[EdgeIndex];
+		AddTiledSpan(Steel, FVector(HallX0, EdgeY - 10.0, 1120.0), FVector(HallX1, EdgeY + 10.0, RoofZ), TileLen);
+	}
+
+	// --- light fittings: three rows of long slim boxes hung under the trusses.
+	for (double RowY : { 0.0, 1250.0, 2500.0 })
+	{
+		for (double PosX = 200.0; PosX <= 4800.0; PosX += 766.0)
+		{
+			AddSpan(Fittings, FVector(PosX - 120.0, RowY - 20.0, 980.0), FVector(PosX + 120.0, RowY + 20.0, 1000.0));
+		}
+	}
+
+	// --- spectator stand on the north side: six stepped tiers against the wall.
+	for (int32 Tier = 0; Tier < 6; ++Tier)
+	{
+		AddTiledSpan(Seats, FVector(400.0, 3330.0 + Tier * 150.0, 0.0), FVector(4600.0, HallY1, 60.0 * (Tier + 1)), TileLen);
+	}
+
+	FinishParts(IndoorParts);
+}
+
+// ---------------------------------------------------------------------------
+// BEACH POOL - sand, sea, palms
+// ---------------------------------------------------------------------------
+// The sea lies to the south, behind the referees' side, so the long TV-style shot across the pool
+// ends in a horizon. Sand replaces the grass at the same Z -20 out to ~200 m; a shore ramp drops it
+// to Z -80 between Y -2400 and -3200 and the (opaque, glossy) sea plane at Z -60 takes over at
+// about Y -2930, where a strip of foam marks the waterline. Opaque on purpose: a translucent sea
+// would be a second full-screen overdraw layer on top of the pool's.
+void ASnorkelerVenue::BuildBeach()
+{
+	constexpr double SandFar = 20000.0;
+	constexpr double SandTile = 5000.0;
+	constexpr double ShoreTopY = -2400.0;
+	constexpr double ShoreBottomY = -3200.0;
+	constexpr double SeaZ = -60.0;
+	constexpr double WaterlineY = -2933.0;     // where the ramp (Z -20 -> -80) crosses Z -60
+
+	UMaterialInterface* Plastic = LoadMaterial(PlasticMaterial);
+
+	UInstancedStaticMeshComponent* Sand = MakePart(BeachParts, TEXT("BeachSand"), CubeMesh, MakeTint(Plastic, BeachSandColor, 1.f), true);
+	UInstancedStaticMeshComponent* Sea = MakePart(BeachParts, TEXT("BeachSea"), CubeMesh, MakeTint(Plastic, BeachSeaColor, 0.06f), true);
+	UInstancedStaticMeshComponent* White = MakePart(BeachParts, TEXT("BeachWhite"), CubeMesh, MakeTint(Plastic, BeachWhiteColor, 0.6f), false);
+	UInstancedStaticMeshComponent* Trunks = MakePart(BeachParts, TEXT("BeachTrunks"), CubeMesh, MakeTint(Plastic, BeachTrunkColor, 0.9f), false);
+	UInstancedStaticMeshComponent* Fronds = MakePart(BeachParts, TEXT("BeachFronds"), CubeMesh, MakeTint(Plastic, BeachFrondColor, 0.7f), false);
+	UInstancedStaticMeshComponent* Canopies = MakePart(BeachParts, TEXT("BeachCanopies"), CylinderMesh, MakeTint(Plastic, BeachCanopyColor, 0.65f), false);
+
+	const double GroundTop = SnorkelerVenueGroundZ;
+	const double GroundBottom = SnorkelerVenueGroundZ - 40.0;
+
+	// --- sand: the grass strips' footprint, plus the beach running down to the shore on the south.
+	AddTiledSpan(Sand, FVector(-SandFar, ShoreTopY, GroundBottom), FVector(SandFar + 5000.0, SnorkelerVenueDeckY0, GroundTop), SandTile);
+	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY1, GroundBottom), FVector(SandFar + 5000.0, SandFar, GroundTop), SandTile);
+	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY0, GroundBottom), FVector(SnorkelerVenueDeckX0, SnorkelerVenueDeckY1, GroundTop), SandTile);
+	AddTiledSpan(Sand, FVector(SnorkelerVenueDeckX1, SnorkelerVenueDeckY0, GroundBottom), FVector(SandFar + 5000.0, SnorkelerVenueDeckY1, GroundTop), SandTile);
+
+	// --- shore ramp: tilted about X so its top face runs from (ShoreTopY, -20) down to (ShoreBottomY, -80).
+	{
+		const double Run = ShoreTopY - ShoreBottomY;                       // 800
+		const double Drop = GroundTop - (-80.0);                            // 60
+		const double Slope = FMath::Atan2(Drop, Run);
+		const double Length = FMath::Sqrt(Run * Run + Drop * Drop);
+		const FQuat Tilt(FVector::XAxisVector, Slope);                      // local +Y leans up toward the deck
+		const FVector LocalUp = Tilt.RotateVector(FVector::UpVector);
+		const double MidY = (ShoreTopY + ShoreBottomY) * 0.5;
+		const double MidZ = (GroundTop - 80.0) * 0.5;
+		for (double PosX = -SandFar + SandTile * 0.5; PosX < SandFar + 5000.0; PosX += SandTile)
+		{
+			const FVector Centre = FVector(PosX, MidY, MidZ) - LocalUp * 20.0;
+			AddChecked(Sand, FTransform(Tilt, Centre, FVector((SandTile + 2.0) / 100.0, (Length + 4.0) / 100.0, 0.4)));
+		}
+	}
+
+	// --- sea and the foam line at the water's edge.
+	AddTiledSpan(Sea, FVector(-40000.0, -60000.0, SeaZ - 20.0), FVector(45000.0, -2700.0, SeaZ), SandTile);
+	AddTiledSpan(White, FVector(-40000.0, WaterlineY - 60.0, SeaZ - 1.0), FVector(45000.0, WaterlineY + 60.0, SeaZ + 2.0), SandTile);
+
+	// --- palms: a few on the beach side (none in front of the referees' table), more along the
+	// north and at the ends. (base X, base Y, height, lean toward yaw, lean degrees)
+	struct FSnorkelerVenuePalm { double PosX; double PosY; double Height; double LeanYaw; double Lean; };
+	static const FSnorkelerVenuePalm Palms[] =
+	{
+		{ -1100.0, -1300.0, 820.0, 200.0, 14.0 }, {  900.0, -1750.0, 760.0, 250.0, 10.0 },
+		{  4150.0, -1650.0, 880.0, 290.0, 12.0 }, { 6150.0, -1250.0, 780.0, 320.0, 16.0 },
+		{   300.0,  3950.0, 900.0, 110.0, 12.0 }, { 1900.0,  4400.0, 760.0,  70.0,  8.0 },
+		{  3300.0,  4000.0, 840.0, 100.0, 14.0 }, { 4900.0,  4500.0, 800.0,  60.0, 10.0 },
+		{ -1500.0,  3500.0, 860.0, 150.0, 18.0 }, { 6500.0,  3600.0, 780.0,  30.0, 12.0 },
+		{ -1600.0,  1100.0, 820.0, 180.0, 10.0 }, { 6600.0,  1400.0, 900.0,   0.0, 14.0 },
+	};
+	for (int32 PalmIndex = 0; PalmIndex < static_cast<int32>(UE_ARRAY_COUNT(Palms)); ++PalmIndex)
+	{
+		const FSnorkelerVenuePalm& Palm = Palms[PalmIndex];
+		AddPalm(Trunks, Fronds, FVector(Palm.PosX, Palm.PosY, GroundTop), Palm.Height, Palm.LeanYaw, Palm.Lean, PalmIndex);
+	}
+
+	// --- parasols with a pair of loungers each, on the north sand.
+	for (double PosX = 700.0; PosX <= 4700.0; PosX += 1000.0)
+	{
+		const double PosY = 3600.0;
+		AddSpan(White, FVector(PosX - 4.0, PosY - 4.0, GroundTop), FVector(PosX + 4.0, PosY + 4.0, GroundTop + 250.0));
+		AddChecked(Canopies, FTransform(FQuat::Identity, FVector(PosX, PosY, GroundTop + 250.0), FVector(2.6, 2.6, 0.14)));
+		for (const double Side : { -95.0, 95.0 })
+		{
+			const double SeatX = PosX + Side;
+			AddSpan(White, FVector(SeatX - 33.0, PosY - 70.0, GroundTop), FVector(SeatX + 33.0, PosY + 110.0, GroundTop + 30.0));
+			// Backrest raised toward the pool (south), 55 degrees up.
+			const FQuat Back(FVector::XAxisVector, FMath::DegreesToRadians(-55.0));
+			AddChecked(White, FTransform(Back, FVector(SeatX, PosY - 90.0, GroundTop + 55.0), FVector(0.66, 0.75, 0.08)));
+		}
+	}
+
+	// --- lifeguard tower on the beach, west of the referees' side.
+	{
+		constexpr double TowerX = -300.0;
+		constexpr double TowerY = -1950.0;
+		for (const double LegX : { -80.0, 80.0 })
+		{
+			for (const double LegY : { -80.0, 80.0 })
+			{
+				AddSpan(White, FVector(TowerX + LegX - 6.0, TowerY + LegY - 6.0, GroundTop),
+					FVector(TowerX + LegX + 6.0, TowerY + LegY + 6.0, GroundTop + 320.0));
+			}
+		}
+		AddSpan(White, FVector(TowerX - 110.0, TowerY - 110.0, GroundTop + 320.0), FVector(TowerX + 110.0, TowerY + 110.0, GroundTop + 336.0));
+		AddSpan(White, FVector(TowerX - 60.0, TowerY - 100.0, GroundTop + 336.0), FVector(TowerX + 60.0, TowerY - 90.0, GroundTop + 420.0));
+		AddChecked(Canopies, FTransform(FQuat::Identity, FVector(TowerX, TowerY, GroundTop + 520.0), FVector(2.8, 2.8, 0.12)));
+		AddSpan(White, FVector(TowerX - 4.0, TowerY - 4.0, GroundTop + 336.0), FVector(TowerX + 4.0, TowerY + 4.0, GroundTop + 514.0));
+	}
+
+	FinishParts(BeachParts);
+}
+
+void ASnorkelerVenue::AddPalm(UInstancedStaticMeshComponent* Trunk, UInstancedStaticMeshComponent* Fronds,
+	const FVector& Base, double Height, double LeanYawDeg, double LeanDeg, int32 Seed)
+{
+	constexpr int32 Segments = 5;
+	const double SegmentLen = Height / Segments;
+	const double YawRad = FMath::DegreesToRadians(LeanYawDeg);
+
+	// Trunk: the lean grows segment by segment, so it curves instead of standing like a pole.
+	FVector Cursor = Base;
+	FVector Direction = FVector::UpVector;
+	for (int32 Segment = 0; Segment < Segments; ++Segment)
+	{
+		const double LeanRad = FMath::DegreesToRadians(LeanDeg * (Segment + 1) / Segments);
+		Direction = FVector(FMath::Sin(LeanRad) * FMath::Cos(YawRad), FMath::Sin(LeanRad) * FMath::Sin(YawRad), FMath::Cos(LeanRad));
+		const double Thickness = FMath::Lerp(44.0, 28.0, static_cast<double>(Segment) / (Segments - 1));
+		const FQuat SegmentRot = FRotationMatrix::MakeFromZ(Direction).ToQuat();
+		AddChecked(Trunk, FTransform(SegmentRot, Cursor + Direction * (SegmentLen * 0.5),
+			FVector(Thickness / 100.0, Thickness / 100.0, (SegmentLen + 8.0) / 100.0)));
+		Cursor += Direction * SegmentLen;
+	}
+
+	// Crown: eight fronds drooping alternately 18 and 36 degrees, turned a little per palm.
+	constexpr int32 FrondCount = 8;
+	const double Twist = 11.0 * Seed;
+	for (int32 Frond = 0; Frond < FrondCount; ++Frond)
+	{
+		const double FrondYaw = FMath::DegreesToRadians(Twist + Frond * (360.0 / FrondCount));
+		const double Droop = FMath::DegreesToRadians((Frond % 2 == 0) ? 18.0 : 36.0);
+		const FVector FrondDir(FMath::Cos(Droop) * FMath::Cos(FrondYaw), FMath::Cos(Droop) * FMath::Sin(FrondYaw), -FMath::Sin(Droop));
+		const FQuat FrondRot = FRotationMatrix::MakeFromXZ(FrondDir, FVector::UpVector).ToQuat();
+		AddChecked(Fronds, FTransform(FrondRot, Cursor + FrondDir * 165.0, FVector(3.4, 0.8, 0.06)));
+	}
+}

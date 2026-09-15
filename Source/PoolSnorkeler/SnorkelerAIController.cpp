@@ -1450,6 +1450,38 @@ int32 ASnorkelerAIController::GetPositionRoster(const ASnorkelerCharacter* C, TA
 	return MyIndex;
 }
 
+EUwhPosition ASnorkelerAIController::ResolvePreferredPosition(EUwhFormation Formation, EUwhPreferredPosition Preference)
+{
+	// Ordered fallbacks per preference (docs/player_profile.md has the table per formation). Each list
+	// ends on a position every formation fields (LF, or RF / LB via 3-3 / 2-2-2), so it always resolves.
+	//   Forward: CF, LF, RF          -> CF in 3-3 / 3-2-1 / 3-1-2, LF in 2-3-1 / 2-2-2
+	//   Wing:    LW, RW, LF, RF      -> LW where there are wings, else LF (3-3's weak-side forward is the
+	//                                   swing receiver, which is the wing's job)
+	//   Centre:  C, CB, FB, RW, LF   -> C in 2-3-1 / 3-1-2, CB in 3-3, FB in 3-2-1, RW in 2-2-2
+	//   Back:    CB, FB, RB, LB, LF  -> CB in 3-3, FB in 2-3-1 / 3-2-1, RB in 3-1-2 / 2-2-2
+	using P = EUwhPosition;
+	static const P Forward[] = { P::CF, P::LF, P::RF };
+	static const P Wing[]    = { P::LW, P::RW, P::LF, P::RF };
+	static const P Centre[]  = { P::C, P::CB, P::FB, P::RW, P::LF };
+	static const P Back[]    = { P::CB, P::FB, P::RB, P::LB, P::LF };
+
+	const FSnorkelerAiFormationDef& Def = SnorkelerAiGetFormation(Formation);
+	TArrayView<const P> Order;
+	switch (Preference)
+	{
+	case EUwhPreferredPosition::Forward: Order = MakeArrayView(Forward, UE_ARRAY_COUNT(Forward)); break;
+	case EUwhPreferredPosition::Wing:    Order = MakeArrayView(Wing, UE_ARRAY_COUNT(Wing)); break;
+	case EUwhPreferredPosition::Centre:  Order = MakeArrayView(Centre, UE_ARRAY_COUNT(Centre)); break;
+	case EUwhPreferredPosition::Back:    Order = MakeArrayView(Back, UE_ARRAY_COUNT(Back)); break;
+	default: break;
+	}
+	for (const P Candidate : Order)
+	{
+		if (SnorkelerAiFindPosition(Def.Formation, Candidate)) { return Candidate; }
+	}
+	return Def.Positions[0].Position;
+}
+
 EUwhPosition ASnorkelerAIController::ComputePositionFor(const ASnorkelerCharacter* C) const
 {
 	if (!C) { return EUwhPosition::LF; }
@@ -1463,8 +1495,28 @@ EUwhPosition ASnorkelerAIController::ComputePositionFor(const ASnorkelerCharacte
 		// Not on the roster yet (mid-spawn): still deterministic, still different per bot.
 		Index = static_cast<int32>(GetTypeHash(NameOf(C)) % static_cast<uint32>(Count));
 	}
+
+	// The dealing order is the formation's table order, except that a human at the head of the roster
+	// with a preferred position takes that position and the table closes up behind it. Every bot sorts
+	// the same roster and reads the same pawn property, so the whole team still agrees on the line-up;
+	// with no human on the side (or no preference) the order is exactly the table, as it always was.
+	EUwhPosition Order[6];
+	for (int32 Slot = 0; Slot < Count; ++Slot) { Order[Slot] = Def.Positions[Slot].Position; }
+	const ASnorkelerCharacter* const Head = (Roster.Num() > 0) ? Roster[0] : nullptr;
+	if (Head && Cast<ASnorkelerAIController>(Head->GetController()) == nullptr
+		&& Head->PreferredPosition != EUwhPreferredPosition::Any)
+	{
+		const EUwhPosition Preferred = ResolvePreferredPosition(Def.Formation, Head->PreferredPosition);
+		int32 From = 0;
+		while (From < Count && Order[From] != Preferred) { ++From; }
+		if (From < Count)
+		{
+			for (int32 Slot = From; Slot > 0; --Slot) { Order[Slot] = Order[Slot - 1]; }
+			Order[0] = Preferred;
+		}
+	}
 	// More swimmers than the formation has positions: wrap, so an 8-a-side scratch game still works.
-	return Def.Positions[Index % Count].Position;
+	return Order[Index % Count];
 }
 
 EUwhPosition ASnorkelerAIController::PositionOf(const ASnorkelerCharacter* C) const
@@ -3139,6 +3191,8 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 		if (StealTimer <= 0.f && (BladeDist <= StealRadius || Me->CanStealNow()))
 		{
 			StealTimer = StealCooldownSeconds;
+			// Same visible reach a human press gets, so a bot's steal attempts read on screen too.
+			Me->StartStickReach();
 			if (Me->TryStealPuck())
 			{
 				UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s stole the puck at %s"), *NameOf(Me), *PuckLoc.ToCompactString());

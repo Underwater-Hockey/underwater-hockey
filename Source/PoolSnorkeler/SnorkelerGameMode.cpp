@@ -5,6 +5,7 @@
 #include "SnorkelerRefereeController.h"
 #include "SnorkelerHUD.h"
 #include "SnorkelerPlayerController.h"
+#include "SnorkelerPlayerProfile.h"
 #include "SnorkelerMovementComponent.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
@@ -18,6 +19,9 @@
 #include "Math/RandomStream.h"
 #include "Misc/DateTime.h"
 #include "TimerManager.h"
+#include "Misc/App.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 namespace
 {
@@ -56,6 +60,25 @@ void ASnorkelerGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// ==== referees' table (docs/ref_table.md) =========================================================
+	// The officials' table on the south deck at the centre line, with the live scoreboard and its two
+	// table officials: one per level, every venue and every setup (so it comes before the setup-menu
+	// return below). Presentation only, so never in a render-less process (the headless sim batches).
+	// The class is looked up by name so that this block is the game mode's whole side of it; the actor
+	// places itself on the deck.
+	if (FApp::CanEverRender())
+	{
+		UWorld* const TableWorld = GetWorld();
+		UClass* const TableClass = FindObject<UClass>(nullptr, TEXT("/Script/PoolSnorkeler.SnorkelerRefTable"));
+		if (TableWorld && TableClass && !TActorIterator<AActor>(TableWorld, TableClass))
+		{
+			FActorSpawnParameters TableParams;
+			TableParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			TableWorld->SpawnActor<AActor>(TableClass, FTransform::Identity, TableParams);
+		}
+	}
+	// ==== end referees' table =========================================================================
+
 	// The human's own profile does not depend on there being any bots, so it is dealt here rather
 	// than inside the line-up spawn. ApplyHumanSkills resolves the match seed if nothing has yet.
 	if (bRandomizeSkills && !ApplyHumanSkills())
@@ -64,6 +87,22 @@ void ASnorkelerGameMode::BeginPlay()
 		{
 			World->GetTimerManager().SetTimerForNextTick(this, &ASnorkelerGameMode::ApplyHumanSkillsDeferred);
 		}
+	}
+
+	// The setup menu: nothing is spawned until the player picks a game. The human floats on its own
+	// spot (auto-pilot hold) and UpdateMatchPhase stands still, so the pool just sits there behind the
+	// menu. Skipped for a render-less process and for the headless sim harness (-SimSpec=), which
+	// configure their own line-ups.
+	FString SimSpecArg;
+	const bool bHeadlessSim = FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg);
+	if (bShowSetupMenuAtStart && FApp::CanEverRender() && !bHeadlessSim)
+	{
+		bAwaitingSetup = true;
+		bPuckPlaced = true;
+		HoldHumanForKickoff();
+		EnterPhase(EUwhMatchPhase::Ready);
+		UE_LOG(LogSnorkeler, Log, TEXT("[Setup] waiting for the player to choose a game"));
+		return;
 	}
 
 	if (bSpawnOpponent && !SpawnOpponent())
@@ -118,12 +157,9 @@ bool ASnorkelerGameMode::SpawnOpponent()
 
 	// "Level ready" = the pool exists, because the pawn registers its water bounds off it in
 	// BeginPlay and without them it would spawn into a fall instead of a float.
-	bool bHasPool = false;
-	for (TActorIterator<AOlympicPoolActor> It(World); It; ++It)
-	{
-		bHasPool = true;
-		break;
-	}
+	// A bare iterator test, not a for-with-break: Apple clang errors on a loop whose increment
+	// can never run (-Wunreachable-code-loop-increment), which breaks the iOS build.
+	const bool bHasPool = static_cast<bool>(TActorIterator<AOlympicPoolActor>(World));
 	if (!bHasPool) { return false; }
 
 	// Resolve the match seed once, whoever gets here first (BeginPlay deals the human before this
@@ -297,6 +333,9 @@ ASnorkelerCharacter* ASnorkelerGameMode::SpawnBot(EUwhTeam Team, float WallY, co
 	Bot->SetTeam(Team);
 	Bot->RestartWallY = static_cast<float>(Loc.Y);  // the CLAMPED Y, so it restarts where it started
 	Bot->Skills = BotSkills;
+	// Stick hand from the name, before BeginPlay rigs it: right-handed unless BotLeftHandedFraction > 0.
+	// (Its body type is picked from the same name by the pawn itself, see bPickBodyTypeByName.)
+	Bot->Handedness = ASnorkelerCharacter::PickHandednessForName(BotSkills.Name, BotLeftHandedFraction);
 	Bot->AIControllerClass = ASnorkelerAIController::StaticClass();
 	Bot->FinishSpawning(SpawnTM);
 
@@ -427,27 +466,15 @@ ASnorkelerRefereeController* ASnorkelerGameMode::RefereeBrainOf(const ASnorkeler
 
 FVector ASnorkelerGameMode::GetRefereeSpot(int32 Index) const
 {
-	// Rule 15.1.4: with three referees, two sit "near the 5 and 2 metre intersecting lines closest
-	// to the goal they are watching" and one at the centre of a sideline. West / East: 5 m in from
-	// their goal line along the pitch and 2 m off the south sideline; Side: the middle of the north
-	// sideline, 60 cm off the kerb. On the shipped court that is (1750, 700), (3250, 700), (2500, 1940).
-	const FBox Arena = GetArena();
-	const float MinY = static_cast<float>(Arena.Min.Y);
-	const float MaxY = static_cast<float>(Arena.Max.Y);
-	const float MidX = static_cast<float>((Arena.Min.X + Arena.Max.X) * 0.5);
-	float X = MidX;
-	float Y = MaxY - 60.f;
-	switch (FMath::Abs(Index) % 3)
-	{
-	case 0:  X = WestGoalX + 500.f; Y = MinY + 200.f; break;   // West
-	case 1:  X = EastGoalX - 500.f; Y = MinY + 200.f; break;   // East
-	default: break;                                             // Side
-	}
-	// Never outside the kerb, whatever the arena is set to (a capsule needs ~40 cm of room).
-	X = FMath::Clamp(X, static_cast<float>(Arena.Min.X) + 60.f, static_cast<float>(Arena.Max.X) - 60.f);
-	Y = FMath::Clamp(Y, MinY + 60.f, FMath::Max(MinY + 60.f, MaxY - 60.f));
-	// All three components float: FVector's (FArg, FArg, FArg) ctor takes one arithmetic type.
-	return FVector(X, Y, FallbackSurfaceZ);
+	// The restart spot is the referee's own vertex of the cover triangle around the centre spot
+	// (ASnorkelerRefereeController::KickoffVertex): on the shipped court West (1937, 925), East
+	// (3063, 925), Side (2500, 1880). It used to be the rule 15.1.4 layout - (1750, 700), (3250, 700),
+	// (2500, 1940) - which is a different shape from the triangle TickCover builds, so at every buzzer
+	// the goal referees swam ~3 m to a new formation before anyone had touched the puck. Now they
+	// wait in the formation they cover from, and TickCover holds it until the puck is played.
+	FVector Spot = ASnorkelerRefereeController::KickoffVertex(Index, GetCentreSpot(), GetArena(), /*bNorthTable=*/false);
+	Spot.Z = FallbackSurfaceZ;
+	return Spot;
 }
 
 ASnorkelerCharacter* ASnorkelerGameMode::SpawnReferee(int32 Index)
@@ -485,10 +512,10 @@ ASnorkelerCharacter* ASnorkelerGameMode::SpawnReferee(int32 Index)
 	// random draw, so every referee behaves the same from one match to the next.
 	FSnorkelerSkills RefSkills;
 	RefSkills.Name = RefereeName(Index);
-	RefSkills.SwimSpeed = 165.f;
+	RefSkills.SwimSpeed = 115.5f;   // 165 cm/s -30%, in step with the players' slower swim
 	RefSkills.SprintMultiplier = 1.6f;
-	RefSkills.LungCapacitySeconds = 30.f;
-	RefSkills.AirRecoverySeconds = 3.f;
+	RefSkills.LungCapacitySeconds = 46.8f;   // 30 s, +20%, +30%
+	RefSkills.AirRecoverySeconds = 3.9f;     // 3 s +30%
 	RefSkills.Reach = 150.f;
 	Ref->Skills = RefSkills;
 	Ref->AIControllerClass = ASnorkelerRefereeController::StaticClass();
@@ -718,6 +745,89 @@ void ASnorkelerGameMode::SetFormation(const FString& TeamName, const FString& Fo
 		Redealt, (Redealt == 1) ? TEXT("") : TEXT("s"));
 }
 
+bool ASnorkelerGameMode::ApplyPreferredFormation(bool bRedeal)
+{
+	if (!FApp::CanEverRender() || !bSetupChosen || bAwaitingSetup) { return false; }
+	if (CurrentSetup != EUwhGameSetup::ThreeVThree && CurrentSetup != EUwhGameSetup::SixVSix) { return false; }
+	if (!GetHumanPawn()) { return false; }
+
+	const EUwhFormation Wanted = USnorkelerPlayerProfile::GetPreferredFormation();
+	EUwhFormation& TeamFormation = (PlayerTeam == EUwhTeam::White) ? WhiteFormation : BlackFormation;
+	if (TeamFormation == Wanted) { return false; }
+	TeamFormation = Wanted;
+	const int32 Redealt = bRedeal ? RedealPositions() : 0;
+	UE_LOG(LogSnorkeler, Log, TEXT("Formation: %s plays %s (player's preference; %d bot(s) re-dealt)."),
+		UwhTeamName(PlayerTeam), UwhFormationName(Wanted), Redealt);
+	return true;
+}
+
+void ASnorkelerGameMode::ReturnToSetupMenu()
+{
+	// Exactly what BeginPlay leaves behind when it waits for the setup menu, from any point in a match.
+	// The pause goes first so the teardown below runs in a ticking world.
+	UGameplayStatics::SetGamePaused(this, false);
+
+	// The line-up and the referees (both drop any puck they carry on the way out).
+	RemoveAllBots();
+	RemoveAllReferees();
+
+	// Score, banners and the goal bookkeeping, as ResetMatch clears them.
+	ScoreWhite = 0;
+	ScoreBlack = 0;
+	LastGoalText.Reset();
+	LastGoalTime = -1000.f;
+	LastBuzzerTime = -1000.f;
+	GoalReferee = nullptr;
+
+	// The formations back to this game mode's defaults: the next StartSetup re-applies the player's
+	// preference for a 3 v 3 / 6 v 6 anyway.
+	if (const ASnorkelerGameMode* const Defaults = GetClass()->GetDefaultObject<ASnorkelerGameMode>())
+	{
+		WhiteFormation = Defaults->WhiteFormation;
+		BlackFormation = Defaults->BlackFormation;
+	}
+
+	// No game chosen, waiting for one: RESUME disappears and UpdateMatchPhase stands still.
+	bSetupChosen = false;
+	bAwaitingSetup = true;
+
+	// Puck on the spot, the human back on its own spot (a teleport that also drops a carry and ends any
+	// auto-pilot), full lungs, then held there behind the menu like at level start.
+	ResetPuckToCentre();
+	bPuckPlaced = true;
+	ResetPlayerToOwnWall();
+	if (ASnorkelerCharacter* const Human = GetHumanPawn())
+	{
+		if (UBreathComponent* const HumanBreath = Human->GetBreath())
+		{
+			HumanBreath->SetBreathFraction(1.f);
+		}
+	}
+	HoldHumanForKickoff();
+	EnterPhase(EUwhMatchPhase::Ready);
+	UE_LOG(LogSnorkeler, Log, TEXT("[Setup] game ended - back to the setup menu"));
+}
+
+int32 ASnorkelerGameMode::RedealPositions()
+{
+	// Both sides: the human's preference only moves positions on their own team, but a re-deal is
+	// cheap and this keeps the function free of any notion of which side the human is on.
+	int32 Redealt = 0;
+	for (const EUwhTeam Team : { EUwhTeam::White, EUwhTeam::Black })
+	{
+		for (ASnorkelerCharacter* Swimmer : GetTeamPlayers(Team))
+		{
+			if (!IsValid(Swimmer)) { continue; }
+			if (ASnorkelerAIController* AI = Cast<ASnorkelerAIController>(Swimmer->GetController()))
+			{
+				AI->RefreshAssignedPosition();
+				++Redealt;
+			}
+		}
+	}
+	return Redealt;
+}
+
 // ---------------------------------------------------------------------------
 // Restart geometry
 // ---------------------------------------------------------------------------
@@ -828,6 +938,18 @@ void ASnorkelerGameMode::ScoreGoal(EUwhTeam ScoringTeam)
 	LastGoalTime = World ? static_cast<float>(World->GetTimeSeconds()) : 0.f;
 	// The puck went into the goal the OTHER side defends; that is where the goal referee is found.
 	LastGoalDefendingTeam = UwhOtherTeam(ScoringTeam);
+
+	if (IsFreeSwim())
+	{
+		// Free swim: no referees and nobody to send back to a wall. The goal counts, the HUD flashes
+		// its banner, and the puck simply goes back on the centre spot - play never stops. (Taking it
+		// straight out of the trough also means the goal's re-arm poll cannot count it twice.)
+		ResetPuckToCentre();
+		bPuckPlaced = true;
+		UE_LOG(LogSnorkeler, Log, TEXT("GOAL for %s (%d-%d) - free swim, puck back on the spot"),
+			*LastGoalText, ScoreWhite, ScoreBlack);
+		return;
+	}
 	bPuckPlaced = false;
 
 	UE_LOG(LogSnorkeler, Log, TEXT("GOAL for %s (%d-%d)"), *LastGoalText, ScoreWhite, ScoreBlack);
@@ -847,6 +969,8 @@ void ASnorkelerGameMode::ResetAfterGoal()
 
 void ASnorkelerGameMode::ResetMatch()
 {
+	// Any explicit reset (the menu, the console, the experiment scripts) ends the wait for a setup.
+	bAwaitingSetup = false;
 	ScoreWhite = 0;
 	ScoreBlack = 0;
 	LastGoalText.Reset();
@@ -864,14 +988,81 @@ void ASnorkelerGameMode::ResetMatch()
 	// Referees likewise (the sim harness spawns its own before this and sets RefereeCount to match).
 	SpawnReferees();
 
+	// Every match start re-reads the human's player profile (body, stick hand, preferred position) and
+	// re-deals the positions with it. Only for a human who is in the match and only where something can
+	// render, so the headless sim (spectator human, -nullrhi) is untouched; the setters no-op on no change.
+	if (FApp::CanEverRender())
+	{
+		if (ASnorkelerCharacter* const Human = GetHumanPawn())
+		{
+			USnorkelerPlayerProfile::ApplyToPawn(Human);
+			ApplyPreferredFormation(false);   // 3 v 3 / 6 v 6 only; the re-deal below covers it
+			RedealPositions();
+		}
+	}
+
 	// A match start is a teleport, not a swim back: puck on the spot, players on their walls,
 	// referees on their spots, and then the READY signal with the kickoff timer.
 	ResetAfterGoal();
 	ResetRefereesToSpots();
 	bPuckPlaced = true;
+	if (IsFreeSwim())
+	{
+		// No referees to give a READY signal and nobody to wait for: straight into play.
+		OnBuzzer();
+		UE_LOG(LogSnorkeler, Log, TEXT("Match reset (0-0) - free swim."));
+		return;
+	}
 	HoldHumanForKickoff();
 	EnterReady(KickoffReadySeconds);
 	UE_LOG(LogSnorkeler, Log, TEXT("Match reset (0-0)."));
+}
+
+// ---------------------------------------------------------------------------
+// Game setup menu
+// ---------------------------------------------------------------------------
+void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
+{
+	int32 Opponents = 0;
+	int32 Teammates = 0;
+	int32 Refs = 0;
+	switch (Setup)
+	{
+	case EUwhGameSetup::FreeSwim:    Opponents = 0; Teammates = 0; Refs = 0; break;
+	case EUwhGameSetup::OneVOne:     Opponents = 1; Teammates = 0; Refs = 3; break;
+	case EUwhGameSetup::ThreeVThree: Opponents = 3; Teammates = 2; Refs = 3; break;
+	case EUwhGameSetup::SixVSix:     Opponents = 6; Teammates = 5; Refs = 3; break;
+	default: break;
+	}
+
+	CurrentSetup = Setup;
+	bSetupChosen = true;
+	bAwaitingSetup = false;
+	OpponentBotCount = Opponents;
+	TeammateBotCount = Teammates;
+	RefereeCount = Refs;
+	bSpawnOpponent = true;
+
+	// A clean slate: ResetMatch only spawns a line-up when nobody is in the water, so the old one goes
+	// first (RemoveAllBots / RemoveAllReferees drop any puck a departing swimmer was carrying).
+	RemoveAllBots();
+	RemoveAllReferees();
+	UE_LOG(LogSnorkeler, Log, TEXT("[Setup] %s: %d opponent(s), %d teammate(s), %d referee(s)"),
+		*UEnum::GetDisplayValueAsText(Setup).ToString(), Opponents, Teammates, Refs);
+	ResetMatch();
+}
+
+void ASnorkelerGameMode::PlayMode(const FString& ModeName)
+{
+	const FString Mode = ModeName.ToLower().Replace(TEXT(" "), TEXT(""));
+	if (Mode.StartsWith(TEXT("free")))                  { StartSetup(EUwhGameSetup::FreeSwim); }
+	else if (Mode == TEXT("1v1") || Mode == TEXT("1"))  { StartSetup(EUwhGameSetup::OneVOne); }
+	else if (Mode == TEXT("3v3") || Mode == TEXT("3"))  { StartSetup(EUwhGameSetup::ThreeVThree); }
+	else if (Mode == TEXT("6v6") || Mode == TEXT("6"))  { StartSetup(EUwhGameSetup::SixVSix); }
+	else
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayMode: unknown mode '%s' (free, 1v1, 3v3, 6v6)"), *ModeName);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -909,6 +1100,8 @@ void ASnorkelerGameMode::UpdateMatchPhase(float /*DeltaSeconds*/)
 {
 	const UWorld* World = GetWorld();
 	if (!World) { return; }
+	// Waiting on the setup menu: nothing to advance, and the kickoff Ready must not buzz by itself.
+	if (bAwaitingSetup) { return; }
 	const double Now = World->GetTimeSeconds();
 	const float InPhase = static_cast<float>(Now - PhaseStartTime);
 	const float SinceGoal = static_cast<float>(Now - static_cast<double>(LastGoalTime));
@@ -970,6 +1163,8 @@ void ASnorkelerGameMode::OnBuzzer()
 	const UWorld* World = GetWorld();
 	LastBuzzerTime = World ? static_cast<float>(World->GetTimeSeconds()) : 0.f;
 	GoalReferee = nullptr;
+	// A buzzer from outside (the sim harness makes play live with it) also ends any wait for a setup.
+	bAwaitingSetup = false;
 	EnterPhase(EUwhMatchPhase::Playing);
 	UE_LOG(LogSnorkeler, Log, TEXT("[Match] BUZZER - play (%d-%d)"), ScoreWhite, ScoreBlack);
 

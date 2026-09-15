@@ -26,8 +26,8 @@ Two files do the work:
  |                                                                           |
  |                                  |                                        |
  |        (  o  )                   |                             .-----.    |  <- STICK: big. Tap = bump,
- |       floating                   |                            ( STICK )   |     hold 0.5 s = flick.
- |     move  stick                  |                             `-----'    |     Filling arc = the hold.
+ |       floating                   |                            ( STICK )   |     hold = flick, power builds to full at 1 s.
+ |     move  stick                  |                             `-----'    |     Filling arc = the hold; green ring = steal.
  |   appears under                  |          look drag                     |
  |      the thumb                   |     (anywhere not on a button)   (RISE)|  <- hold to ascend
  |                                  |                                        |
@@ -46,8 +46,9 @@ Two files do the work:
 | **Look** | Free drag anywhere in the right `1 - LeftSplitFraction` that is not on a button | `IA_Look` | Per-frame delta × `LookSensitivity`, measured in 1280×720 reference pixels so it is resolution independent. `bInvertLookY` flips pitch. |
 | **DIVE** | Right edge, bottom | `IA_Descend` | **Held.** Same path as Space: duck-dive on the press, `SetDescendHeld(true)` for as long as it is down, hover on release. |
 | **RISE** | Right edge, above DIVE | `IA_Ascend` | **Held.** Same path as Left Ctrl. |
-| **STICK** | Right edge, above RISE, larger | `IA_Stick` | Press → `Input_StickStarted` (steal if a puck is in range, else arm the hold clock). Release before `FlickHoldTime` = bump; after = flick. The filling arc on the button plus the existing `FLICK` marker under the crosshair tell the player which they are about to get. |
+| **STICK** | Right edge, above RISE, larger | `IA_Stick` | Press → `Input_StickStarted`: a quick arm reach (`StartStickReach`) on every press, then a steal if another swimmer's puck is in range (flat `StealRadius` 24 in from the stick point, on the bottom; the button wears a green `TouchStealColor` ring whenever that is true), else the hold clock starts. **Tap** (released within `FlickTapMaxSeconds` 0.2 s) = bump. **Hold** = flick power building from `FlickMinPower` 40% to 100% at `FlickHoldTime` **1 s**; the release flicks with that power (distance and arc height scale). The filling arc on the button closes at 1 s, and the `FLICK n%` marker under the crosshair shows the power. |
 | **VIEW** | Small, top-right | `IA_ToggleView` | One toggle per press (injected for exactly one frame, because the action is bound to `Started` only). |
+| **MENU** | Small, top-left (mirror of VIEW) | none | Opens the game setup menu (Resume / Free swim / 1v1 / 3v3 / 6v6). While the menu is open every press goes to its tiles, all fingers are released and nothing is injected. Also M, gamepad Start, console `ToggleMenu`. |
 
 Peak simultaneous fingers: stick + look + a button = **3**, occasionally 4 (STICK while diving).
 `MaxTouchPoints` is 5.
@@ -229,9 +230,29 @@ No texture, no material, no `UCanvas::K2_DrawPolygon`, no new .uasset. It costs 
    neither (`ios_testflight.md` §3.9 "Save data: none exists").
 5. **Left-handed layout is not supported.** Mirroring is a matter of flipping `LeftSplitFraction` and
    the button column, but it is not wired up.
-6. **Touch locations are assumed to be in viewport pixels.** That is what the engine delivers on both
-   the mouse-faked path and iOS; it has not been verified on a device with
-   `r.MobileContentScaleFactor` below 1.
+6. **The HUD canvas is not the viewport on a phone.** `UGameViewportClient` draws every HUD inside
+   `UCanvas::ApplySafeZoneTransform`: the canvas is shrunk to the safe region and its origin moved in
+   by the left / top insets (on a 2x iPhone 16 Pro in landscape: origin X 124, `ClipX` 1500 of a
+   1748 px viewport). The controller lays out and hit-tests in viewport pixels, which is where touches
+   arrive, so the HUD used to draw every button 124 px right of its hit target. On device every
+   right-edge press logged ~120 px right of the button it was aimed at, and only the big STICK disc
+   ever caught one. `ASnorkelerHUD::CanvasOrigin` (from `Canvas->Canvas->GetTransform()`) is now
+   subtracted from every overlay position, and the HUD's own safe-area insets are re-expressed from
+   the canvas edges instead of being applied a second time on top of the engine's.
+   **Touch scale:** separately, `FIOSView` scales each UITouch by `_ViewSize / frame.size`, and
+   `FIOSWindow::OnScaleFactorChanged` (the `r.MobileContentScaleFactor` sink) can rewrite `_ViewSize`
+   in points, which would halve every touch position until the next `RebuildDisplayMetrics`.
+   That did NOT happen on the test phone (measured scale 1.000), but `GetTouchLocationScale()` reads
+   `IOSAppDelegate.IOSView.ViewSize` back and multiplies by `viewport / ViewSize` as a guard.
+   `snorkeler.TouchScale <f>` overrides it (0 = automatic).
+   **Diagnosing it:** `snorkeler.TouchDebug 1` (default on outside Shipping) draws a magenta crosshair
+   on every finger, a readout of the last press (raw location, scale, scaled location, viewport and
+   canvas size) and logs `[Touch] press ...` per press. If the crosshair is not under the finger,
+   the spaces disagree.
+   **Taps shorter than a frame:** BindTouch delegates fire inside `ProcessInputStack`, i.e. after
+   that frame's `InjectTouchInput`, so a press and release in one frame used to vanish. A button
+   finger released before it was ever injected is kept (`bReleasePending`) for exactly one injected
+   frame.
 7. **`bEnableGestureRecognizer` is still false.** No pinch for camera distance, no two-finger tap.
 8. **The console is a four-finger tap on device** (`bShowConsoleOnFourFingerTap=True` is already in
    `DefaultInput.ini`) — and only in a Development/Test build. `snorkeler.TouchControls` is

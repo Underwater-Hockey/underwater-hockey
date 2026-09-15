@@ -53,25 +53,27 @@ public:
 	//
 	//   DrainPerSecond = (1 / BaseHoldSeconds) * (1 + EffortSpeedFactor * Speed / MaxUnderwaterSwimSpeed)
 	//
-	// At the defaults (BaseHoldSeconds 25, EffortSpeedFactor 1.2) and the movement component's
+	// At the defaults (BaseHoldSeconds 39, EffortSpeedFactor 1.2) and the movement component's
 	// MaxUnderwaterSwimSpeed 150 / SprintMultiplier 1.6:
-	//   still on the bottom (0 cm/s)      -> effort 1.00, 25.0 s
-	//   easing along      (~30 cm/s)      -> effort 1.24, 20.2 s   <- a slow bottom phase
-	//   working           (~100 cm/s)     -> effort 1.80, 13.9 s
-	//   flat out          (240 cm/s)      -> effort 2.92,  8.6 s   <- raw curve, floored below
-	// The raw curve bottoms out at 8.6 s, right at the bottom edge of the reference's 8-20 s band.
+	//   still on the bottom (0 cm/s)      -> effort 1.00, 39.0 s
+	//   easing along      (~30 cm/s)      -> effort 1.24, 31.5 s   <- a slow bottom phase
+	//   working           (~100 cm/s)     -> effort 1.80, 21.7 s
+	//   flat out          (240 cm/s)      -> effort 2.92, 13.4 s   <- raw curve, floored below
 	// MinHoldSecondsAtSprint puts a floor under it - the drain is clamped so a full lungful can
-	// never empty faster than this - which lands a sprinted bottom phase on the 10-12 s the design
-	// asks for. Set it to 0 to let the raw effort curve run unclamped.
+	// never empty faster than this. Both were raised 20% (from 25 / 11) and then another 30% (to
+	// 39 / 17.16) on playtest feedback that the hold was too short, and the surface recovery was
+	// lengthened 30% with them; in play the per-swimmer FSnorkelerSkills::LungCapacitySeconds and
+	// AirRecoverySeconds drive these (ASnorkelerCharacter::ApplySkills keeps the 11:25 ratio). Set
+	// the floor to 0 to let the raw effort curve run unclamped.
 
 	/** Resting breath-hold, seconds: how long a motionless swimmer lasts on a full lungful. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float BaseHoldSeconds = 25.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float BaseHoldSeconds = 39.f;
 	/** Extra drain per unit of (Speed / MaxUnderwaterSwimSpeed). Sprinting counts through the actual speed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float EffortSpeedFactor = 1.2f;
 	/** Hard floor on the hold (s). 0 disables the clamp. See the table above. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float MinHoldSecondsAtSprint = 11.f;
-	/** Seconds at the surface to refill empty lungs completely (the doc's 2-6 s recovery). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float RecoverSeconds = 4.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float MinHoldSecondsAtSprint = 17.16f;
+	/** Seconds at the surface to refill empty lungs completely (the doc's 2-6 s recovery, +30%). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float RecoverSeconds = 5.2f;
 	/** Breath fraction that has to be back before the forced ascent lets go. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|Tuning") float RecoveredThreshold = 0.5f;
 	/** Effort denominator (cm/s) used only when the owner has no USnorkelerMovementComponent to ask
