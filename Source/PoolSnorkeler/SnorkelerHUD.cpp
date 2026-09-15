@@ -2,6 +2,7 @@
 #include "PoolSnorkeler.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerLocalization.h"
 #include "SnorkelerPlayerController.h"
 #include "SnorkelerPlayerProfile.h"
 #include "SnorkelerVenue.h"
@@ -49,10 +50,10 @@ namespace
 	{
 		switch (Setup)
 		{
-		case EUwhGameSetup::FreeSwim:    return TEXT("FREE SWIM");
-		case EUwhGameSetup::OneVOne:     return TEXT("1 v 1");
-		case EUwhGameSetup::ThreeVThree: return TEXT("3 v 3");
-		case EUwhGameSetup::SixVSix:     return TEXT("6 v 6");
+		case EUwhGameSetup::FreeSwim:    return SnkText(ESnorkelerText::SetupFreeSwim);
+		case EUwhGameSetup::OneVOne:     return SnkText(ESnorkelerText::SetupOneVOne);
+		case EUwhGameSetup::ThreeVThree: return SnkText(ESnorkelerText::SetupThreeVThree);
+		case EUwhGameSetup::SixVSix:     return SnkText(ESnorkelerText::SetupSixVSix);
 		default:                         return TEXT("");
 		}
 	}
@@ -146,8 +147,8 @@ void ASnorkelerHUD::UpdateFrameMetrics()
 void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 {
 	const bool bPlayerIsWhite = (GM.PlayerTeam == EUwhTeam::White);
-	const FString WhiteWord(TEXT("WHITE"));
-	const FString BlackWord(TEXT("BLACK"));
+	const FString WhiteWord(SnkText(ESnorkelerText::TeamWhite));
+	const FString BlackWord(SnkText(ESnorkelerText::TeamBlack));
 	const FString ScoreWords = FString::Printf(TEXT("%d : %d"), GM.ScoreWhite, GM.ScoreBlack);
 
 	const float NamePt = 14.f;
@@ -187,7 +188,7 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 		if (bOffSpeed)
 		{
 			Caption += FString::Printf(TEXT("%s%s x%.2f"), Caption.IsEmpty() ? TEXT("") : TEXT("   "),
-				*FString(USnorkelerPlayerProfile::GetGameSpeedWord(GameSpeed)).ToUpper(), GameSpeed);
+				USnorkelerPlayerProfile::GetGameSpeedCaption(GameSpeed), GameSpeed);
 		}
 		DrawUiText(Caption, Canvas->ClipX * 0.5f, PlateTop + PlateH + Pt(10.f), 11.f, true,
 			SnorkelerHudFade(UiTextColor, 0.9f), 0.5f, 0.5f, true);
@@ -252,17 +253,18 @@ void ASnorkelerHUD::DrawBreathGauge(const UBreathComponent* BreathComp, const FS
 		DrawPlateOutline(GaugeLeft, GaugeTop, GaugeW, GaugeH, Pt(10.f), Pt(1.5f), SnorkelerHudFade(BreathLowColor, PulseAlpha));
 	}
 
-	const FString AirWord(TEXT("AIR"));
+	const FString AirWord(SnkText(ESnorkelerText::HudAir));
 	float CursorX = GaugeLeft + Pt(12.f);
 	CursorX += static_cast<float>(DrawUiText(AirWord, CursorX, GaugeMidY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(9.f);
 
 	// The readout gets a fixed slot so the bar does not change length as the digits do.
 	const float Seconds = FMath::Clamp(BreathComp->GetSecondsRemaining(), 0.f, 99.f);
+	const FString SurfaceWord(SnkText(ESnorkelerText::HudSurfaceReadout));
 	const FString Readout = bUnder
 		? (Seconds < 9.95f ? FString::Printf(TEXT("%.1f s"), Seconds) : FString::Printf(TEXT("%.0f s"), Seconds))
-		: FString(TEXT("surface"));
+		: SurfaceWord;
 	const float ReadoutSlot = FMath::Max(static_cast<float>(MeasureUiText(TEXT("88 s"), 15.f, true).X),
-		static_cast<float>(MeasureUiText(TEXT("surface"), 13.f, true).X));
+		static_cast<float>(MeasureUiText(SurfaceWord, 13.f, true).X));
 	const float ReadoutRight = GaugeLeft + GaugeW - Pt(12.f);
 	const float TrackRight = ReadoutRight - ReadoutSlot - Pt(9.f);
 	const float TrackW = FMath::Max(Pt(10.f), TrackRight - CursorX);
@@ -284,7 +286,7 @@ void ASnorkelerHUD::DrawBreathGauge(const UBreathComponent* BreathComp, const FS
 	// SURFACE!: the lungs are empty and BreathComponent is already pushing the swimmer up.
 	if (BreathComp->IsOutOfBreath())
 	{
-		DrawUiText(TEXT("SURFACE!"), Canvas->ClipX * 0.5f, Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), 30.f, true,
+		DrawUiText(SnkText(ESnorkelerText::HudSurfaceWarning), Canvas->ClipX * 0.5f, Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), 30.f, true,
 			SnorkelerHudFade(BreathLowColor, PulseAlpha), 0.5f, 0.5f, true);
 	}
 }
@@ -307,7 +309,8 @@ void ASnorkelerHUD::DrawSubBoostGauge(const UBreathComponent* BreathComp, float 
 	}
 
 	float CursorX = GaugeLeft + Pt(12.f);
-	CursorX += static_cast<float>(DrawUiText(TEXT("BOOST"), CursorX, MidY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(9.f);
+	const FString BoostWord = FitUiText(SnkText(ESnorkelerText::HudBoost), 11.f, true, GaugeW * 0.35f);
+	CursorX += static_cast<float>(DrawUiText(BoostWord, CursorX, MidY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(9.f);
 
 	const FString Readout = bCharging
 		? FString::Printf(TEXT("%d%%"), FMath::FloorToInt(Fraction * 100.f))
@@ -337,13 +340,12 @@ void ASnorkelerHUD::DrawSubPrompt(const ASnorkelerGameMode& GM, const FSnorkeler
 	switch (State)
 	{
 	case EUwhBenchState::SubbedOff:
-		Headline = TEXT("SUBBED OFF");
-		Detail = TouchState ? TEXT("Tap CALL SUB to bring yourself back in")
-		                    : TEXT("Press the stick button to call your sub");
+		Headline = SnkText(ESnorkelerText::HudSubbedOff);
+		Detail = SnkText(ESnorkelerText::HudSubbedOffDetail);
 		break;
 	case EUwhBenchState::SubCalled:
 	{
-		Headline = TEXT("SUB CALLED");
+		Headline = SnkText(ESnorkelerText::HudSubCalled);
 		HeadlineColor = UiTextColor;
 		const ASnorkelerCharacter* const StandIn = GM.GetHumanStandIn();
 		if (StandIn)
@@ -353,19 +355,20 @@ void ASnorkelerHUD::DrawSubPrompt(const ASnorkelerGameMode& GM, const FSnorkeler
 			const double DX = FMath::Max3(Box.Min.X - Loc.X, 0.0, Loc.X - Box.Max.X);
 			const double DY = FMath::Max3(Box.Min.Y - Loc.Y, 0.0, Loc.Y - Box.Max.Y);
 			const float Metres = static_cast<float>(FMath::Sqrt(DX * DX + DY * DY)) / 100.f;
-			Detail = FString::Printf(TEXT("Your sub is %.0f m from the box"), FMath::Max(0.f, Metres));
+			Detail = USnorkelerLocalization::Format(ESnorkelerText::HudSubCalledDetail,
+				{ FString::Printf(TEXT("%.0f"), FMath::Max(0.f, Metres)) });
 		}
 		else
 		{
-			Detail = TEXT("Your sub is on the way");
+			Detail = SnkText(ESnorkelerText::HudSubOnTheWay);
 		}
 		break;
 	}
 	case EUwhBenchState::FreeToRejoin:
 	default:
-		Headline = TEXT("YOU'RE UP");
+		Headline = SnkText(ESnorkelerText::HudYoureUp);
 		HeadlineColor = PlayBannerColor;
-		Detail = TEXT("Swim out of the box to rejoin the game");
+		Detail = SnkText(ESnorkelerText::HudYoureUpDetail);
 		break;
 	}
 
@@ -377,7 +380,7 @@ void ASnorkelerHUD::DrawSubPrompt(const ASnorkelerGameMode& GM, const FSnorkeler
 	const float PlateLeft = Canvas->ClipX * 0.5f - PlateW * 0.5f;
 	const float PlateTop = Canvas->ClipY - SafeAreaBottom - Pt(SubPromptBottomPoints) - PlateH;
 	DrawPlate(PlateLeft, PlateTop, PlateW, PlateH, Pt(10.f), UiPlateColor);
-	DrawUiText(Headline, Canvas->ClipX * 0.5f, PlateTop + Pt(16.f), HeadPt, true, HeadlineColor, 0.5f, 0.5f);
+	DrawUiText(FitUiText(Headline, HeadPt, true, PlateW - Pt(24.f)), Canvas->ClipX * 0.5f, PlateTop + Pt(16.f), HeadPt, true, HeadlineColor, 0.5f, 0.5f);
 	DrawUiText(FitUiText(Detail, DetailPt, false, PlateW - Pt(24.f)), Canvas->ClipX * 0.5f, PlateTop + Pt(35.f), DetailPt, false,
 		UiSecondaryTextColor, 0.5f, 0.5f);
 }
@@ -393,7 +396,8 @@ void ASnorkelerHUD::DrawFlickPill(float Power)
 	const float MidY = PillTop + PillH * 0.5f;
 	DrawPlate(PillLeft, PillTop, PillW, PillH, PillH * 0.5f, UiPlateColor);
 
-	const float WordW = static_cast<float>(DrawUiText(TEXT("FLICK"), PillLeft + Pt(10.f), MidY, 11.f, true, FlickPrimedColor, 0.f, 0.5f).X);
+	const FString FlickWord = FitUiText(SnkText(ESnorkelerText::HudFlick), 11.f, true, PillW * 0.6f);
+	const float WordW = static_cast<float>(DrawUiText(FlickWord, PillLeft + Pt(10.f), MidY, 11.f, true, FlickPrimedColor, 0.f, 0.5f).X);
 	const float BarLeft = PillLeft + Pt(10.f) + WordW + Pt(7.f);
 	const float BarW = FMath::Max(Pt(6.f), PillLeft + PillW - Pt(10.f) - BarLeft);
 	const float BarH = Pt(6.f);
@@ -409,7 +413,15 @@ void ASnorkelerHUD::DrawFlickPill(float Power)
 // PLAY! that fades after the buzzer.
 void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& World)
 {
-	const FString ScorerLine = GM.LastGoalText.IsEmpty() ? FString() : FString::Printf(TEXT("%s SCORES"), *GM.LastGoalText.ToUpper());
+	// LastGoalText is the scoring team's UwhTeamName ("WHITE" / "BLACK"), the untranslated token the logs and
+	// the sims read; the banner names the team in the player's language.
+	FString ScorerLine;
+	if (!GM.LastGoalText.IsEmpty())
+	{
+		ScorerLine = SnkText(GM.LastGoalText.Equals(UwhTeamName(EUwhTeam::Black), ESearchCase::IgnoreCase)
+			? ESnorkelerText::BlackScores : ESnorkelerText::WhiteScores);
+	}
+	const FString GoalWord(SnkText(ESnorkelerText::HudGoal));
 
 	const EUwhMatchPhase Phase = GM.GetMatchPhase();
 	if (Phase == EUwhMatchPhase::GoalSignal || Phase == EUwhMatchPhase::PuckReturn)
@@ -417,13 +429,13 @@ void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& Worl
 		// Held solid for the whole of the referee's signal and the puck's return.
 		if (!GM.LastGoalText.IsEmpty())
 		{
-			DrawBannerPlate(ScorerLine, TEXT("GOAL"), GoalBannerColor, TEXT("Swim back to your wall for the restart"), 1.f);
+			DrawBannerPlate(ScorerLine, GoalWord, GoalBannerColor, SnkText(ESnorkelerText::HudGoalDetail), 1.f);
 		}
 		return;
 	}
 	if (Phase == EUwhMatchPhase::Ready)
 	{
-		DrawBannerPlate(FString(), TEXT("READY"), ReadyBannerColor, TEXT("Wait for the buzzer"), 1.f);
+		DrawBannerPlate(FString(), SnkText(ESnorkelerText::HudReady), ReadyBannerColor, SnkText(ESnorkelerText::HudReadyDetail), 1.f);
 		return;
 	}
 
@@ -436,14 +448,14 @@ void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& Worl
 		const float SinceBuzzer = static_cast<float>(World.GetTimeSeconds() - GM.LastBuzzerTime);
 		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)
 		{
-			DrawBannerPlate(FString(), TEXT("PLAY!"), PlayBannerColor, FString(), 1.f - FMath::Max(SinceBuzzer, 0.f) / PlayFlashSeconds);
+			DrawBannerPlate(FString(), SnkText(ESnorkelerText::HudPlay), PlayBannerColor, FString(), 1.f - FMath::Max(SinceBuzzer, 0.f) / PlayFlashSeconds);
 			return;
 		}
 	}
 	if (GM.LastGoalText.IsEmpty() || GoalFlashSeconds <= 0.f) { return; }
 	const float SinceGoal = static_cast<float>(World.GetTimeSeconds() - GM.LastGoalTime);
 	if (SinceGoal < -0.05f || SinceGoal >= GoalFlashSeconds) { return; }
-	DrawBannerPlate(ScorerLine, TEXT("GOAL"), GoalBannerColor, FString(), 1.f - FMath::Max(SinceGoal, 0.f) / GoalFlashSeconds);
+	DrawBannerPlate(ScorerLine, GoalWord, GoalBannerColor, FString(), 1.f - FMath::Max(SinceGoal, 0.f) / GoalFlashSeconds);
 }
 
 void ASnorkelerHUD::DrawBannerPlate(const FString& Eyebrow, const FString& Headline, const FLinearColor& HeadlineColor, const FString& Detail, float Opacity)
@@ -517,7 +529,7 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 		if (State.bSprinting && !State.bAutoPilot)
 		{
 			DrawRing(StickAnchorLocal, State.StickRadius + Pt(4.f), Pt(2.5f), TouchSprintColor);
-			DrawUiText(TEXT("SPRINT"), static_cast<float>(StickAnchorLocal.X), static_cast<float>(StickAnchorLocal.Y) - State.StickRadius - Pt(16.f),
+			DrawUiText(SnkText(ESnorkelerText::TouchSprint), static_cast<float>(StickAnchorLocal.X), static_cast<float>(StickAnchorLocal.Y) - State.StickRadius - Pt(16.f),
 				11.f, true, TouchSprintColor, 0.5f, 0.5f, true);
 		}
 	}
@@ -557,33 +569,44 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 		}
 
 		const FLinearColor Ink = SnorkelerHudFade(UiTextColor, Opacity);
+		// Labels stay inside the disc in every language: 1.6 radii is the chord a line of text clears just
+		// below the centre.
+		const float LabelMaxW = Button.Radius * 1.6f;
 		switch (Button.Button)
 		{
 		case ESnorkelerTouchButton::Dive:
 			DrawChevron(FVector2D(CentreX, CentreY - Pt(5.f)), FVector2D(0.0, 1.0), Pt(6.f), Pt(2.5f), Ink);
-			DrawUiText(TEXT("DIVE"), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchDive), 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
 			break;
 		case ESnorkelerTouchButton::Rise:
 			DrawChevron(FVector2D(CentreX, CentreY - Pt(7.f)), FVector2D(0.0, -1.0), Pt(6.f), Pt(2.5f), Ink);
-			DrawUiText(TEXT("RISE"), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchRise), 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
 			break;
 		case ESnorkelerTouchButton::Stick:
+		{
 			if (State.bStickCallsSub)
 			{
-				// Subbed off: CALL SUB, ringed in the accent while a press would call the sub back.
+				// Subbed off (docs/substitutions.md): CALL SUB on two lines, ringed in the accent while a press
+				// would call the sub back.
 				const FLinearColor SubInk = SnorkelerHudFade(UiTextColor, State.bSubCallAvailable ? Opacity : Opacity * 0.45f);
 				if (State.bSubCallAvailable)
 				{
 					DrawRing(ButtonCentre, Button.Radius + Pt(4.5f), Pt(3.f), SnorkelerHudFade(UiAccentColor, Opacity));
 				}
-				DrawUiText(TEXT("CALL"), CentreX, CentreY - Pt(8.f), 11.f, true, SubInk, 0.5f, 0.5f);
-				DrawUiText(TEXT("SUB"), CentreX, CentreY + Pt(8.f), 15.f, true, SubInk, 0.5f, 0.5f);
+				const FString CallTop(SnkText(ESnorkelerText::TouchCallSubTop));
+				const FString CallBottom(SnkText(ESnorkelerText::TouchCallSubBottom));
+				const float BottomPt = FitUiTextSize(CallBottom, 15.f, 11.f, true, LabelMaxW);
+				DrawUiText(FitUiText(CallTop, 11.f, true, LabelMaxW), CentreX, CentreY - Pt(8.f), 11.f, true, SubInk, 0.5f, 0.5f);
+				DrawUiText(FitUiText(CallBottom, BottomPt, true, LabelMaxW), CentreX, CentreY + Pt(8.f), BottomPt, true, SubInk, 0.5f, 0.5f);
 			}
 			else
 			{
-				DrawUiText(TEXT("STICK"), CentreX, CentreY, 15.f, true, Ink, 0.5f, 0.5f);
+				const FString StickWord(SnkText(ESnorkelerText::TouchStick));
+				const float StickPt = FitUiTextSize(StickWord, 15.f, 11.f, true, LabelMaxW);
+				DrawUiText(FitUiText(StickWord, StickPt, true, LabelMaxW), CentreX, CentreY, StickPt, true, Ink, 0.5f, 0.5f);
 			}
 			break;
+		}
 		case ESnorkelerTouchButton::View:
 			// A camera: body outline and lens.
 			DrawPlateOutline(CentreX - Pt(10.f), CentreY - Pt(6.5f), Pt(20.f), Pt(13.f), Pt(3.f), Pt(2.25f), Ink);
@@ -660,25 +683,47 @@ void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
 	const float OriginY = static_cast<float>(CanvasOrigin.Y);
 	DrawRect(MenuDimColor, -OriginX, -OriginY, Canvas->ClipX + OriginX * 2.f + 4.f, Canvas->ClipY + OriginY * 2.f + 4.f);
 
+	// Text blocks the controller laid out for English get their widths checked here, since only the HUD can
+	// measure text: the header note first (it is right-aligned), then the title gets what is left of its line.
+	const float TextLimit = (Menu.TitleMaxWidth > 0.f) ? Menu.TitleMaxWidth : Canvas->ClipX;
+	FString NoteText;
+	float NoteLeft = Canvas->ClipX;
+	if (!Menu.Note.IsEmpty())
+	{
+		NoteText = FitUiText(Menu.Note, 13.f, false, Canvas->ClipX * 0.45f);
+		NoteLeft = static_cast<float>((Menu.NoteAnchor - CanvasOrigin).X) - static_cast<float>(MeasureUiText(NoteText, 13.f, false).X);
+	}
 	if (!Menu.Eyebrow.IsEmpty())
 	{
 		const FVector2D EyebrowLocal = Menu.EyebrowAnchor - CanvasOrigin;
-		DrawUiText(Menu.Eyebrow, static_cast<float>(EyebrowLocal.X), static_cast<float>(EyebrowLocal.Y), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+		DrawUiText(FitUiText(Menu.Eyebrow, 11.f, true, TextLimit), static_cast<float>(EyebrowLocal.X), static_cast<float>(EyebrowLocal.Y), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
 	}
 	if (!Menu.Title.IsEmpty())
 	{
 		const FVector2D TitleLocal = Menu.TitleAnchor - CanvasOrigin;
-		const float TitlePt = FMath::Max(11.f, Menu.TitleSize);
-		DrawUiText(Menu.Title, static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y), TitlePt, true, UiTextColor);
+		float TitleLimit = TextLimit;
+		if (!NoteText.IsEmpty())
+		{
+			TitleLimit = FMath::Min(TitleLimit, NoteLeft - Pt(16.f) - static_cast<float>(TitleLocal.X));
+		}
+		// Shrunk to fit (a translated wordmark such as SUBAQUATIQUE is far longer than HOCKEY), both wordmark
+		// lines at the same size.
+		const float WantedPt = FMath::Max(11.f, Menu.TitleSize);
+		float TitlePt = FitUiTextSize(Menu.Title, WantedPt, 17.f, true, TitleLimit);
 		if (!Menu.TitleAccent.IsEmpty())
 		{
-			DrawUiText(Menu.TitleAccent, static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y) + Pt(TitlePt * 1.06f), TitlePt, true, UiAccentColor);
+			TitlePt = FMath::Min(TitlePt, FitUiTextSize(Menu.TitleAccent, WantedPt, 17.f, true, TitleLimit));
+		}
+		DrawUiText(FitUiText(Menu.Title, TitlePt, true, TitleLimit), static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y), TitlePt, true, UiTextColor);
+		if (!Menu.TitleAccent.IsEmpty())
+		{
+			DrawUiText(FitUiText(Menu.TitleAccent, TitlePt, true, TitleLimit), static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y) + Pt(TitlePt * 1.06f), TitlePt, true, UiAccentColor);
 		}
 	}
 	if (!Menu.Subtitle.IsEmpty())
 	{
 		const FVector2D SubtitleLocal = Menu.SubtitleAnchor - CanvasOrigin;
-		DrawUiText(Menu.Subtitle, static_cast<float>(SubtitleLocal.X), static_cast<float>(SubtitleLocal.Y), 15.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		DrawUiText(FitUiText(Menu.Subtitle, 15.f, false, TextLimit), static_cast<float>(SubtitleLocal.X), static_cast<float>(SubtitleLocal.Y), 15.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 	}
 	if (Menu.bShowScore)
 	{
@@ -688,23 +733,25 @@ void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
 		float CursorX = static_cast<float>(ScoreLocal.X);
 		DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, true, Menu.bPlayerIsWhite);
 		CursorX += PipRadius * 2.f + Pt(8.f);
-		CursorX += static_cast<float>(DrawUiText(TEXT("WHITE"), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiAccentColor : UiTextColor, 0.f, 0.5f).X) + Pt(10.f);
+		CursorX += static_cast<float>(DrawUiText(SnkText(ESnorkelerText::TeamWhite), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiAccentColor : UiTextColor, 0.f, 0.5f).X) + Pt(10.f);
 		CursorX += static_cast<float>(DrawUiText(FString::Printf(TEXT("%d : %d"), Menu.ScoreWhite, Menu.ScoreBlack), CursorX, MidY, 20.f, true, UiTextColor, 0.f, 0.5f).X) + Pt(10.f);
-		CursorX += static_cast<float>(DrawUiText(TEXT("BLACK"), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiTextColor : UiAccentColor, 0.f, 0.5f).X) + Pt(8.f);
+		CursorX += static_cast<float>(DrawUiText(SnkText(ESnorkelerText::TeamBlack), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiTextColor : UiAccentColor, 0.f, 0.5f).X) + Pt(8.f);
 		DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, false, !Menu.bPlayerIsWhite);
 	}
-	if (!Menu.Note.IsEmpty())
+	if (!NoteText.IsEmpty())
 	{
 		const FVector2D NoteLocal = Menu.NoteAnchor - CanvasOrigin;
-		DrawUiText(Menu.Note, static_cast<float>(NoteLocal.X), static_cast<float>(NoteLocal.Y), 13.f, false, UiSecondaryTextColor, 1.f, 0.5f);
+		DrawUiText(NoteText, static_cast<float>(NoteLocal.X), static_cast<float>(NoteLocal.Y), 13.f, false, UiSecondaryTextColor, 1.f, 0.5f);
 	}
+	const float SafeRight = Canvas->ClipX - SafeAreaRight;
 	for (const FSnorkelerMenuHeading& Heading : Menu.Headings)
 	{
 		const FVector2D HeadingLocal = Heading.Anchor - CanvasOrigin;
 		const FVector2D HeadingSize = DrawUiText(Heading.Text, static_cast<float>(HeadingLocal.X), static_cast<float>(HeadingLocal.Y), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
 		if (!Heading.Detail.IsEmpty())
 		{
-			DrawUiText(Heading.Detail, static_cast<float>(HeadingLocal.X + HeadingSize.X) + Pt(8.f), static_cast<float>(HeadingLocal.Y), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+			const float DetailLeft = static_cast<float>(HeadingLocal.X + HeadingSize.X) + Pt(8.f);
+			DrawUiText(FitUiText(Heading.Detail, 13.f, false, SafeRight - DetailLeft), DetailLeft, static_cast<float>(HeadingLocal.Y), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
 	}
 
@@ -758,7 +805,9 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 		const float Inset = Pt(18.f);
 		const float LabelPt = (ItemH < Pt(120.f)) ? 22.f : 26.f;
 		const float PillRoom = bShowPill ? static_cast<float>(MeasureUiText(Item.Badge, 11.f, true).X) + Pt(26.f) : 0.f;
-		DrawUiText(FitUiText(Item.Label, LabelPt, true, ItemW - Inset * 2.f - PillRoom), ItemLeft + Inset, ItemTop + Pt(16.f), LabelPt, true, UiTextColor);
+		const float LabelMaxW = ItemW - Inset * 2.f - PillRoom;
+		const float FittedLabelPt = FitUiTextSize(Item.Label, LabelPt, 17.f, true, LabelMaxW);
+		DrawUiText(FitUiText(Item.Label, FittedLabelPt, true, LabelMaxW), ItemLeft + Inset, ItemTop + Pt(16.f), FittedLabelPt, true, UiTextColor);
 		const float DetailTop = ItemTop + Pt(16.f) + Pt(LabelPt * SnorkelerHudLineHeight) + Pt(4.f);
 		DrawWrappedUiText(Item.Detail, ItemLeft + Inset, DetailTop, ItemW - Inset * 2.f, 13.f, false, UiSecondaryTextColor,
 			(ItemH >= Pt(130.f)) ? 2 : 1);
@@ -779,7 +828,7 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			}
 			if (Item.PipsOtherTeam > 0)
 			{
-				CursorX += static_cast<float>(DrawUiText(TEXT("v"), CursorX + Pt(1.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(6.f);
+				CursorX += static_cast<float>(DrawUiText(SnkText(ESnorkelerText::Versus), CursorX + Pt(1.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(6.f);
 				for (int32 Pip = 0; Pip < Item.PipsOtherTeam; ++Pip)
 				{
 					DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, false, false);
@@ -829,7 +878,8 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 					ItemW - SwatchInset * 2.f, SwatchH * (Bands[Band].To - Bands[Band].From));
 			}
 			const float TextTop = ItemTop + ItemH * 0.47f + Pt(8.f);
-			DrawUiText(FitUiText(Item.Label, 17.f, true, TextW), ItemLeft + Inset, TextTop, 17.f, true, UiTextColor);
+			const float VenueLabelPt = FitUiTextSize(Item.Label, 17.f, 13.f, true, TextW);
+			DrawUiText(FitUiText(Item.Label, VenueLabelPt, true, TextW), ItemLeft + Inset, TextTop, VenueLabelPt, true, UiTextColor);
 			DrawUiText(FitUiText(Item.Detail, 13.f, false, TextW), ItemLeft + Inset, TextTop + Pt(17.f * SnorkelerHudLineHeight) + Pt(2.f), 13.f, false, UiSecondaryTextColor);
 		}
 		else if (Item.Art == ESnorkelerMenuArt::Formation)
@@ -860,7 +910,8 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 		else
 		{
 			// Label and detail sit low in the tile, so the pill in the top-right corner never covers them.
-			DrawUiText(FitUiText(Item.Label, 17.f, true, TextW), ItemLeft + Inset, ItemTop + ItemH - Pt(40.f), 17.f, true, UiTextColor, 0.f, 0.5f);
+			const float ChoiceLabelPt = FitUiTextSize(Item.Label, 17.f, 13.f, true, TextW);
+			DrawUiText(FitUiText(Item.Label, ChoiceLabelPt, true, TextW), ItemLeft + Inset, ItemTop + ItemH - Pt(40.f), ChoiceLabelPt, true, UiTextColor, 0.f, 0.5f);
 			DrawUiText(FitUiText(Item.Detail, 13.f, false, TextW), ItemLeft + Inset, ItemTop + ItemH - Pt(19.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
 		if (bShowPill)
@@ -875,14 +926,15 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiTileColor);
 		DrawChevron(FVector2D(ItemLeft + ItemW - Pt(18.f), CentreY), FVector2D(1.0, 0.0), Pt(4.5f), Pt(2.f), UiSecondaryTextColor);
 		const float Inset = Pt(14.f);
+		const float RowTextW = ItemW - Inset - Pt(30.f);
 		if (Item.Detail.IsEmpty())
 		{
-			DrawUiText(Item.Label, ItemLeft + Inset, CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.Label, 13.f, true, RowTextW), ItemLeft + Inset, CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
 		}
 		else
 		{
-			DrawUiText(Item.Label, ItemLeft + Inset, CentreY - Pt(8.f), 12.f, true, UiTextColor, 0.f, 0.5f);
-			DrawUiText(FitUiText(Item.Detail, 13.f, false, ItemW - Inset - Pt(30.f)), ItemLeft + Inset, CentreY + Pt(9.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.Label, 12.f, true, RowTextW), ItemLeft + Inset, CentreY - Pt(8.f), 12.f, true, UiTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.Detail, 13.f, false, RowTextW), ItemLeft + Inset, CentreY + Pt(9.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
 		break;
 	}
@@ -890,33 +942,35 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 	case ESnorkelerMenuItemStyle::Primary:
 	{
 		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiAccentColor);
-		const float LabelW = static_cast<float>(MeasureUiText(Item.Label, 17.f, true).X);
 		const float IconW = Pt(11.f);
+		const FString PrimaryLabel = FitUiText(Item.Label, 17.f, true, ItemW - IconW - Pt(34.f));
+		const float LabelW = static_cast<float>(MeasureUiText(PrimaryLabel, 17.f, true).X);
 		const float GroupLeft = CentreX - (IconW + Pt(10.f) + LabelW) * 0.5f;
 		// A play triangle.
 		AddShapeTri(FVector2D(GroupLeft, CentreY - Pt(7.f)), FVector2D(GroupLeft + IconW, CentreY), FVector2D(GroupLeft, CentreY + Pt(7.f)), UiOnAccentColor);
 		FlushShapes();
-		DrawUiText(Item.Label, GroupLeft + IconW + Pt(10.f), CentreY, 17.f, true, UiOnAccentColor, 0.f, 0.5f);
+		DrawUiText(PrimaryLabel, GroupLeft + IconW + Pt(10.f), CentreY, 17.f, true, UiOnAccentColor, 0.f, 0.5f);
 		break;
 	}
 
 	case ESnorkelerMenuItemStyle::Danger:
 	{
+		const float DangerTextW = ItemW - Pt(16.f);
 		if (Item.bCurrent)
 		{
 			// Armed: filled, and the second line says what a second press does.
 			DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, SnorkelerHudFade(UiDangerColor, 0.95f));
 			const bool bTwoLines = !Item.Detail.IsEmpty();
-			DrawUiText(Item.Label, CentreX, CentreY - (bTwoLines ? Pt(7.f) : 0.f), 13.f, true, UiOnAccentColor, 0.5f, 0.5f);
+			DrawUiText(FitUiText(Item.Label, 13.f, true, DangerTextW), CentreX, CentreY - (bTwoLines ? Pt(7.f) : 0.f), 13.f, true, UiOnAccentColor, 0.5f, 0.5f);
 			if (bTwoLines)
 			{
-				DrawUiText(Item.Detail, CentreX, CentreY + Pt(9.f), 11.f, false, UiOnAccentColor, 0.5f, 0.5f);
+				DrawUiText(FitUiText(Item.Detail, 11.f, false, DangerTextW), CentreX, CentreY + Pt(9.f), 11.f, false, UiOnAccentColor, 0.5f, 0.5f);
 			}
 		}
 		else
 		{
 			DrawPlateOutline(ItemLeft, ItemTop, ItemW, ItemH, Corner, Pt(1.5f), SnorkelerHudFade(UiDangerColor, 0.6f));
-			DrawUiText(Item.Label, CentreX, CentreY, 13.f, true, UiDangerColor, 0.5f, 0.5f);
+			DrawUiText(FitUiText(Item.Label, 13.f, true, DangerTextW), CentreX, CentreY, 13.f, true, UiDangerColor, 0.5f, 0.5f);
 		}
 		break;
 	}
@@ -924,10 +978,11 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 	case ESnorkelerMenuItemStyle::Back:
 	{
 		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, ItemH * 0.5f, UiTileColor);
-		const float LabelW = static_cast<float>(MeasureUiText(Item.Label, 13.f, true).X);
+		const FString BackLabel = FitUiText(Item.Label, 13.f, true, ItemW - Pt(26.f));
+		const float LabelW = static_cast<float>(MeasureUiText(BackLabel, 13.f, true).X);
 		const float GroupLeft = CentreX - (Pt(5.f) + Pt(8.f) + LabelW) * 0.5f;
 		DrawChevron(FVector2D(GroupLeft + Pt(2.5f), CentreY), FVector2D(-1.0, 0.0), Pt(4.5f), Pt(2.f), UiTextColor);
-		DrawUiText(Item.Label, GroupLeft + Pt(13.f), CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
+		DrawUiText(BackLabel, GroupLeft + Pt(13.f), CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
 		break;
 	}
 
@@ -1096,6 +1151,16 @@ FString ASnorkelerHUD::FitUiText(const FString& Text, float SizePt, bool bBold, 
 	return TEXT("...");
 }
 
+float ASnorkelerHUD::FitUiTextSize(const FString& Text, float SizePt, float MinPt, bool bBold, float MaxWidth) const
+{
+	if (MaxWidth <= 0.f || MinPt >= SizePt) { return SizePt; }
+	const float Width = static_cast<float>(MeasureUiText(Text, SizePt, bBold).X);
+	if (Width <= MaxWidth || Width <= 0.f) { return SizePt; }
+	// Width grows in proportion to the size (hinting rounds it a little, hence the 2 % margin), so one
+	// proportional step lands on the size that fits.
+	return FMath::Max(MinPt, SizePt * (MaxWidth / Width) * 0.98f);
+}
+
 int32 ASnorkelerHUD::DrawWrappedUiText(const FString& Text, float TextLeft, float TextTop, float MaxWidth, float SizePt,
 	bool bBold, const FLinearColor& TextColor, int32 MaxLines)
 {
@@ -1108,17 +1173,41 @@ int32 ASnorkelerHUD::DrawWrappedUiText(const FString& Text, float TextLeft, floa
 	for (const FString& Word : Words)
 	{
 		const FString Candidate = Current.IsEmpty() ? Word : (Current + TEXT(" ") + Word);
-		if (Current.IsEmpty() || MeasureUiText(Candidate, SizePt, bBold).X <= MaxWidth)
+		if (MeasureUiText(Candidate, SizePt, bBold).X <= MaxWidth)
 		{
 			Current = Candidate;
+			continue;
 		}
-		else
+		if (!Current.IsEmpty() && MeasureUiText(Word, SizePt, bBold).X <= MaxWidth)
 		{
 			Lines.Add(Current);
 			Current = Word;
+			continue;
 		}
+		// Too wide for a line on its own: a Japanese or Chinese sentence is one "word" with no spaces in it.
+		// Break it between characters, carrying on from the line already started.
+		FString Line = Current.IsEmpty() ? FString() : (Current + TEXT(" "));
+		for (const TCHAR Character : Word)
+		{
+			FString Next = Line;
+			Next.AppendChar(Character);
+			if (!Line.TrimEnd().IsEmpty() && MeasureUiText(Next, SizePt, bBold).X > MaxWidth)
+			{
+				Lines.Add(Line.TrimEnd());
+				Line = FString::Chr(Character);
+			}
+			else
+			{
+				Line = MoveTemp(Next);
+			}
+		}
+		Current = Line;
 	}
-	Lines.Add(Current);
+	if (!Current.IsEmpty())
+	{
+		Lines.Add(Current);
+	}
+	if (Lines.Num() == 0) { return 0; }
 
 	const int32 LineLimit = FMath::Max(1, MaxLines);
 	if (Lines.Num() > LineLimit)
