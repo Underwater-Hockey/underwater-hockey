@@ -81,6 +81,9 @@ and their AI runs only `TickBench`.
   distance to the box), YOU'RE UP (swim out to rejoin).
 - Touch: the STICK button reads CALL / SUB with a yellow ring while a press would call the sub, dimmed
   once it is called; no flick arc (`FSnorkelerTouchState::bStickCallsSub` / `bSubCallAvailable`).
+- Every HUD string above is in the ten-language table (`ESnorkelerText::HudBoost` .. `TouchCallSubBottom`,
+  docs/localization.md). The WHITE SUBS / BLACK SUBS boards are world text and stay English, like the
+  referees' table scoreboard.
 
 ## Not done yet
 

@@ -114,8 +114,10 @@ public:
 	static EUwhVenue LoadSavedVenue();
 	static void SaveVenueChoice(EUwhVenue ChosenVenue);
 
-	/** "INDOOR POOL" etc., for the settings page. */
+	/** "INDOOR POOL" etc., for the settings page, in the current language (SnorkelerLocalization.h). */
 	static const TCHAR* GetVenueLabel(EUwhVenue ForVenue);
+	/** "Indoor pool" etc., sentence case, for the home page's GAME SETTINGS summary. */
+	static const TCHAR* GetVenueShortLabel(EUwhVenue ForVenue);
 	/** One short line under the label. */
 	static const TCHAR* GetVenueDetail(EUwhVenue ForVenue);
 	/** The token written to the ini ("Indoor" / "Outdoor" / "Beach"). */

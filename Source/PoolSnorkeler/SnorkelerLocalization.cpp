@@ -1,0 +1,395 @@
+// PoolSnorkeler - the translated strings and the language setting (see SnorkelerLocalization.h).
+
+#include "SnorkelerLocalization.h"
+#include "PoolSnorkeler.h"
+
+#include "HAL/PlatformMisc.h"
+#include "Misc/ConfigCacheIni.h"
+
+namespace
+{
+	// Names are distinctive because UBT unity-builds the module into one translation unit (see the note
+	// in SnorkelerHUD.cpp).
+	const TCHAR* const SnorkelerLocalizationSection = TEXT("/Script/PoolSnorkeler.SnorkelerLocalization");
+	const TCHAR* const SnorkelerLocalizationKey = TEXT("Language");
+
+	constexpr int32 SnorkelerLanguageCount = static_cast<int32>(ESnorkelerLanguage::Count);
+
+	struct FSnorkelerTextRow
+	{
+		ESnorkelerText Id;
+		const TCHAR* Text[SnorkelerLanguageCount];
+	};
+
+	// One row per ESnorkelerText, in enum order. Columns follow ESnorkelerLanguage:
+	//   English, French, Spanish, German, Dutch, Italian, Portuguese, Turkish, Japanese, Chinese (Simplified).
+	// The macro takes exactly ten strings, so a missing translation does not compile.
+	//
+	// Conventions: labels drawn in capitals are written in capitals here (Turkish needs its own dotted
+	// capital I, which FString::ToUpper would get wrong); French and Brazilian Portuguese address the
+	// player formally (vous / você), the rest informally; "Short" strings are the forms used inside the
+	// home page's one-line summaries; {0}, {1} are FString::Format arguments. Position abbreviations
+	// (CF, LW ...) and formation names (2-3-1) are the sport's international notation and stay as they are.
+	#define SNORKELER_TEXT_ROW(Id, En, Fr, Es, De, Nl, It, Pt, Tr, Ja, Zh) \
+		{ ESnorkelerText::Id, { TEXT(En), TEXT(Fr), TEXT(Es), TEXT(De), TEXT(Nl), TEXT(It), TEXT(Pt), TEXT(Tr), TEXT(Ja), TEXT(Zh) } }
+
+	constexpr FSnorkelerTextRow SnorkelerTextRows[] =
+	{
+		// ---- teams, games, HUD --------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(TeamWhite, "WHITE", "BLANCS", "BLANCO", "WEISS", "WIT", "BIANCHI", "BRANCO", "BEYAZ", "白", "白队"),
+		SNORKELER_TEXT_ROW(TeamBlack, "BLACK", "NOIRS", "NEGRO", "SCHWARZ", "ZWART", "NERI", "PRETO", "SİYAH", "黒", "黑队"),
+		SNORKELER_TEXT_ROW(WhiteScores, "WHITE SCORES", "LES BLANCS MARQUENT", "GOL DEL BLANCO", "TOR FÜR WEISS", "WIT SCOORT", "SEGNANO I BIANCHI", "GOL DO BRANCO", "BEYAZ GOL ATTI", "白チームの得点", "白队得分"),
+		SNORKELER_TEXT_ROW(BlackScores, "BLACK SCORES", "LES NOIRS MARQUENT", "GOL DEL NEGRO", "TOR FÜR SCHWARZ", "ZWART SCOORT", "SEGNANO I NERI", "GOL DO PRETO", "SİYAH GOL ATTI", "黒チームの得点", "黑队得分"),
+		SNORKELER_TEXT_ROW(SetupFreeSwim, "FREE SWIM", "JEU LIBRE", "JUEGO LIBRE", "FREIES SPIEL", "VRIJ SPEL", "GIOCO LIBERO", "JOGO LIVRE", "SERBEST OYUN", "フリープレー", "自由练习"),
+		SNORKELER_TEXT_ROW(SetupOneVOne, "1 v 1", "1 CONTRE 1", "1 VS 1", "1 GEGEN 1", "1 TEGEN 1", "1 CONTRO 1", "1 CONTRA 1", "1'e 1", "1対1", "1对1"),
+		SNORKELER_TEXT_ROW(SetupThreeVThree, "3 v 3", "3 CONTRE 3", "3 VS 3", "3 GEGEN 3", "3 TEGEN 3", "3 CONTRO 3", "3 CONTRA 3", "3'e 3", "3対3", "3对3"),
+		SNORKELER_TEXT_ROW(SetupSixVSix, "6 v 6", "6 CONTRE 6", "6 VS 6", "6 GEGEN 6", "6 TEGEN 6", "6 CONTRO 6", "6 CONTRA 6", "6'ya 6", "6対6", "6对6"),
+		SNORKELER_TEXT_ROW(Versus, "v", "contre", "vs", "gegen", "tegen", "contro", "x", "vs", "対", "对"),
+		SNORKELER_TEXT_ROW(HudAir, "AIR", "AIR", "AIRE", "LUFT", "LUCHT", "ARIA", "AR", "HAVA", "息", "气息"),
+		SNORKELER_TEXT_ROW(HudSurfaceReadout, "surface", "surface", "superficie", "Oberfläche", "oppervlak", "superficie", "superfície", "yüzeyde", "水面", "水面"),
+		SNORKELER_TEXT_ROW(HudSurfaceWarning, "SURFACE!", "REMONTEZ !", "¡SUBE!", "AUFTAUCHEN!", "BOVENKOMEN!", "RISALI!", "SUBA!", "YÜZEYE ÇIK!", "浮上して！", "快浮上！"),
+		SNORKELER_TEXT_ROW(HudFlick, "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FIRLAT", "フリック", "挑射"),
+		SNORKELER_TEXT_ROW(HudGoal, "GOAL", "BUT", "GOL", "TOR", "DOELPUNT", "GOL", "GOL", "GOL", "ゴール", "进球"),
+		SNORKELER_TEXT_ROW(HudGoalDetail, "Swim back to your wall for the restart", "Regagnez votre mur pour la reprise", "Vuelve a tu pared para la reanudación", "Schwimm zurück an deine Wand für den Neustart", "Zwem terug naar je muur voor de herstart", "Torna alla tua parete per la ripresa", "Nade de volta para a sua parede para o reinício", "Yeniden başlama için duvarına dön", "再開に向けて自陣の壁へ戻ってください", "游回己方池壁，准备重新开球"),
+		SNORKELER_TEXT_ROW(HudReady, "READY", "PRÊTS", "LISTOS", "BEREIT", "KLAAR", "PRONTI", "PRONTOS", "HAZIR", "用意", "准备"),
+		SNORKELER_TEXT_ROW(HudReadyDetail, "Wait for the buzzer", "Attendez le signal sonore", "Espera la señal acústica", "Warte auf das Signal", "Wacht op het signaal", "Aspetta il segnale acustico", "Aguarde o sinal sonoro", "Başlama sinyalini bekle", "ブザーを待ってください", "等待开始信号"),
+		SNORKELER_TEXT_ROW(HudPlay, "PLAY!", "JOUEZ !", "¡A JUGAR!", "LOS!", "SPELEN!", "VIA!", "JOGUEM!", "BAŞLA!", "プレー！", "开始！"),
+		SNORKELER_TEXT_ROW(TouchSprint, "SPRINT", "SPRINT", "SPRINT", "SPRINT", "SPRINT", "SCATTO", "ARRANCADA", "SPRİNT", "ダッシュ", "冲刺"),
+		SNORKELER_TEXT_ROW(TouchDive, "DIVE", "PLONGER", "BAJAR", "TAUCHEN", "DUIKEN", "GIÙ", "DESCER", "DAL", "潜る", "下潜"),
+		SNORKELER_TEXT_ROW(TouchRise, "RISE", "MONTER", "SUBIR", "HOCH", "OMHOOG", "SU", "SUBIR", "ÇIK", "浮上", "上浮"),
+		SNORKELER_TEXT_ROW(TouchStick, "STICK", "CROSSE", "STICK", "SCHLÄGER", "STICK", "STECCA", "TACO", "SOPA", "スティック", "球杆"),
+		SNORKELER_TEXT_ROW(HudBoost, "BOOST", "BOOST", "IMPULSO", "BOOST", "BOOST", "BOOST", "IMPULSO", "TAKVİYE", "ブースト", "加成"),
+		SNORKELER_TEXT_ROW(HudSubbedOff, "SUBBED OFF", "REMPLACÉ", "SUSTITUIDO", "AUSGEWECHSELT", "GEWISSELD", "SOSTITUITO", "SUBSTITUÍDO", "OYUNDAN ÇIKTIN", "交代中", "已被换下"),
+		SNORKELER_TEXT_ROW(HudSubbedOffDetail, "Use the stick button to call your sub back", "Utilisez le bouton de crosse pour rappeler votre remplaçant", "Usa el botón del stick para pedir el cambio", "Drück die Schlägertaste, um deinen Wechselspieler zu rufen", "Gebruik de stickknop om je wissel terug te roepen", "Usa il tasto della stecca per richiamare il cambio", "Use o botão do taco para chamar a troca", "Yedeğini çağırmak için sopa tuşunu kullan", "スティックボタンで交代選手を呼び戻します", "按球杆键召回替补队员"),
+		SNORKELER_TEXT_ROW(HudSubCalled, "SUB CALLED", "REMPLAÇANT APPELÉ", "CAMBIO PEDIDO", "WECHSEL ANGEFORDERT", "WISSEL GEVRAAGD", "CAMBIO CHIAMATO", "TROCA PEDIDA", "YEDEK ÇAĞRILDI", "交代を要請", "已呼叫换人"),
+		SNORKELER_TEXT_ROW(HudSubCalledDetail, "Your sub is {0} m from the box", "Votre remplaçant est à {0} m de la zone", "Tu cambio está a {0} m de la zona", "Dein Wechselspieler ist {0} m vom Wechselraum entfernt", "Je wissel is {0} m van het wisselvak", "Il tuo cambio è a {0} m dall’area", "Sua troca está a {0} m da área", "Yedeğin alana {0} m uzakta", "交代選手はエリアまであと {0} m", "替补队员距离换人区 {0} m"),
+		SNORKELER_TEXT_ROW(HudSubOnTheWay, "Your sub is on the way", "Votre remplaçant arrive", "Tu cambio está en camino", "Dein Wechselspieler ist unterwegs", "Je wissel is onderweg", "Il tuo cambio sta arrivando", "Sua troca está a caminho", "Yedeğin yolda", "交代選手が向かっています", "替补队员正在赶来"),
+		SNORKELER_TEXT_ROW(HudYoureUp, "YOU’RE UP", "À VOUS", "TE TOCA", "DU BIST DRAN", "JIJ BENT AAN DE BEURT", "TOCCA A TE", "SUA VEZ", "SIRA SENDE", "出番です", "轮到你了"),
+		SNORKELER_TEXT_ROW(HudYoureUpDetail, "Swim out of the box to rejoin the game", "Sortez de la zone pour revenir en jeu", "Sal de la zona para volver al juego", "Schwimm aus dem Wechselraum, um wieder mitzuspielen", "Zwem het wisselvak uit om weer mee te doen", "Esci dall’area per tornare in gioco", "Saia da área para voltar ao jogo", "Oyuna dönmek için alandan çık", "エリアから泳ぎ出て試合に戻ります", "游出换人区即可重新上场"),
+		SNORKELER_TEXT_ROW(TouchCallSubTop, "CALL", "APPELER", "PEDIR", "SPIELER", "VRAAG", "CHIAMA", "PEDIR", "YEDEK", "交代を", "呼叫"),
+		SNORKELER_TEXT_ROW(TouchCallSubBottom, "SUB", "REMPLAÇANT", "CAMBIO", "WECHSELN", "WISSEL", "CAMBIO", "TROCA", "ÇAĞIR", "呼ぶ", "换人"),
+
+		// ---- menu, shared -------------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(MenuBack, "BACK", "RETOUR", "VOLVER", "ZURÜCK", "TERUG", "INDIETRO", "VOLTAR", "GERİ", "戻る", "返回"),
+		SNORKELER_TEXT_ROW(MenuCurrent, "CURRENT", "ACTUEL", "ACTUAL", "AKTIV", "HUIDIG", "ATTUALE", "ATUAL", "SEÇİLİ", "選択中", "当前"),
+		SNORKELER_TEXT_ROW(MenuPlaying, "PLAYING", "EN COURS", "EN JUEGO", "LÄUFT", "BEZIG", "IN CORSO", "EM JOGO", "OYNANIYOR", "プレー中", "进行中"),
+		SNORKELER_TEXT_ROW(MenuChangesApply, "Changes apply right away", "Les changements s’appliquent aussitôt", "Los cambios se aplican al instante", "Änderungen gelten sofort", "Wijzigingen gelden meteen", "Le modifiche valgono subito", "As mudanças valem na hora", "Değişiklikler hemen uygulanır", "変更はすぐに反映されます", "更改立即生效"),
+
+		// ---- home / pause page --------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(HomeWordmarkTop, "UNDERWATER", "HOCKEY", "HOCKEY", "UNTERWASSER", "ONDERWATER", "HOCKEY", "HÓQUEI", "SUALTI", "水中", "水下"),
+		SNORKELER_TEXT_ROW(HomeWordmarkBottom, "HOCKEY", "SUBAQUATIQUE", "SUBACUÁTICO", "HOCKEY", "HOCKEY", "SUBACQUEO", "SUBAQUÁTICO", "HOKEYİ", "ホッケー", "曲棍球"),
+		SNORKELER_TEXT_ROW(HomeEyebrow, "CMAS RULES, 25 x 15 M COURT", "RÈGLES CMAS, TERRAIN DE 25 x 15 M", "REGLAS CMAS, CAMPO DE 25 x 15 M", "CMAS-REGELN, SPIELFELD 25 x 15 M", "CMAS-REGELS, VELD VAN 25 x 15 M", "REGOLE CMAS, CAMPO 25 x 15 M", "REGRAS CMAS, QUADRA DE 25 x 15 M", "CMAS KURALLARI, 25 x 15 M SAHA", "CMASルール・25×15 mコート", "CMAS 规则 · 25×15 米场地"),
+		SNORKELER_TEXT_ROW(HomeSubtitle, "Choose a game to start", "Choisissez une partie", "Elige un juego para empezar", "Wähle ein Spiel", "Kies een spel om te beginnen", "Scegli una partita", "Escolha um jogo para começar", "Başlamak için bir oyun seç", "ゲームを選んでください", "选择比赛模式开始"),
+		SNORKELER_TEXT_ROW(HomePaused, "PAUSED", "EN PAUSE", "EN PAUSA", "PAUSIERT", "GEPAUZEERD", "IN PAUSA", "PAUSADO", "DURAKLATILDI", "一時停止中", "已暂停"),
+		SNORKELER_TEXT_ROW(HomeResume, "RESUME", "REPRENDRE", "CONTINUAR", "FORTSETZEN", "HERVATTEN", "RIPRENDI", "CONTINUAR", "DEVAM ET", "再開", "继续"),
+		SNORKELER_TEXT_ROW(HomeEndGame, "END GAME", "QUITTER LA PARTIE", "TERMINAR PARTIDA", "SPIEL BEENDEN", "SPEL STOPPEN", "TERMINA PARTITA", "ENCERRAR JOGO", "OYUNU BİTİR", "ゲーム終了", "结束比赛"),
+		SNORKELER_TEXT_ROW(HomeEndGameArmed, "TAP AGAIN TO END", "TOUCHEZ ENCORE POUR QUITTER", "TOCA DE NUEVO PARA TERMINAR", "ZUM BEENDEN NOCHMAL TIPPEN", "TIK NOG EEN KEER OM TE STOPPEN", "TOCCA DI NUOVO PER TERMINARE", "TOQUE DE NOVO PARA ENCERRAR", "BİTİRMEK İÇİN TEKRAR DOKUN", "もう一度タップで終了", "再次点按以结束"),
+		SNORKELER_TEXT_ROW(HomeEndGameArmedDetail, "This game will be lost", "Cette partie sera perdue", "Se perderá esta partida", "Dieses Spiel geht verloren", "Dit spel gaat verloren", "Questa partita andrà persa", "Este jogo será perdido", "Bu oyun kaybolacak", "このゲームは失われます", "本场比赛将被放弃"),
+		SNORKELER_TEXT_ROW(HomeFreeSwimDetail, "Just you, the puck and the goals", "Juste vous, le palet et les buts", "Solo tú, el disco y las porterías", "Nur du, der Puck und die Tore", "Alleen jij, de puck en de doelen", "Solo tu, il disco e le porte", "Só você, o disco e os gols", "Sadece sen, pak ve kaleler", "あなたとパックとゴールだけ", "只有你、球和球门"),
+		SNORKELER_TEXT_ROW(HomeFreeSwimCaption, "solo practice", "entraînement solo", "práctica en solitario", "Solo-Training", "solo oefenen", "allenamento da solo", "treino solo", "tek başına antrenman", "ひとりで練習", "单人练习"),
+		SNORKELER_TEXT_ROW(HomeOneVOneDetail, "One opponent, three water referees", "Un adversaire, trois arbitres aquatiques", "Un rival, tres árbitros en el agua", "Ein Gegner, drei Wasserschiedsrichter", "Eén tegenstander, drie waterscheidsrechters", "Un avversario, tre arbitri in acqua", "Um adversário, três árbitros na água", "Bir rakip, üç su hakemi", "相手1人、水中審判3人", "一名对手，三名水中裁判"),
+		SNORKELER_TEXT_ROW(HomeThreeVThreeDetail, "You and two teammates against three", "Vous et deux coéquipiers contre trois", "Tú y dos compañeros contra tres", "Du und zwei Mitspieler gegen drei", "Jij en twee teamgenoten tegen drie", "Tu e due compagni contro tre", "Você e dois colegas contra três", "Sen ve iki takım arkadaşın, üç rakibe karşı", "あなたと味方2人で3人と対戦", "你和两名队友对阵三人"),
+		SNORKELER_TEXT_ROW(HomeSixVSixDetail, "Full teams: you and five against six", "Équipes complètes : vous et cinq contre six", "Equipos completos: tú y cinco contra seis", "Volle Teams: du und fünf gegen sechs", "Volledige teams: jij en vijf tegen zes", "Squadre complete: tu e cinque contro sei", "Times completos: você e cinco contra seis", "Tam kadro: sen ve beş kişi, altı rakibe karşı", "フルチーム：あなたと味方5人で6人と対戦", "完整阵容：你和五名队友对阵六人"),
+		SNORKELER_TEXT_ROW(HomeRestartDetail, "Tap to restart with a fresh score", "Touchez pour recommencer à 0-0", "Toca para reiniciar con el marcador a cero", "Tippen für einen Neustart bei 0:0", "Tik om opnieuw te beginnen bij 0-0", "Tocca per ricominciare da 0-0", "Toque para recomeçar do 0 a 0", "Skoru sıfırlayıp baştan başlamak için dokun", "タップで0-0から再スタート", "点按从 0:0 重新开始"),
+		SNORKELER_TEXT_ROW(HomeGameSettings, "GAME SETTINGS", "PARAMÈTRES DE JEU", "AJUSTES DEL JUEGO", "SPIELEINSTELLUNGEN", "SPELINSTELLINGEN", "IMPOSTAZIONI DI GIOCO", "CONFIGURAÇÕES DO JOGO", "OYUN AYARLARI", "ゲーム設定", "比赛设置"),
+		SNORKELER_TEXT_ROW(HomeSettingsSummary, "{0}, formation {1}", "{0}, dispositif {1}", "{0}, formación {1}", "{0}, Aufstellung {1}", "{0}, opstelling {1}", "{0}, modulo {1}", "{0}, formação {1}", "{0}, {1} dizilişi", "{0}、フォーメーション {1}", "{0}，阵型 {1}"),
+		SNORKELER_TEXT_ROW(HomeSettingsSummarySpeed, "{0}, {1}, speed {2}", "{0}, {1}, vitesse {2}", "{0}, {1}, velocidad {2}", "{0}, {1}, Tempo {2}", "{0}, {1}, snelheid {2}", "{0}, {1}, velocità {2}", "{0}, {1}, velocidade {2}", "{0}, {1}, hız {2}", "{0}、{1}、速度 {2}", "{0}，{1}，速度 {2}"),
+		SNORKELER_TEXT_ROW(HomePlayer, "PLAYER", "JOUEUR", "JUGADOR", "SPIELER", "SPELER", "GIOCATORE", "JOGADOR", "OYUNCU", "プレーヤー", "球员"),
+		SNORKELER_TEXT_ROW(SummaryList, "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}, {1}, {2}", "{0}、{1}、{2}", "{0}，{1}，{2}"),
+
+		// ---- GAME SETTINGS page -------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(SettingsKeys, "Keys: 1-3 venue, 4 next formation, 5 / 6 speed, 7 language, 0 back", "Touches : 1-3 lieu, 4 dispositif suivant, 5 / 6 vitesse, 7 langue, 0 retour", "Teclas: 1-3 lugar, 4 siguiente formación, 5 / 6 velocidad, 7 idioma, 0 volver", "Tasten: 1-3 Spielort, 4 nächste Aufstellung, 5 / 6 Tempo, 7 Sprache, 0 zurück", "Toetsen: 1-3 locatie, 4 volgende opstelling, 5 / 6 snelheid, 7 taal, 0 terug", "Tasti: 1-3 luogo, 4 modulo successivo, 5 / 6 velocità, 7 lingua, 0 indietro", "Teclas: 1-3 local, 4 próxima formação, 5 / 6 velocidade, 7 idioma, 0 voltar", "Tuşlar: 1-3 mekân, 4 sonraki diziliş, 5 / 6 hız, 7 dil, 0 geri", "キー: 1-3 会場、4 次のフォーメーション、5 / 6 速度、7 言語、0 戻る", "按键：1-3 场地，4 下一个阵型，5 / 6 速度，7 语言，0 返回"),
+		SNORKELER_TEXT_ROW(SettingsVenue, "VENUE", "LIEU", "LUGAR", "SPIELORT", "LOCATIE", "LUOGO", "LOCAL", "MEKÂN", "会場", "场地"),
+		SNORKELER_TEXT_ROW(SettingsFormation, "FORMATION", "DISPOSITIF", "FORMACIÓN", "AUFSTELLUNG", "OPSTELLING", "MODULO", "FORMAÇÃO", "DİZİLİŞ", "フォーメーション", "阵型"),
+		SNORKELER_TEXT_ROW(SettingsFormationDetail, "Your team in 3 v 3 and 6 v 6, attacking upward", "Votre équipe en 3 contre 3 et 6 contre 6, attaque vers le haut", "Tu equipo en 3 vs 3 y 6 vs 6, atacando hacia arriba", "Dein Team bei 3 gegen 3 und 6 gegen 6, Angriff nach oben", "Je team bij 3 tegen 3 en 6 tegen 6, aanvallend naar boven", "La tua squadra nel 3 contro 3 e nel 6 contro 6, attacco verso l’alto", "Seu time no 3 contra 3 e no 6 contra 6, atacando para cima", "3'e 3 ve 6'ya 6 maçlarda takımın, yukarı doğru hücum", "3対3と6対6での自チーム（上へ攻撃）", "你的球队在 3对3 和 6对6 中的阵型（向上进攻）"),
+		SNORKELER_TEXT_ROW(SettingsLanguage, "LANGUAGE", "LANGUE", "IDIOMA", "SPRACHE", "TAAL", "LINGUA", "IDIOMA", "DİL", "言語", "语言"),
+		SNORKELER_TEXT_ROW(SettingsGameSpeed, "GAME SPEED", "VITESSE DU JEU", "VELOCIDAD DE JUEGO", "SPIELTEMPO", "SPELSNELHEID", "VELOCITÀ DI GIOCO", "VELOCIDADE DO JOGO", "OYUN HIZI", "ゲーム速度", "比赛速度"),
+		SNORKELER_TEXT_ROW(GameSpeedNormal, "normal", "normale", "normal", "normal", "normaal", "normale", "normal", "normal", "標準", "正常"),
+		SNORKELER_TEXT_ROW(GameSpeedSlow, "slow motion", "ralenti", "cámara lenta", "Zeitlupe", "slow motion", "rallentatore", "câmera lenta", "ağır çekim", "スローモーション", "慢动作"),
+		SNORKELER_TEXT_ROW(GameSpeedFast, "faster", "plus rapide", "más rápido", "schneller", "sneller", "più veloce", "mais rápido", "daha hızlı", "高速", "加速"),
+		SNORKELER_TEXT_ROW(GameSpeedSlowCaption, "SLOW MOTION", "RALENTI", "CÁMARA LENTA", "ZEITLUPE", "SLOW MOTION", "RALLENTATORE", "CÂMERA LENTA", "AĞIR ÇEKİM", "スローモーション", "慢动作"),
+		SNORKELER_TEXT_ROW(GameSpeedFastCaption, "FASTER", "PLUS RAPIDE", "MÁS RÁPIDO", "SCHNELLER", "SNELLER", "PIÙ VELOCE", "MAIS RÁPIDO", "DAHA HIZLI", "高速", "加速"),
+		SNORKELER_TEXT_ROW(VenueIndoor,"INDOOR POOL", "PISCINE COUVERTE", "PISCINA CUBIERTA", "HALLENBAD", "BINNENBAD", "PISCINA COPERTA", "PISCINA COBERTA", "KAPALI HAVUZ", "屋内プール", "室内泳池"),
+		SNORKELER_TEXT_ROW(VenueOutdoor, "OUTDOOR POOL", "PISCINE EXTÉRIEURE", "PISCINA EXTERIOR", "FREIBAD", "BUITENBAD", "PISCINA ALL’APERTO", "PISCINA AO AR LIVRE", "AÇIK HAVUZ", "屋外プール", "露天泳池"),
+		SNORKELER_TEXT_ROW(VenueBeach, "BEACH POOL", "PISCINE DE PLAGE", "PISCINA DE PLAYA", "STRANDBAD", "STRANDBAD", "PISCINA IN SPIAGGIA", "PISCINA NA PRAIA", "PLAJ HAVUZU", "ビーチプール", "海滩泳池"),
+		SNORKELER_TEXT_ROW(VenueIndoorShort, "Indoor pool", "Piscine couverte", "Piscina cubierta", "Hallenbad", "Binnenbad", "Piscina coperta", "Piscina coberta", "Kapalı havuz", "屋内プール", "室内泳池"),
+		SNORKELER_TEXT_ROW(VenueOutdoorShort, "Outdoor pool", "Piscine extérieure", "Piscina exterior", "Freibad", "Buitenbad", "Piscina all’aperto", "Piscina ao ar livre", "Açık havuz", "屋外プール", "露天泳池"),
+		SNORKELER_TEXT_ROW(VenueBeachShort, "Beach pool", "Piscine de plage", "Piscina de playa", "Strandbad", "Strandbad", "Piscina in spiaggia", "Piscina na praia", "Plaj havuzu", "ビーチプール", "海滩泳池"),
+		SNORKELER_TEXT_ROW(VenueIndoorDetail, "Covered hall, soft light", "Salle couverte, lumière douce", "Recinto cubierto, luz suave", "Überdachte Halle, sanftes Licht", "Overdekte hal, zacht licht", "Sala coperta, luce morbida", "Ginásio coberto, luz suave", "Kapalı salon, yumuşak ışık", "屋根付きホール、やわらかな光", "室内场馆，光线柔和"),
+		SNORKELER_TEXT_ROW(VenueOutdoorDetail, "Open air, grass and sky", "Plein air, pelouse et ciel", "Al aire libre, césped y cielo", "Freiluft, Rasen und Himmel", "Buitenlucht, gras en lucht", "All’aperto, prato e cielo", "Ao ar livre, grama e céu", "Açık hava, çim ve gökyüzü", "青空と芝生", "露天，草地和蓝天"),
+		SNORKELER_TEXT_ROW(VenueBeachDetail, "Sand, palms and the sea", "Sable, palmiers et mer", "Arena, palmeras y mar", "Sand, Palmen und Meer", "Zand, palmen en zee", "Sabbia, palme e mare", "Areia, coqueiros e mar", "Kum, palmiye ve deniz", "砂浜、ヤシの木、海", "沙滩、棕榈和大海"),
+
+		// ---- LANGUAGE page ------------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(LanguageKeys, "Keys: 1-9 and 0 pick a language, BackSpace back", "Touches : 1-9 et 0 choisissent la langue, Retour arrière pour revenir", "Teclas: 1-9 y 0 eligen el idioma, Retroceso para volver", "Tasten: 1-9 und 0 wählen die Sprache, Rücktaste zurück", "Toetsen: 1-9 en 0 kiezen een taal, Backspace terug", "Tasti: 1-9 e 0 scelgono la lingua, Backspace indietro", "Teclas: 1-9 e 0 escolhem o idioma, Backspace volta", "Tuşlar: 1-9 ve 0 dil seçer, Backspace geri", "キー: 1-9と0で言語を選択、BackSpaceで戻る", "按键：1-9 和 0 选择语言，BackSpace 返回"),
+		SNORKELER_TEXT_ROW(LanguageFollowingDevice, "Using your device’s language until you pick one", "Langue de l’appareil tant que vous n’en choisissez pas", "Se usa el idioma del dispositivo hasta que elijas uno", "Die Gerätesprache gilt, bis du eine wählst", "De taal van je apparaat geldt tot je er een kiest", "Si usa la lingua del dispositivo finché non ne scegli una", "O idioma do aparelho vale até você escolher um", "Sen seçene kadar cihazın dili kullanılır", "選ぶまでは端末の言語を使います", "选择之前使用设备语言"),
+
+		// ---- PLAYER page --------------------------------------------------------------------------
+		SNORKELER_TEXT_ROW(PlayerKeys, "Keys: 1 body, 2 stick hand, 3 next position, 0 back", "Touches : 1 corps, 2 main de la crosse, 3 poste suivant, 0 retour", "Teclas: 1 cuerpo, 2 mano del stick, 3 siguiente posición, 0 volver", "Tasten: 1 Körper, 2 Schlägerhand, 3 nächste Position, 0 zurück", "Toetsen: 1 lichaam, 2 stickhand, 3 volgende positie, 0 terug", "Tasti: 1 corpo, 2 mano della stecca, 3 ruolo successivo, 0 indietro", "Teclas: 1 corpo, 2 mão do taco, 3 próxima posição, 0 voltar", "Tuşlar: 1 beden, 2 sopa eli, 3 sonraki mevki, 0 geri", "キー: 1 体型、2 利き手、3 次のポジション、0 戻る", "按键：1 体型，2 持杆手，3 下一个位置，0 返回"),
+		SNORKELER_TEXT_ROW(PlayerBody, "BODY", "CORPS", "CUERPO", "KÖRPER", "LICHAAM", "CORPO", "CORPO", "BEDEN", "体型", "体型"),
+		SNORKELER_TEXT_ROW(PlayerStickHand, "STICK HAND", "MAIN DE LA CROSSE", "MANO DEL STICK", "SCHLÄGERHAND", "STICKHAND", "MANO DELLA STECCA", "MÃO DO TACO", "SOPA ELİ", "スティックを持つ手", "持杆手"),
+		SNORKELER_TEXT_ROW(BodyMale, "MALE", "HOMME", "HOMBRE", "MANN", "MAN", "UOMO", "HOMEM", "ERKEK", "男性", "男"),
+		SNORKELER_TEXT_ROW(BodyFemale, "FEMALE", "FEMME", "MUJER", "FRAU", "VROUW", "DONNA", "MULHER", "KADIN", "女性", "女"),
+		SNORKELER_TEXT_ROW(BodyMaleShort, "Male", "Homme", "Hombre", "Mann", "Man", "Uomo", "Homem", "Erkek", "男性", "男"),
+		SNORKELER_TEXT_ROW(BodyFemaleShort, "Female", "Femme", "Mujer", "Frau", "Vrouw", "Donna", "Mulher", "Kadın", "女性", "女"),
+		SNORKELER_TEXT_ROW(BodyMaleDetail, "Jammers", "Jammer", "Jammer", "Jammer", "Jammer", "Jammer", "Bermuda de natação", "Jammer mayo", "ジャマー", "及膝泳裤"),
+		SNORKELER_TEXT_ROW(BodyFemaleDetail, "One-piece suit", "Maillot une pièce", "Bañador de una pieza", "Badeanzug", "Badpak", "Costume intero", "Maiô", "Tek parça mayo", "ワンピース水着", "连体泳衣"),
+		SNORKELER_TEXT_ROW(HandRight, "RIGHT-HANDED", "DROITIER", "DIESTRO", "RECHTSHÄNDER", "RECHTSHANDIG", "DESTRORSO", "DESTRO", "SAĞ EL", "右利き", "右手"),
+		SNORKELER_TEXT_ROW(HandLeft, "LEFT-HANDED", "GAUCHER", "ZURDO", "LINKSHÄNDER", "LINKSHANDIG", "MANCINO", "CANHOTO", "SOL EL", "左利き", "左手"),
+		SNORKELER_TEXT_ROW(HandRightShort, "right-handed", "droitier", "diestro", "Rechtshänder", "rechtshandig", "destrorso", "destro", "sağ el", "右利き", "右手持杆"),
+		SNORKELER_TEXT_ROW(HandLeftShort, "left-handed", "gaucher", "zurdo", "Linkshänder", "linkshandig", "mancino", "canhoto", "sol el", "左利き", "左手持杆"),
+		SNORKELER_TEXT_ROW(HandRightDetail, "Stick in the right hand", "Crosse dans la main droite", "Stick en la mano derecha", "Schläger in der rechten Hand", "Stick in de rechterhand", "Stecca nella mano destra", "Taco na mão direita", "Sopa sağ elde", "スティックは右手", "右手持球杆"),
+		SNORKELER_TEXT_ROW(HandLeftDetail, "Stick in the left hand", "Crosse dans la main gauche", "Stick en la mano izquierda", "Schläger in der linken Hand", "Stick in de linkerhand", "Stecca nella mano sinistra", "Taco na mão esquerda", "Sopa sol elde", "スティックは左手", "左手持球杆"),
+		SNORKELER_TEXT_ROW(PlayerPreferredPosition, "PREFERRED POSITION", "POSTE PRÉFÉRÉ", "POSICIÓN PREFERIDA", "WUNSCHPOSITION", "VOORKEURSPOSITIE", "RUOLO PREFERITO", "POSIÇÃO PREFERIDA", "TERCİH EDİLEN MEVKİ", "希望ポジション", "偏好位置"),
+		SNORKELER_TEXT_ROW(PlayerNoTeamInFreeSwim, "No team in free swim", "Pas d’équipe en jeu libre", "Sin equipo en juego libre", "Kein Team im freien Spiel", "Geen team bij vrij spel", "Nessuna squadra nel gioco libero", "Sem time no jogo livre", "Serbest oyunda takım yok", "フリープレーではチームなし", "自由练习中没有队伍"),
+		SNORKELER_TEXT_ROW(PlayerTeamPlays, "Your team plays {0}", "Votre équipe joue en {0}", "Tu equipo juega con {0}", "Dein Team spielt {0}", "Je team speelt {0}", "La tua squadra gioca col {0}", "Seu time joga no {0}", "Takımın {0} dizilişiyle oynuyor", "チームのフォーメーションは {0}", "你的球队使用 {0} 阵型"),
+		SNORKELER_TEXT_ROW(PlayerPlays, "Plays {0}", "Joue {0}", "Juega de {0}", "Spielt {0}", "Speelt {0}", "Gioca {0}", "Joga de {0}", "{0} oynar", "{0} でプレー", "担任 {0}"),
+		SNORKELER_TEXT_ROW(PositionAny, "ANY", "INDIFFÉRENT", "CUALQUIERA", "EGAL", "GEEN VOORKEUR", "QUALSIASI", "QUALQUER", "FARK ETMEZ", "指定なし", "不限"),
+		SNORKELER_TEXT_ROW(PositionForward, "FORWARD", "AVANT", "DELANTERO", "STÜRMER", "AANVALLER", "ATTACCANTE", "ATACANTE", "FORVET", "フォワード", "前锋"),
+		SNORKELER_TEXT_ROW(PositionWing, "WING", "AILIER", "ALA", "FLÜGEL", "VLEUGEL", "ALA", "ALA", "KANAT", "ウイング", "边锋"),
+		SNORKELER_TEXT_ROW(PositionCentre, "CENTRE", "CENTRE", "CENTRO", "MITTE", "MIDDEN", "CENTRO", "CENTRO", "ORTA", "センター", "中场"),
+		SNORKELER_TEXT_ROW(PositionBack, "BACK", "ARRIÈRE", "DEFENSA", "VERTEIDIGER", "VERDEDIGER", "DIFENSORE", "DEFESA", "DEFANS", "バック", "后卫"),
+		SNORKELER_TEXT_ROW(PositionAnyShort, "any position", "poste indifférent", "cualquier posición", "beliebige Position", "geen voorkeurspositie", "ruolo qualsiasi", "qualquer posição", "mevki fark etmez", "ポジション指定なし", "位置不限"),
+		SNORKELER_TEXT_ROW(PositionForwardShort, "forward", "avant", "delantero", "Stürmer", "aanvaller", "attaccante", "atacante", "forvet", "フォワード", "前锋"),
+		SNORKELER_TEXT_ROW(PositionWingShort, "wing", "ailier", "ala", "Flügel", "vleugel", "ala", "ala", "kanat", "ウイング", "边锋"),
+		SNORKELER_TEXT_ROW(PositionCentreShort, "centre", "centre", "centro", "Mitte", "midden", "centro", "centro", "orta", "センター", "中场"),
+		SNORKELER_TEXT_ROW(PositionBackShort, "back", "arrière", "defensa", "Verteidiger", "verdediger", "difensore", "defesa", "defans", "バック", "后卫"),
+		SNORKELER_TEXT_ROW(PositionAnyDetail, "First free slot", "Première place libre", "Primer puesto libre", "Erster freier Platz", "Eerste vrije plek", "Primo posto libero", "Primeira vaga livre", "İlk boş yer", "最初の空き枠", "第一个空位"),
+		SNORKELER_TEXT_ROW(PositionForwardDetail, "CF, else LF", "CF, sinon LF", "CF, si no LF", "CF, sonst LF", "CF, anders LF", "CF, altrimenti LF", "CF, senão LF", "CF, olmazsa LF", "CF、なければ LF", "CF，否则 LF"),
+		SNORKELER_TEXT_ROW(PositionWingDetail, "LW / RW, else LF", "LW / RW, sinon LF", "LW / RW, si no LF", "LW / RW, sonst LF", "LW / RW, anders LF", "LW / RW, altrimenti LF", "LW / RW, senão LF", "LW / RW, olmazsa LF", "LW / RW、なければ LF", "LW / RW，否则 LF"),
+		SNORKELER_TEXT_ROW(PositionCentreDetail, "C, else CB / FB / RW", "C, sinon CB / FB / RW", "C, si no CB / FB / RW", "C, sonst CB / FB / RW", "C, anders CB / FB / RW", "C, altrimenti CB / FB / RW", "C, senão CB / FB / RW", "C, olmazsa CB / FB / RW", "C、なければ CB / FB / RW", "C，否则 CB / FB / RW"),
+		SNORKELER_TEXT_ROW(PositionBackDetail, "CB, else FB / RB", "CB, sinon FB / RB", "CB, si no FB / RB", "CB, sonst FB / RB", "CB, anders FB / RB", "CB, altrimenti FB / RB", "CB, senão FB / RB", "CB, olmazsa FB / RB", "CB、なければ FB / RB", "CB，否则 FB / RB"),
+		SNORKELER_TEXT_ROW(PlayerSkills, "YOUR SKILLS THIS GAME", "VOS APTITUDES POUR CETTE PARTIE", "TUS HABILIDADES EN ESTA PARTIDA", "DEINE WERTE IN DIESEM SPIEL", "JE VAARDIGHEDEN DIT SPEL", "LE TUE ABILITÀ IN QUESTA PARTITA", "SUAS HABILIDADES NESTE JOGO", "BU OYUNDAKİ YETENEKLERİN", "このゲームでの能力", "本场比赛能力"),
+		SNORKELER_TEXT_ROW(StatSwim, "SWIM", "NAGE", "NADO", "SCHWIMMEN", "ZWEMMEN", "NUOTO", "NADO", "YÜZME", "泳ぎ", "游速"),
+		SNORKELER_TEXT_ROW(StatSprint, "SPRINT", "SPRINT", "SPRINT", "SPRINT", "SPRINT", "SCATTO", "ARRANCADA", "SPRİNT", "ダッシュ", "冲刺"),
+		SNORKELER_TEXT_ROW(StatFlick, "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FLICK", "FIRLATMA", "フリック", "挑射"),
+		SNORKELER_TEXT_ROW(StatBump, "BUMP", "POUSSÉE", "EMPUJE", "STOSS", "DUW", "SPINTA", "EMPURRÃO", "İTME", "プッシュ", "推球"),
+		SNORKELER_TEXT_ROW(StatBreathHold, "BREATH HOLD", "APNÉE", "APNEA", "APNOE", "ADEM INHOUDEN", "APNEA", "APNEIA", "NEFES TUTMA", "息止め", "憋气"),
+		SNORKELER_TEXT_ROW(StatRecovery, "RECOVERY", "RÉCUPÉRATION", "RECUPERACIÓN", "ERHOLUNG", "HERSTEL", "RECUPERO", "RECUPERAÇÃO", "TOPARLANMA", "回復", "恢复"),
+	};
+
+	#undef SNORKELER_TEXT_ROW
+
+	constexpr bool SnorkelerTextRowsInOrder()
+	{
+		for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(SnorkelerTextRows)); ++Index)
+		{
+			if (static_cast<int32>(SnorkelerTextRows[Index].Id) != Index) { return false; }
+		}
+		return true;
+	}
+	static_assert(static_cast<int32>(UE_ARRAY_COUNT(SnorkelerTextRows)) == static_cast<int32>(ESnorkelerText::Count),
+		"SnorkelerTextRows needs exactly one row per ESnorkelerText");
+	static_assert(SnorkelerTextRowsInOrder(), "SnorkelerTextRows must list the rows in ESnorkelerText order");
+
+	constexpr const TCHAR* SnorkelerLanguageCodes[] =
+	{
+		TEXT("en"), TEXT("fr"), TEXT("es"), TEXT("de"), TEXT("nl"), TEXT("it"), TEXT("pt"), TEXT("tr"), TEXT("ja"), TEXT("zh-Hans"),
+	};
+	static_assert(UE_ARRAY_COUNT(SnorkelerLanguageCodes) == SnorkelerLanguageCount, "one code per ESnorkelerLanguage");
+
+	constexpr const TCHAR* SnorkelerNativeLabels[] =
+	{
+		TEXT("ENGLISH"), TEXT("FRANÇAIS"), TEXT("ESPAÑOL"), TEXT("DEUTSCH"), TEXT("NEDERLANDS"), TEXT("ITALIANO"),
+		TEXT("PORTUGUÊS"), TEXT("TÜRKÇE"), TEXT("日本語"), TEXT("简体中文"),
+	};
+	static_assert(UE_ARRAY_COUNT(SnorkelerNativeLabels) == SnorkelerLanguageCount, "one native label per ESnorkelerLanguage");
+
+	/** [Of][In]: each language (row) named in each language (column), columns in ESnorkelerLanguage order. */
+	constexpr const TCHAR* SnorkelerLanguageNames[SnorkelerLanguageCount][SnorkelerLanguageCount] =
+	{
+		{ TEXT("English"), TEXT("Anglais"), TEXT("Inglés"), TEXT("Englisch"), TEXT("Engels"), TEXT("Inglese"), TEXT("Inglês"), TEXT("İngilizce"), TEXT("英語"), TEXT("英语") },
+		{ TEXT("French"), TEXT("Français"), TEXT("Francés"), TEXT("Französisch"), TEXT("Frans"), TEXT("Francese"), TEXT("Francês"), TEXT("Fransızca"), TEXT("フランス語"), TEXT("法语") },
+		{ TEXT("Spanish"), TEXT("Espagnol"), TEXT("Español"), TEXT("Spanisch"), TEXT("Spaans"), TEXT("Spagnolo"), TEXT("Espanhol"), TEXT("İspanyolca"), TEXT("スペイン語"), TEXT("西班牙语") },
+		{ TEXT("German"), TEXT("Allemand"), TEXT("Alemán"), TEXT("Deutsch"), TEXT("Duits"), TEXT("Tedesco"), TEXT("Alemão"), TEXT("Almanca"), TEXT("ドイツ語"), TEXT("德语") },
+		{ TEXT("Dutch"), TEXT("Néerlandais"), TEXT("Neerlandés"), TEXT("Niederländisch"), TEXT("Nederlands"), TEXT("Olandese"), TEXT("Holandês"), TEXT("Felemenkçe"), TEXT("オランダ語"), TEXT("荷兰语") },
+		{ TEXT("Italian"), TEXT("Italien"), TEXT("Italiano"), TEXT("Italienisch"), TEXT("Italiaans"), TEXT("Italiano"), TEXT("Italiano"), TEXT("İtalyanca"), TEXT("イタリア語"), TEXT("意大利语") },
+		{ TEXT("Portuguese"), TEXT("Portugais"), TEXT("Portugués"), TEXT("Portugiesisch"), TEXT("Portugees"), TEXT("Portoghese"), TEXT("Português"), TEXT("Portekizce"), TEXT("ポルトガル語"), TEXT("葡萄牙语") },
+		{ TEXT("Turkish"), TEXT("Turc"), TEXT("Turco"), TEXT("Türkisch"), TEXT("Turks"), TEXT("Turco"), TEXT("Turco"), TEXT("Türkçe"), TEXT("トルコ語"), TEXT("土耳其语") },
+		{ TEXT("Japanese"), TEXT("Japonais"), TEXT("Japonés"), TEXT("Japanisch"), TEXT("Japans"), TEXT("Giapponese"), TEXT("Japonês"), TEXT("Japonca"), TEXT("日本語"), TEXT("日语") },
+		{ TEXT("Chinese (Simplified)"), TEXT("Chinois simplifié"), TEXT("Chino simplificado"), TEXT("Chinesisch (vereinfacht)"), TEXT("Chinees (vereenvoudigd)"), TEXT("Cinese semplificato"), TEXT("Chinês simplificado"), TEXT("Basitleştirilmiş Çince"), TEXT("中国語（簡体字）"), TEXT("简体中文") },
+	};
+
+	/** The language in use, loaded on first use: strings are looked up every frame, the ini is not. */
+	struct FSnorkelerLanguageState
+	{
+		bool bLoaded = false;
+		bool bChosen = false;
+		ESnorkelerLanguage Language = ESnorkelerLanguage::English;
+	};
+
+	FSnorkelerLanguageState& SnorkelerLanguageState()
+	{
+		static FSnorkelerLanguageState State;
+		return State;
+	}
+
+	int32 SnorkelerLanguageColumn(ESnorkelerLanguage Language)
+	{
+		const int32 Column = static_cast<int32>(Language);
+		return (Column >= 0 && Column < SnorkelerLanguageCount) ? Column : 0;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Setting
+// ---------------------------------------------------------------------------
+ESnorkelerLanguage USnorkelerLocalization::GetLanguage()
+{
+	FSnorkelerLanguageState& State = SnorkelerLanguageState();
+	if (!State.bLoaded)
+	{
+		State.bLoaded = true;
+		FString Saved;
+		ESnorkelerLanguage Parsed = ESnorkelerLanguage::English;
+		// An empty value is what FollowDeviceLanguage writes.
+		if (GConfig && GConfig->GetString(SnorkelerLocalizationSection, SnorkelerLocalizationKey, Saved, GGameUserSettingsIni)
+			&& ParseLanguage(Saved, Parsed))
+		{
+			State.bChosen = true;
+			State.Language = Parsed;
+		}
+		else
+		{
+			State.Language = GetDeviceLanguage();
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("[Language] %s (%s; device reports '%s')"), GetLanguageCode(State.Language),
+			State.bChosen ? TEXT("chosen") : TEXT("following the device"), *FPlatformMisc::GetDefaultLanguage());
+	}
+	return State.Language;
+}
+
+bool USnorkelerLocalization::HasChosenLanguage()
+{
+	GetLanguage();
+	return SnorkelerLanguageState().bChosen;
+}
+
+void USnorkelerLocalization::SetLanguage(ESnorkelerLanguage NewLanguage)
+{
+	if (NewLanguage >= ESnorkelerLanguage::Count) { return; }
+	FSnorkelerLanguageState& State = SnorkelerLanguageState();
+	State.bLoaded = true;
+	State.bChosen = true;
+	State.Language = NewLanguage;
+	if (GConfig)
+	{
+		// Same file and the same flush-at-once rule as the venue and the player profile.
+		GConfig->SetString(SnorkelerLocalizationSection, SnorkelerLocalizationKey, GetLanguageCode(NewLanguage), GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("[Language] %s (chosen)"), GetLanguageCode(NewLanguage));
+}
+
+void USnorkelerLocalization::FollowDeviceLanguage()
+{
+	FSnorkelerLanguageState& State = SnorkelerLanguageState();
+	State.bLoaded = true;
+	State.bChosen = false;
+	State.Language = GetDeviceLanguage();
+	if (GConfig)
+	{
+		GConfig->SetString(SnorkelerLocalizationSection, SnorkelerLocalizationKey, TEXT(""), GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("[Language] %s (following the device)"), GetLanguageCode(State.Language));
+}
+
+ESnorkelerLanguage USnorkelerLocalization::GetDeviceLanguage()
+{
+	// On iOS this is the first entry of the user's preferred languages (CFLocaleCopyPreferredLanguages),
+	// e.g. "es-CO" or "zh-Hans-CN"; on Windows the user's UI language.
+	ESnorkelerLanguage Detected = ESnorkelerLanguage::English;
+	return LanguageFromCultureCode(FPlatformMisc::GetDefaultLanguage(), Detected) ? Detected : ESnorkelerLanguage::English;
+}
+
+// ---------------------------------------------------------------------------
+// Strings
+// ---------------------------------------------------------------------------
+const TCHAR* USnorkelerLocalization::Get(ESnorkelerText Id)
+{
+	return Get(Id, GetLanguage());
+}
+
+const TCHAR* USnorkelerLocalization::Get(ESnorkelerText Id, ESnorkelerLanguage InLanguage)
+{
+	const int32 Row = static_cast<int32>(Id);
+	if (Row < 0 || Row >= static_cast<int32>(ESnorkelerText::Count)) { return TEXT(""); }
+	return SnorkelerTextRows[Row].Text[SnorkelerLanguageColumn(InLanguage)];
+}
+
+FString USnorkelerLocalization::Format(ESnorkelerText Id, const FStringFormatOrderedArguments& Args)
+{
+	return FString::Format(Get(Id), Args);
+}
+
+const TCHAR* USnorkelerLocalization::GetLanguageCode(ESnorkelerLanguage Language)
+{
+	return SnorkelerLanguageCodes[SnorkelerLanguageColumn(Language)];
+}
+
+const TCHAR* USnorkelerLocalization::GetNativeLabel(ESnorkelerLanguage Language)
+{
+	return SnorkelerNativeLabels[SnorkelerLanguageColumn(Language)];
+}
+
+const TCHAR* USnorkelerLocalization::GetLanguageName(ESnorkelerLanguage Of, ESnorkelerLanguage In)
+{
+	return SnorkelerLanguageNames[SnorkelerLanguageColumn(Of)][SnorkelerLanguageColumn(In)];
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+bool USnorkelerLocalization::ParseLanguage(const FString& Text, ESnorkelerLanguage& OutLanguage)
+{
+	const FString Wanted = Text.TrimStartAndEnd();
+	if (Wanted.IsEmpty()) { return false; }
+
+	const UEnum* const LanguageEnum = StaticEnum<ESnorkelerLanguage>();
+	for (int32 Index = 0; Index < SnorkelerLanguageCount; ++Index)
+	{
+		const ESnorkelerLanguage Candidate = static_cast<ESnorkelerLanguage>(Index);
+		const bool bToken = LanguageEnum && LanguageEnum->GetNameStringByValue(Index).Equals(Wanted, ESearchCase::IgnoreCase);
+		if (bToken
+			|| Wanted.Equals(GetLanguageCode(Candidate), ESearchCase::IgnoreCase)
+			|| Wanted.Equals(GetLanguageName(Candidate, ESnorkelerLanguage::English), ESearchCase::IgnoreCase)
+			|| Wanted.Equals(GetLanguageName(Candidate, Candidate), ESearchCase::IgnoreCase)
+			|| Wanted.Equals(GetNativeLabel(Candidate), ESearchCase::IgnoreCase))
+		{
+			OutLanguage = Candidate;
+			return true;
+		}
+	}
+	if (Wanted.Equals(TEXT("chinese"), ESearchCase::IgnoreCase))
+	{
+		OutLanguage = ESnorkelerLanguage::ChineseSimplified;
+		return true;
+	}
+	return LanguageFromCultureCode(Wanted, OutLanguage);
+}
+
+bool USnorkelerLocalization::LanguageFromCultureCode(const FString& CultureCode, ESnorkelerLanguage& OutLanguage)
+{
+	// "es-CO", "pt_BR", "zh-Hant-TW", "en_US.UTF-8": only the primary subtag decides. Every Chinese variant
+	// maps to Simplified Chinese, the only Chinese the game has, which a Traditional reader can follow far
+	// better than English.
+	FString Primary = CultureCode.TrimStartAndEnd();
+	int32 Cut = INDEX_NONE;
+	for (const TCHAR Separator : { TCHAR('-'), TCHAR('_'), TCHAR('.'), TCHAR('@') })
+	{
+		if (Primary.FindChar(Separator, Cut)) { Primary.LeftInline(Cut); }
+	}
+	if (Primary.IsEmpty()) { return false; }
+
+	for (int32 Index = 0; Index < SnorkelerLanguageCount; ++Index)
+	{
+		FString CodePrimary = SnorkelerLanguageCodes[Index];
+		if (CodePrimary.FindChar(TCHAR('-'), Cut)) { CodePrimary.LeftInline(Cut); }
+		if (CodePrimary.Equals(Primary, ESearchCase::IgnoreCase))
+		{
+			OutLanguage = static_cast<ESnorkelerLanguage>(Index);
+			return true;
+		}
+	}
+	return false;
+}

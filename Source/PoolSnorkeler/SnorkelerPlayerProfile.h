@@ -66,8 +66,12 @@ public:
 	static float GetGameSpeedStep() { return 0.05f; }
 	/** Clamped to the range and snapped to GetGameSpeedStep(). */
 	static float SanitizeGameSpeed(float Speed);
-	/** "slow motion" below 1, "normal" at 1, "faster" above. */
+	/** "slow motion" below 1, "normal" at 1, "faster" above, in English (logs, console). */
 	static const TCHAR* GetGameSpeedWord(float Speed);
+	/** The same word in the current language for the GAME SPEED slider, and in capitals for the in-game
+	    score caption (empty at normal speed). */
+	static const TCHAR* GetGameSpeedLabel(float Speed);
+	static const TCHAR* GetGameSpeedCaption(float Speed);
 
 	/** Pushes all three persisted choices onto Pawn (the human). Called by the pawn's BeginPlay and by
 	    the game mode on every ResetMatch; safe to call again at any time. */
@@ -79,10 +83,14 @@ public:
 	static bool GetResolvedPosition(const UObject* WorldContextObject, EUwhPosition& OutPosition, EUwhFormation& OutFormation);
 
 	// ---- menu text --------------------------------------------------------------------------------
-	/** Tile label: "MALE", "LEFT-HANDED", "FORWARD" ... (the UENUM display names). */
+	// All menu text is in the current language (SnorkelerLocalization.h).
+	/** Tile label: "MALE", "LEFT-HANDED", "FORWARD" ... */
 	static FString GetBodyTypeLabel(ESnorkelerBodyType Value);
 	static FString GetHandednessLabel(ESnorkelerHandedness Value);
 	static FString GetPreferredPositionLabel(EUwhPreferredPosition Value);
+	/** Second line of a body tile ("Jammers") and of a stick-hand tile ("Stick in the left hand"). */
+	static const TCHAR* GetBodyTypeDetail(ESnorkelerBodyType Value);
+	static const TCHAR* GetHandednessDetail(ESnorkelerHandedness Value);
 	/** Short second line for a preferred-position tile ("CF, else LF / RF"). */
 	static const TCHAR* GetPreferredPositionDetail(EUwhPreferredPosition Value);
 	/** Formation tile label ("2-3-1") and its line-up for the second line ("LF RF | LW C RW | FB"). */
@@ -91,10 +99,10 @@ public:
 	/** How many formations there are (EUwhFormation has no Count entry). */
 	static int32 GetFormationCount() { return static_cast<int32>(EUwhFormation::F_2_2_2) + 1; }
 	static bool ParsePreferredFormation(const FString& Text, EUwhFormation& Out);
-	/** One-line summary for the home page's SETTINGS tile: "female, left-handed, back". */
+	/** One-line summary for the home page's PLAYER row: "Female, left-handed, back". */
 	static FString GetSummary();
 
-	// ---- parsing (console commands, the ini) ------------------------------------------------------
+	// ---- parsing (console commands, the ini; English labels in every language) --------------------
 	static bool ParseBodyType(const FString& Text, ESnorkelerBodyType& Out);
 	static bool ParseHandedness(const FString& Text, ESnorkelerHandedness& Out);
 	static bool ParsePreferredPosition(const FString& Text, EUwhPreferredPosition& Out);
