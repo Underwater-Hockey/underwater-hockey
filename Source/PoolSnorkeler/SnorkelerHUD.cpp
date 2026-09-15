@@ -3,6 +3,7 @@
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerPlayerController.h"
+#include "SnorkelerPlayerProfile.h"
 #include "SnorkelerVenue.h"
 #include "BreathComponent.h"
 #include "UwhTypes.h"
@@ -175,10 +176,19 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 	CursorX += BlackW + Spacing;
 	DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, false, !bPlayerIsWhite);
 
-	// The game being played, as a caption under the plate.
-	if (GM.HasChosenSetup())
+	// The game being played, as a caption under the plate, plus the game speed whenever it is not normal
+	// ("3 v 3   SLOW MOTION x0.50"), so a slowed match never looks like a stutter.
+	const float GameSpeed = USnorkelerPlayerProfile::GetGameSpeed();
+	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f);
+	if (GM.HasChosenSetup() || bOffSpeed)
 	{
-		DrawUiText(SnorkelerHudSetupLabel(GM.GetSetup()), Canvas->ClipX * 0.5f, PlateTop + PlateH + Pt(10.f), 11.f, true,
+		FString Caption = GM.HasChosenSetup() ? FString(SnorkelerHudSetupLabel(GM.GetSetup())) : FString();
+		if (bOffSpeed)
+		{
+			Caption += FString::Printf(TEXT("%s%s x%.2f"), Caption.IsEmpty() ? TEXT("") : TEXT("   "),
+				*FString(USnorkelerPlayerProfile::GetGameSpeedWord(GameSpeed)).ToUpper(), GameSpeed);
+		}
+		DrawUiText(Caption, Canvas->ClipX * 0.5f, PlateTop + PlateH + Pt(10.f), 11.f, true,
 			SnorkelerHudFade(UiTextColor, 0.9f), 0.5f, 0.5f, true);
 	}
 }
@@ -804,6 +814,65 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 		const float GroupLeft = CentreX - (Pt(5.f) + Pt(8.f) + LabelW) * 0.5f;
 		DrawChevron(FVector2D(GroupLeft + Pt(2.5f), CentreY), FVector2D(-1.0, 0.0), Pt(4.5f), Pt(2.f), UiTextColor);
 		DrawUiText(Item.Label, GroupLeft + Pt(13.f), CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::Slider:
+	{
+		// GAME SPEED over the value ("x0.50 slow motion") on the left, then the track: filled in the accent
+		// between x1 and the value, a labelled mark every SliderMarkStep, the thumb on top.
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiTileColor);
+		const float Inset = Pt(14.f);
+		const float TrackLeft = Item.SliderTrackLeft - static_cast<float>(CanvasOrigin.X);
+		const float TrackRight = Item.SliderTrackRight - static_cast<float>(CanvasOrigin.X);
+		DrawUiText(Item.Label, ItemLeft + Inset, CentreY - Pt(10.f), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+		const FVector2D ValueSize = DrawUiText(FString::Printf(TEXT("x%.2f"), Item.SliderValue), ItemLeft + Inset, CentreY + Pt(8.f), 17.f, true,
+			Item.bCurrent ? UiAccentColor : UiTextColor, 0.f, 0.5f);
+		const float WordLeft = ItemLeft + Inset + static_cast<float>(ValueSize.X) + Pt(6.f);
+		const float WordW = TrackLeft - Pt(22.f) - WordLeft;
+		if (WordW > Pt(20.f))
+		{
+			DrawUiText(FitUiText(Item.Detail, 13.f, false, WordW), WordLeft, CentreY + Pt(9.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+
+		if (TrackRight > TrackLeft)
+		{
+			const float Range = FMath::Max(Item.SliderMax - Item.SliderMin, KINDA_SMALL_NUMBER);
+			auto TrackX = [&Item, Range, TrackLeft, TrackRight](float Value)
+			{
+				return FMath::Lerp(TrackLeft, TrackRight, FMath::Clamp((Value - Item.SliderMin) / Range, 0.f, 1.f));
+			};
+			const float TrackY = CentreY - Pt(6.f);
+			const float TrackThickness = Pt(4.f);
+			DrawPlate(TrackLeft, TrackY - TrackThickness * 0.5f, TrackRight - TrackLeft, TrackThickness, TrackThickness * 0.5f,
+				SnorkelerHudFade(UiSecondaryTextColor, 0.35f));
+			const float NormalX = TrackX(1.f);
+			const float ThumbX = TrackX(Item.SliderValue);
+			if (FMath::Abs(ThumbX - NormalX) > 1.f)
+			{
+				DrawPlate(FMath::Min(ThumbX, NormalX), TrackY - TrackThickness * 0.5f, FMath::Abs(ThumbX - NormalX), TrackThickness,
+					TrackThickness * 0.5f, UiAccentColor);
+			}
+			if (Item.SliderMarkStep > 0.f)
+			{
+				const int32 MarkCount = FMath::FloorToInt(Range / Item.SliderMarkStep + 0.001f);
+				for (int32 Mark = 0; Mark <= MarkCount; ++Mark)
+				{
+					const float MarkValue = Item.SliderMin + Mark * Item.SliderMarkStep;
+					const float MarkX = TrackX(MarkValue);
+					const bool bNormalMark = FMath::IsNearlyEqual(MarkValue, 1.f, 0.001f);
+					const FLinearColor MarkColor = bNormalMark ? UiTextColor : UiSecondaryTextColor;
+					DrawDisc(FVector2D(MarkX, TrackY), Pt(bNormalMark ? 3.f : 2.f), MarkColor);
+					DrawUiText(bNormalMark ? FString(TEXT("x1")) : FString::Printf(TEXT("x%.2f"), MarkValue),
+						MarkX, CentreY + Pt(14.f), 11.f, bNormalMark, MarkColor, 0.5f, 0.5f);
+				}
+			}
+			DrawDisc(FVector2D(ThumbX, TrackY), Pt(9.f), UiTextColor);
+			if (Item.bCurrent)
+			{
+				DrawRing(FVector2D(ThumbX, TrackY), Pt(9.f), Pt(2.f), UiAccentColor);
+			}
+		}
 		break;
 	}
 
