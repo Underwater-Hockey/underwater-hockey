@@ -306,6 +306,112 @@ FRotator ASnorkelerCharacter::ToHandSide(const FRotator& RightHanded) const
 	return IsLeftHanded() ? FRotator(RightHanded.Pitch, -RightHanded.Yaw, -RightHanded.Roll) : RightHanded;
 }
 
+void ASnorkelerCharacter::KeepStickAboveFloor()
+{
+	if (!StickRoot || bHasSkeletalBody || bReferee || !SnorkelerMovement || !SnorkelerMovement->bHasWater) { return; }
+
+	USceneComponent* StickShoulder = nullptr;
+	USceneComponent* StickElbow = nullptr;
+	USceneComponent* StickHand = nullptr;
+	GetArmJoints(true, StickShoulder, StickElbow, StickHand);
+	if (!StickShoulder || !StickElbow || !StickHand
+		|| StickElbow->GetAttachParent() != StickShoulder || StickHand->GetAttachParent() != StickElbow
+		|| StickRoot->GetAttachParent() != StickHand || !StickShoulder->GetAttachParent())
+	{
+		return;
+	}
+	const TArray<FVector>& HullPoints = SnorkelerStickMesh::GetMK1HullPoints();
+	if (HullPoints.Num() == 0) { return; }
+
+	// The stick is ~35 cm long and held in the hand, so with the hand well clear of the floor (and of a
+	// 40 cm kerb) there is nothing to test.
+	const double BasinFloorZ = SnorkelerMovement->WaterBounds.Min.Z;
+	if (StickHand->GetComponentLocation().Z > BasinFloorZ + 120.0) { return; }
+
+	// Everything below the chest, composed by hand: the search never moves a component.
+	const FTransform ChestWorld = StickShoulder->GetAttachParent()->GetComponentTransform();
+	const FTransform ShoulderRelative = StickShoulder->GetRelativeTransform();
+	const FTransform ElbowRelative = StickElbow->GetRelativeTransform();
+	const FTransform HandRelative = StickHand->GetRelativeTransform();
+	const FTransform StickRelative = StickRoot->GetRelativeTransform();
+	// The hull is authored for the right hand; a left-hander's pusher is its mirror across the stick frame's XZ plane.
+	const double MirrorY = IsLeftHanded() ? -1.0 : 1.0;
+
+	// The extra lift is a pitch about the chest-frame axis through the shoulder. The stick arm's pose has
+	// no yaw, so this is the same as adding to the pose's own pitch (as the reach pulse does), for either hand.
+	auto LiftedShoulder = [&ShoulderRelative](double ExtraPitch)
+	{
+		FTransform Lifted = ShoulderRelative;
+		Lifted.SetRotation(FRotator(ExtraPitch, 0.0, 0.0).Quaternion() * ShoulderRelative.GetRotation());
+		return Lifted;
+	};
+	auto LowestPointAt = [&](double ExtraPitch, FVector& OutLowest)
+	{
+		const FTransform StickWorld = StickRelative * HandRelative * ElbowRelative * LiftedShoulder(ExtraPitch) * ChestWorld;
+		double LowestZ = TNumericLimits<double>::Max();
+		for (const FVector& HullPoint : HullPoints)
+		{
+			const FVector WorldPoint = StickWorld.TransformPosition(FVector(HullPoint.X, HullPoint.Y * MirrorY, HullPoint.Z));
+			if (WorldPoint.Z < LowestZ)
+			{
+				LowestZ = WorldPoint.Z;
+				OutLowest = WorldPoint;
+			}
+		}
+		return LowestZ;
+	};
+	auto LowestZAt = [&](double ExtraPitch)
+	{
+		FVector Unused;
+		return LowestPointAt(ExtraPitch, Unused);
+	};
+
+	FVector LowestPoint = FVector::ZeroVector;
+	const double RestLowestZ = LowestPointAt(0.0, LowestPoint);
+
+	// The floor under that point: the tile, a kerb top or a goal trough (WorldStatic, like the bottom
+	// snap's own probe), else the basin floor.
+	double FloorZ = BasinFloorZ;
+	if (const UWorld* World = GetWorld())
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(SnorkelerStickFloor), false, this);
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		const FVector TraceStart(LowestPoint.X, LowestPoint.Y, FMath::Max(StickHand->GetComponentLocation().Z, RestLowestZ + 60.0));
+		const FVector TraceEnd(LowestPoint.X, LowestPoint.Y, BasinFloorZ - 60.0);
+		FHitResult Hit;
+		if (World->LineTraceSingleByObjectType(Hit, TraceStart, TraceEnd, Objects, Params) && Hit.ImpactNormal.Z >= 0.7f)
+		{
+			FloorZ = Hit.ImpactPoint.Z;
+		}
+	}
+	const double TargetZ = FloorZ + FMath::Max(0.f, StickFloorClearance);
+	if (RestLowestZ >= TargetZ) { return; }
+
+	// Newton on the lowest point's height against the extra shoulder pitch, with central-difference
+	// slopes. The lowest point can hop between hull points as the arm swings, which Newton shrugs off in
+	// a step or two; the clamp keeps a degenerate pose from flinging the arm round.
+	const double MaxLift = FMath::Clamp(StickFloorMaxLift, 0.f, 120.f);
+	const double SlopeStep = 2.0;
+	double Extra = 0.0;
+	double ExtraLowestZ = RestLowestZ;
+	for (int32 Step = 0; Step < 5; ++Step)
+	{
+		const double Shortfall = TargetZ - ExtraLowestZ;
+		if (Shortfall <= 0.05 && Shortfall >= -0.5) { break; }   // resting on it, within half a centimetre
+		const double Slope = (LowestZAt(Extra + SlopeStep) - LowestZAt(Extra - SlopeStep)) / (2.0 * SlopeStep);
+		if (FMath::Abs(Slope) < 1.0e-3) { break; }   // this pitch cannot move the stick up or down here
+		Extra = FMath::Clamp(Extra + Shortfall / Slope, -MaxLift, MaxLift);
+		ExtraLowestZ = LowestZAt(Extra);
+	}
+
+	// Only ever raise it: a step that did not lift the lowest point is thrown away.
+	if (ExtraLowestZ > RestLowestZ)
+	{
+		StickShoulder->SetRelativeRotation(LiftedShoulder(Extra).GetRotation());
+	}
+}
+
 void ASnorkelerCharacter::ApplyHandednessRig()
 {
 	if (!StickRoot || Handedness == RiggedHandedness) { return; }
@@ -1496,6 +1602,9 @@ void ASnorkelerCharacter::UpdateGear()
 		Grip.Pitch += FlickWindupPitch * FlickWindupBlend;
 		if (IsLeftHanded()) { GripOffset.Y = -GripOffset.Y; }
 		StickRoot->SetRelativeLocationAndRotation(GripOffset, ToHandSide(Grip));
+		// With this frame's grip (and wind-up) in place: keep the blade out of the floor. Before the carry
+		// anchor below, so the puck follows the stick where it is actually drawn.
+		if (bInWater) { KeepStickAboveFloor(); }
 	}
 	if (StickBladeTip)
 	{
