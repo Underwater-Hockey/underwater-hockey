@@ -1,15 +1,22 @@
 #include "SnorkelerHUD.h"
+#include "PoolSnorkeler.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerPlayerController.h"
+#include "SnorkelerVenue.h"
 #include "BreathComponent.h"
+#include "UwhTypes.h"
 
-#include "GameFramework/PlayerController.h"
-
+#include "CanvasItem.h"
+#include "CanvasTypes.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineFontServices.h"
+#include "Fonts/FontMeasure.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 
 namespace
@@ -27,17 +34,25 @@ namespace
 			FMath::Lerp(A.A, B.A, BlendAlpha));
 	}
 
-	/** The word drawn inside each touch button. Same distinctive-naming rule as above. */
-	const TCHAR* SnorkelerHudTouchButtonLabel(ESnorkelerTouchButton Button)
+	/** The colour with its alpha multiplied by Opacity. */
+	FLinearColor SnorkelerHudFade(FLinearColor InColor, float Opacity)
 	{
-		switch (Button)
+		InColor.A *= FMath::Clamp(Opacity, 0.f, 1.f);
+		return InColor;
+	}
+
+	/** A Roboto line is this many sizes tall (ascender + descender). */
+	constexpr float SnorkelerHudLineHeight = 1.17f;
+
+	const TCHAR* SnorkelerHudSetupLabel(EUwhGameSetup Setup)
+	{
+		switch (Setup)
 		{
-		case ESnorkelerTouchButton::Dive:  return TEXT("DIVE");
-		case ESnorkelerTouchButton::Rise:  return TEXT("RISE");
-		case ESnorkelerTouchButton::Stick: return TEXT("STICK");
-		case ESnorkelerTouchButton::View:  return TEXT("VIEW");
-		case ESnorkelerTouchButton::Menu:  return TEXT("MENU");
-		default:                           return TEXT("");
+		case EUwhGameSetup::FreeSwim:    return TEXT("FREE SWIM");
+		case EUwhGameSetup::OneVOne:     return TEXT("1 v 1");
+		case EUwhGameSetup::ThreeVThree: return TEXT("3 v 3");
+		case EUwhGameSetup::SixVSix:     return TEXT("6 v 6");
+		default:                         return TEXT("");
 		}
 	}
 }
@@ -47,214 +62,138 @@ ASnorkelerHUD::ASnorkelerHUD()
 	PrimaryActorTick.bCanEverTick = false;
 }
 
-float ASnorkelerHUD::GetUiScale() const
-{
-	if (!Canvas) { return 1.f; }
-	const float Lo = FMath::Max(0.05f, UiScaleMin);
-	const float Hi = FMath::Max(Lo, UiScaleMax);
-	return FMath::Clamp(FMath::Min(Canvas->ClipX / 1280.f, Canvas->ClipY / 720.f), Lo, Hi);
-}
-
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
 void ASnorkelerHUD::DrawHUD()
 {
 	Super::DrawHUD();
 
-	if (!Canvas || !GEngine) { return; }
-
+	if (!Canvas) { return; }
 	UWorld* World = GetWorld();
 	if (!World) { return; }
-
 	ASnorkelerGameMode* GM = Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(World));
 	if (!GM) { return; }
 
-	UFont* Font = GEngine->GetLargeFont();
-	if (!Font) { return; }
+	ResolveUiFont();
+	if (!UiFont && !(GEngine && GEngine->GetLargeFont())) { return; }
+	UpdateFrameMetrics();
 
-	const float CentreX = Canvas->ClipX * 0.5f;
-
-	// --- one scale and one set of safe-area insets for the whole HUD. Everything below is quoted at
-	// 1280x720 and multiplied by UiScale; the insets keep the score out from under the Dynamic
-	// Island and the breath bar off the home indicator. On a desktop monitor the platform reports no
-	// safe zone, so this is the 4% fallback and the layout is unchanged in spirit, just inset.
-	const float UiScale = GetUiScale();
+	// The menu covers everything else: the pause menu carries its own score line.
+	const ASnorkelerPlayerController* SnorkelerPC = Cast<ASnorkelerPlayerController>(PlayerOwner);
+	if (SnorkelerPC && SnorkelerPC->GetMenuState().bOpen)
 	{
-		// UGameViewportClient draws every HUD inside UCanvas::ApplySafeZoneTransform. On an iPhone that
-		// canvas is already shrunk to the safe region with its origin moved in by the left / top insets
-		// (124 px in X on a 2x iPhone 16 Pro in landscape). The controller's button centres and finger
-		// positions are in full-viewport pixels - the space touches arrive in - so they are converted
-		// with this origin, and the insets below are re-expressed from the canvas edges rather than
-		// applied a second time on top of the engine's.
-		const FVector TransformOrigin = Canvas->Canvas ? Canvas->Canvas->GetTransform().GetOrigin() : FVector::ZeroVector;
-		CanvasOrigin = FVector2D(TransformOrigin.X, TransformOrigin.Y);
-
-		int32 FullX = 0;
-		int32 FullY = 0;
-		if (PlayerOwner) { PlayerOwner->GetViewportSize(FullX, FullY); }
-		if (FullX <= 0 || FullY <= 0)
-		{
-			FullX = FMath::RoundToInt(Canvas->ClipX + static_cast<float>(CanvasOrigin.X));
-			FullY = FMath::RoundToInt(Canvas->ClipY + static_cast<float>(CanvasOrigin.Y));
-		}
-
-		const FSnorkelerSafeArea Safe = ASnorkelerPlayerController::GetSafeAreaPadding(FullX, FullY, SafeAreaFallbackFraction);
-		const float CanvasLeft = static_cast<float>(CanvasOrigin.X);
-		const float CanvasTop = static_cast<float>(CanvasOrigin.Y);
-		SafeAreaLeft = FMath::Max(0.f, Safe.Left - CanvasLeft);
-		SafeAreaTop = FMath::Max(0.f, Safe.Top - CanvasTop);
-		SafeAreaRight = FMath::Max(0.f, Safe.Right - (static_cast<float>(FullX) - CanvasLeft - Canvas->ClipX));
-		SafeAreaBottom = FMath::Max(0.f, Safe.Bottom - (static_cast<float>(FullY) - CanvasTop - Canvas->ClipY));
-	}
-
-	// --- "WHITE  n  :  n  BLACK", drawn in three pieces so one side can be highlighted.
-	const FString LeftText = FString::Printf(TEXT("WHITE  %d"), GM->ScoreWhite);
-	const FString MidText = TEXT("  :  ");
-	const FString RightText = FString::Printf(TEXT("%d  BLACK"), GM->ScoreBlack);
-
-	// Local names are deliberately not X / Y / Scale: the module builds with
-	// ShadowVariableWarningLevel=Error and short names in an AActor subclass are a trap.
-	const float TextScale = FMath::Max(0.1f, ScoreScale) * UiScale;
-	const float LeftW = static_cast<float>(Font->GetStringSize(*LeftText)) * TextScale;
-	const float MidW = static_cast<float>(Font->GetStringSize(*MidText)) * TextScale;
-	const float RightW = static_cast<float>(Font->GetStringSize(*RightText)) * TextScale;
-
-	float DrawX = CentreX - (LeftW + MidW + RightW) * 0.5f;
-	const float DrawY = SafeAreaTop + ScoreTopMargin * UiScale;
-
-	const bool bPlayerIsWhite = (GM->PlayerTeam == EUwhTeam::White);
-	DrawText(LeftText, bPlayerIsWhite ? PlayerTeamColor : NeutralColor, DrawX, DrawY, Font, TextScale);
-	DrawX += LeftW;
-	DrawText(MidText, NeutralColor, DrawX, DrawY, Font, TextScale);
-	DrawX += MidW;
-	DrawText(RightText, bPlayerIsWhite ? NeutralColor : PlayerTeamColor, DrawX, DrawY, Font, TextScale);
-
-	// --- everything below is read off the pawn the player is actually possessing.
-	if (PlayerOwner)
-	{
-		const ASnorkelerCharacter* Swimmer = Cast<ASnorkelerCharacter>(PlayerOwner->GetPawn());
-
-		// --- one line of the player's own skill profile under the score, so the loadout this match
-		// dealt them is readable without opening the log. Drawn at a little over half the score
-		// scale and slightly dimmed, so it reads as a caption rather than a second scoreboard.
-		if (Swimmer && !Swimmer->GetSkills().Name.IsEmpty())
-		{
-			const FSnorkelerSkills& Profile = Swimmer->GetSkills();
-			const FString ProfileText = FString::Printf(
-				TEXT("%s:  swim %.0f   sprint x%.2f   flick %.0f   bump %.0f   lungs %.0f s"),
-				*Profile.Name.ToUpper(), Profile.SwimSpeed, Profile.SprintMultiplier,
-				Profile.FlickDistance, Profile.BumpDistance, Profile.LungCapacitySeconds);
-
-			const float ProfileScale = FMath::Max(0.1f, TextScale * 0.55f);
-			const float ProfileW = static_cast<float>(Font->GetStringSize(*ProfileText)) * ProfileScale;
-			FLinearColor ProfileColor = NeutralColor;
-			ProfileColor.A *= 0.75f;
-			DrawText(ProfileText, ProfileColor, CentreX - ProfileW * 0.5f,
-				DrawY + Font->GetMaxCharHeight() * TextScale + 2.f * UiScale, Font, ProfileScale);
-		}
-
-		// --- FLICK marker: the local swimmer has held the stick button past FlickHoldTime and letting
-		// go now will send the puck on an arc instead of a skid. Small, just under the screen centre.
-		if (Swimmer && Swimmer->IsFlickPrimed())
-		{
-			// Power builds while the button is held; the number tells the player how hard it will go.
-			const FString PrimeText = FString::Printf(TEXT("FLICK %d%%"),
-				FMath::RoundToInt(Swimmer->GetFlickPower() * 100.f));
-			const float PrimeScale = FMath::Max(0.1f, FlickScale) * UiScale;
-			const float PrimeW = static_cast<float>(Font->GetStringSize(*PrimeText)) * PrimeScale;
-			DrawText(PrimeText, FlickPrimedColor, CentreX - PrimeW * 0.5f,
-				Canvas->ClipY * 0.5f + FlickDropPixels * UiScale, Font, PrimeScale);
-		}
-
-		// --- Breath bar, bottom-left. Null-safe all the way down: no pawn, not a snorkeler, or a
-		// snorkeler without a UBreathComponent all simply draw nothing.
-		if (Swimmer)
-		{
-			DrawBreathIndicator(Swimmer->GetBreath(), Font, UiScale);
-		}
-
-		// --- touch overlay, on top of the readouts and under the banners. The controller owns the
-		// layout and the finger tracking; this only paints what it reports.
-		if (const ASnorkelerPlayerController* TouchPC = Cast<ASnorkelerPlayerController>(PlayerOwner))
-		{
-			// The setup menu covers everything else - touch controls and banners included.
-			if (TouchPC->GetMenuState().bOpen)
-			{
-				DrawSetupMenu(TouchPC->GetMenuState(), Font);
-				return;
-			}
-			const FSnorkelerTouchState& TouchState = TouchPC->GetTouchState();
-			if (TouchState.bEnabled)
-			{
-				// The controller's own scale (full viewport), not the HUD's (safe-zone canvas), so the
-				// labels match the radii they sit in.
-				DrawTouchControls(TouchState, Font, TouchState.UiScale);
-			}
-		}
-	}
-
-	// --- restart banners (docs/referees.md): one of GOAL! / READY / PLAY!, centred a third down.
-	const float BannerScale = FMath::Max(0.1f, GoalScale) * UiScale;
-	const float BannerY = Canvas->ClipY * 0.33f;
-	auto DrawBanner = [&](const FString& Banner, FLinearColor BannerColor, float Alpha)
-	{
-		BannerColor.A = FMath::Clamp(Alpha, 0.f, 1.f);
-		const float BannerW = static_cast<float>(Font->GetStringSize(*Banner)) * BannerScale;
-		DrawText(Banner, BannerColor, CentreX - BannerW * 0.5f, BannerY, Font, BannerScale);
-	};
-
-	const EUwhMatchPhase Phase = GM->GetMatchPhase();
-	if (Phase == EUwhMatchPhase::GoalSignal || Phase == EUwhMatchPhase::PuckReturn)
-	{
-		// Held solid for the whole of the referee's signal and the puck's return.
-		if (!GM->LastGoalText.IsEmpty())
-		{
-			DrawBanner(FString::Printf(TEXT("GOAL!  %s  -  returning to walls"), *GM->LastGoalText), GoalBannerColor, 1.f);
-		}
-		return;
-	}
-	if (Phase == EUwhMatchPhase::Ready)
-	{
-		DrawBanner(TEXT("READY"), ReadyBannerColor, 1.f);
+		DrawSetupMenu(SnorkelerPC->GetMenuState());
 		return;
 	}
 
-	// Playing: PLAY! fading out after the buzzer, else the old GOAL! fade (a goal without referees
-	// and without a restart phase, e.g. a game mode with the phases driven from outside).
-	// The timestamps are floats and GetTimeSeconds() a double, so on the frame itself Since comes
-	// out at about -2e-5 and a "< 0" guard would swallow the first frame; the guard only exists to
-	// catch a genuinely stale / never-set timestamp, so it gets a small tolerance.
-	if (PlayFlashSeconds > 0.f)
+	const FSnorkelerTouchState* TouchState = (SnorkelerPC && SnorkelerPC->GetTouchState().bEnabled) ? &SnorkelerPC->GetTouchState() : nullptr;
+	const ASnorkelerCharacter* Swimmer = PlayerOwner ? Cast<ASnorkelerCharacter>(PlayerOwner->GetPawn()) : nullptr;
+
+	DrawScorePlate(*GM);
+	if (Swimmer)
 	{
-		const float SinceBuzzer = static_cast<float>(World->GetTimeSeconds() - GM->LastBuzzerTime);
-		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)
+		DrawBreathGauge(Swimmer->GetBreath(), TouchState);
+		if (Swimmer->IsFlickPrimed())
 		{
-			DrawBanner(TEXT("PLAY!"), PlayBannerColor, 1.f - FMath::Max(SinceBuzzer, 0.f) / PlayFlashSeconds);
-			return;
+			DrawFlickPill(Swimmer->GetFlickPower());
 		}
 	}
-	if (GM->LastGoalText.IsEmpty() || GoalFlashSeconds <= 0.f) { return; }
-	const float Since = static_cast<float>(World->GetTimeSeconds() - GM->LastGoalTime);
-	if (Since < -0.05f || Since >= GoalFlashSeconds) { return; }
-	DrawBanner(FString::Printf(TEXT("GOAL!  %s"), *GM->LastGoalText), GoalBannerColor,
-		1.f - FMath::Max(Since, 0.f) / GoalFlashSeconds);
+	// On top of the readouts and under the banners. The controller owns the layout and the finger
+	// tracking; this only paints what it reports.
+	if (TouchState)
+	{
+		DrawTouchControls(*TouchState);
+	}
+	DrawBanners(*GM, *World);
+}
+
+void ASnorkelerHUD::UpdateFrameMetrics()
+{
+	// UGameViewportClient draws every HUD inside UCanvas::ApplySafeZoneTransform. On an iPhone that
+	// canvas is already shrunk to the safe region with its origin moved in by the left / top insets
+	// (124 px in X on a 2x iPhone 16 Pro in landscape). The controller's button centres, menu tiles and
+	// finger positions are in full-viewport pixels - the space touches arrive in - so they are converted
+	// with this origin, and the insets below are re-expressed from the canvas edges rather than applied
+	// a second time on top of the engine's.
+	const FVector TransformOrigin = Canvas->Canvas ? Canvas->Canvas->GetTransform().GetOrigin() : FVector::ZeroVector;
+	CanvasOrigin = FVector2D(TransformOrigin.X, TransformOrigin.Y);
+
+	int32 FullX = 0;
+	int32 FullY = 0;
+	if (PlayerOwner) { PlayerOwner->GetViewportSize(FullX, FullY); }
+	if (FullX <= 0 || FullY <= 0)
+	{
+		FullX = FMath::RoundToInt(Canvas->ClipX + static_cast<float>(CanvasOrigin.X));
+		FullY = FMath::RoundToInt(Canvas->ClipY + static_cast<float>(CanvasOrigin.Y));
+	}
+
+	PointScale = ASnorkelerPlayerController::GetPointScale(FullX, FullY);
+	const FSnorkelerSafeArea Safe = ASnorkelerPlayerController::GetUiSafeArea(FullX, FullY);
+	const float CanvasLeft = static_cast<float>(CanvasOrigin.X);
+	const float CanvasTop = static_cast<float>(CanvasOrigin.Y);
+	SafeAreaLeft = FMath::Max(0.f, Safe.Left - CanvasLeft);
+	SafeAreaTop = FMath::Max(0.f, Safe.Top - CanvasTop);
+	SafeAreaRight = FMath::Max(0.f, Safe.Right - (static_cast<float>(FullX) - CanvasLeft - Canvas->ClipX));
+	SafeAreaBottom = FMath::Max(0.f, Safe.Bottom - (static_cast<float>(FullY) - CanvasTop - Canvas->ClipY));
 }
 
 // ---------------------------------------------------------------------------
-// Breath indicator
+// Score, breath, flick, banners
 // ---------------------------------------------------------------------------
-// Bottom-left bar with a dark backing, the fill running light cyan -> amber -> red as the lungs
-// empty and pulsing once IsLow(); "BREATH  12.3 s" (or "BREATH  surface") over it, "effort x1.6"
-// beside that while under, and a centred SURFACE! once the swimmer is out of air. Everything is
-// read through the component's BlueprintPure getters, so it works for whatever pawn the player
-// happens to be possessing.
-void ASnorkelerHUD::DrawBreathIndicator(const UBreathComponent* BreathComp, UFont* InFont, float InUiScale)
+void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 {
-	if (!BreathComp || !InFont || !Canvas) { return; }
+	const bool bPlayerIsWhite = (GM.PlayerTeam == EUwhTeam::White);
+	const FString WhiteWord(TEXT("WHITE"));
+	const FString BlackWord(TEXT("BLACK"));
+	const FString ScoreWords = FString::Printf(TEXT("%d : %d"), GM.ScoreWhite, GM.ScoreBlack);
 
-	const float UiScale = FMath::Max(0.01f, InUiScale);
+	const float NamePt = 14.f;
+	const float ScorePt = 22.f;
+	const float PipRadius = Pt(5.5f);
+	const float Spacing = Pt(9.f);
+	const float WhiteW = static_cast<float>(MeasureUiText(WhiteWord, NamePt, true).X);
+	const float BlackW = static_cast<float>(MeasureUiText(BlackWord, NamePt, true).X);
+	const float ScoreW = static_cast<float>(MeasureUiText(ScoreWords, ScorePt, true).X);
+
+	// pip, WHITE, score, BLACK, pip: 4 pip radii, 5 spacings (the two round the score are 1.5x).
+	const float PlateW = PipRadius * 4.f + Spacing * 5.f + WhiteW + ScoreW + BlackW + Pt(32.f);
+	const float PlateH = Pt(44.f);
+	const float PlateLeft = Canvas->ClipX * 0.5f - PlateW * 0.5f;
+	const float PlateTop = SafeAreaTop;
+	DrawPlate(PlateLeft, PlateTop, PlateW, PlateH, Pt(10.f), UiPlateColor);
+
+	const float MidY = PlateTop + PlateH * 0.5f;
+	float CursorX = PlateLeft + Pt(16.f);
+	DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, true, bPlayerIsWhite);
+	CursorX += PipRadius * 2.f + Spacing;
+	DrawUiText(WhiteWord, CursorX, MidY, NamePt, true, bPlayerIsWhite ? UiAccentColor : UiTextColor, 0.f, 0.5f);
+	CursorX += WhiteW + Spacing * 1.5f;
+	DrawUiText(ScoreWords, CursorX, MidY, ScorePt, true, UiTextColor, 0.f, 0.5f);
+	CursorX += ScoreW + Spacing * 1.5f;
+	DrawUiText(BlackWord, CursorX, MidY, NamePt, true, bPlayerIsWhite ? UiTextColor : UiAccentColor, 0.f, 0.5f);
+	CursorX += BlackW + Spacing;
+	DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, false, !bPlayerIsWhite);
+
+	// The game being played, as a caption under the plate.
+	if (GM.HasChosenSetup())
+	{
+		DrawUiText(SnorkelerHudSetupLabel(GM.GetSetup()), Canvas->ClipX * 0.5f, PlateTop + PlateH + Pt(10.f), 11.f, true,
+			SnorkelerHudFade(UiTextColor, 0.9f), 0.5f, 0.5f, true);
+	}
+}
+
+// The AIR gauge: a plate beside the MENU button (top-left, where no thumb rests), "AIR", a bar running
+// light cyan -> amber -> red as the lungs empty and pulsing once IsLow(), then the seconds left (or
+// "surface"). A centred SURFACE! once the swimmer is out of air. Everything is read through the
+// component's BlueprintPure getters, so it works for whatever pawn the player is possessing.
+void ASnorkelerHUD::DrawBreathGauge(const UBreathComponent* BreathComp, const FSnorkelerTouchState* TouchState)
+{
+	if (!BreathComp) { return; }
+
 	const float Fraction = FMath::Clamp(BreathComp->GetBreathFraction(), 0.f, 1.f);
 	const bool bUnder = BreathComp->IsSnorkelSubmerged();
 
-	// --- pulse: a slow flash once the lungs are running out, and on the warning text.
 	float PulseAlpha = 1.f;
 	if (const UWorld* World = GetWorld())
 	{
@@ -263,7 +202,6 @@ void ASnorkelerHUD::DrawBreathIndicator(const UBreathComponent* BreathComp, UFon
 		PulseAlpha = FMath::Lerp(FMath::Clamp(BreathPulseMinAlpha, 0.f, 1.f), 1.f, Wave);
 	}
 
-	// --- fill colour: cyan at full, amber by 50%, red by 25% and below.
 	FLinearColor FillColor;
 	if (Fraction >= 0.5f)
 	{
@@ -282,84 +220,798 @@ void ASnorkelerHUD::DrawBreathIndicator(const UBreathComponent* BreathComp, UFon
 		FillColor.A *= PulseAlpha;
 	}
 
-	// --- geometry, all quoted at 1280x720 and scaled from there.
-	const float BarW = FMath::Max(1.f, BreathBarWidth * UiScale);
-	const float BarH = FMath::Max(1.f, BreathBarHeight * UiScale);
-	// Inset by the safe area so the bar clears the home indicator in landscape on a phone.
-	const float BarX = SafeAreaLeft + BreathBarMarginX * UiScale;
-	const float BarY = Canvas->ClipY - SafeAreaBottom - BreathBarMarginY * UiScale - BarH;
-	const float Border = FMath::Max(0.f, BreathBarBorder * UiScale);
-
-	DrawRect(BreathBackingColor, BarX - Border, BarY - Border, BarW + Border * 2.f, BarH + Border * 2.f);
-	if (Fraction > 0.f)
+	// Beside MENU when the touch overlay is up; otherwise in the same corner on its own.
+	const float GaugeW = Pt(FMath::Max(120.f, BreathGaugeWidth));
+	const float GaugeH = Pt(36.f);
+	float GaugeLeft = SafeAreaLeft;
+	float GaugeMidY = SafeAreaTop + Pt(24.f);
+	if (TouchState && TouchState->Buttons.IsValidIndex(static_cast<int32>(ESnorkelerTouchButton::Menu)))
 	{
-		DrawRect(FillColor, BarX, BarY, BarW * Fraction, BarH);
+		const FSnorkelerTouchButtonState& MenuButton = TouchState->Buttons[static_cast<int32>(ESnorkelerTouchButton::Menu)];
+		if (MenuButton.Radius > 0.f)
+		{
+			GaugeLeft = static_cast<float>(MenuButton.Centre.X - CanvasOrigin.X) + MenuButton.Radius + Pt(10.f);
+			GaugeMidY = static_cast<float>(MenuButton.Centre.Y - CanvasOrigin.Y);
+		}
 	}
-
-	// --- "BREATH  12.3 s" / "BREATH  surface", sitting on top of the bar.
-	const FString LabelText = bUnder
-		? FString::Printf(TEXT("BREATH  %.1f s"), FMath::Clamp(BreathComp->GetSecondsRemaining(), 0.f, 999.f))
-		: FString(TEXT("BREATH  surface"));
-
-	const float LabelScale = FMath::Max(0.1f, BreathTextScale) * UiScale;
-	const float LabelH = InFont->GetMaxCharHeight() * LabelScale;
-	const float LabelY = BarY - Border - LabelH - 3.f * UiScale;
-	DrawText(LabelText, BreathLabelColor, BarX, LabelY, InFont, LabelScale);
-
-	// --- "effort x1.6" beside it, only while there is a drain to attribute it to.
-	if (bUnder)
-	{
-		const float LabelW = static_cast<float>(InFont->GetStringSize(*LabelText)) * LabelScale;
-		const FString EffortText = FString::Printf(TEXT("effort x%.1f"), BreathComp->GetEffort());
-		const float EffortScale = FMath::Max(0.1f, BreathEffortScale) * UiScale;
-		const float EffortH = InFont->GetMaxCharHeight() * EffortScale;
-		DrawText(EffortText, BreathEffortColor, BarX + LabelW + 12.f * UiScale,
-			LabelY + (LabelH - EffortH), InFont, EffortScale);
-	}
-
-	// --- SURFACE!: the lungs are empty and BreathComponent is already pushing the swimmer up.
+	const float GaugeTop = GaugeMidY - GaugeH * 0.5f;
+	DrawPlate(GaugeLeft, GaugeTop, GaugeW, GaugeH, Pt(10.f), UiPlateColor);
 	if (BreathComp->IsOutOfBreath())
 	{
-		const FString WarnText = TEXT("SURFACE!");
-		const float WarnScale = FMath::Max(0.1f, BreathWarnScale) * UiScale;
-		const float WarnW = static_cast<float>(InFont->GetStringSize(*WarnText)) * WarnScale;
-		FLinearColor WarnColor = BreathLowColor;
-		WarnColor.A = PulseAlpha;
-		DrawText(WarnText, WarnColor, Canvas->ClipX * 0.5f - WarnW * 0.5f,
-			Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), InFont, WarnScale);
+		DrawPlateOutline(GaugeLeft, GaugeTop, GaugeW, GaugeH, Pt(10.f), Pt(1.5f), SnorkelerHudFade(BreathLowColor, PulseAlpha));
+	}
+
+	const FString AirWord(TEXT("AIR"));
+	float CursorX = GaugeLeft + Pt(12.f);
+	CursorX += static_cast<float>(DrawUiText(AirWord, CursorX, GaugeMidY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(9.f);
+
+	// The readout gets a fixed slot so the bar does not change length as the digits do.
+	const float Seconds = FMath::Clamp(BreathComp->GetSecondsRemaining(), 0.f, 99.f);
+	const FString Readout = bUnder
+		? (Seconds < 9.95f ? FString::Printf(TEXT("%.1f s"), Seconds) : FString::Printf(TEXT("%.0f s"), Seconds))
+		: FString(TEXT("surface"));
+	const float ReadoutSlot = FMath::Max(static_cast<float>(MeasureUiText(TEXT("88 s"), 15.f, true).X),
+		static_cast<float>(MeasureUiText(TEXT("surface"), 13.f, true).X));
+	const float ReadoutRight = GaugeLeft + GaugeW - Pt(12.f);
+	const float TrackRight = ReadoutRight - ReadoutSlot - Pt(9.f);
+	const float TrackW = FMath::Max(Pt(10.f), TrackRight - CursorX);
+	const float TrackH = Pt(10.f);
+	DrawPlate(CursorX, GaugeMidY - TrackH * 0.5f, TrackW, TrackH, TrackH * 0.5f, BreathTrackColor);
+	if (Fraction > 0.f)
+	{
+		const float FillW = TrackW * Fraction;
+		DrawPlate(CursorX, GaugeMidY - TrackH * 0.5f, FillW, TrackH, FMath::Min(TrackH * 0.5f, FillW * 0.5f), FillColor);
+	}
+	DrawUiText(Readout, ReadoutRight, GaugeMidY, bUnder ? 15.f : 13.f, true, bUnder ? UiTextColor : UiSecondaryTextColor, 1.f, 0.5f);
+
+	// SURFACE!: the lungs are empty and BreathComponent is already pushing the swimmer up.
+	if (BreathComp->IsOutOfBreath())
+	{
+		DrawUiText(TEXT("SURFACE!"), Canvas->ClipX * 0.5f, Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), 30.f, true,
+			SnorkelerHudFade(BreathLowColor, PulseAlpha), 0.5f, 0.5f, true);
+	}
+}
+
+// The local swimmer has held the stick button past the tap window: letting go flicks instead of bumps,
+// and the bar says how hard.
+void ASnorkelerHUD::DrawFlickPill(float Power)
+{
+	const float PillW = Pt(110.f);
+	const float PillH = Pt(26.f);
+	const float PillLeft = Canvas->ClipX * 0.5f - PillW * 0.5f;
+	const float PillTop = Canvas->ClipY * 0.5f + Pt(FlickDropPoints);
+	const float MidY = PillTop + PillH * 0.5f;
+	DrawPlate(PillLeft, PillTop, PillW, PillH, PillH * 0.5f, UiPlateColor);
+
+	const float WordW = static_cast<float>(DrawUiText(TEXT("FLICK"), PillLeft + Pt(10.f), MidY, 11.f, true, FlickPrimedColor, 0.f, 0.5f).X);
+	const float BarLeft = PillLeft + Pt(10.f) + WordW + Pt(7.f);
+	const float BarW = FMath::Max(Pt(6.f), PillLeft + PillW - Pt(10.f) - BarLeft);
+	const float BarH = Pt(6.f);
+	DrawPlate(BarLeft, MidY - BarH * 0.5f, BarW, BarH, BarH * 0.5f, BreathTrackColor);
+	const float FillW = BarW * FMath::Clamp(Power, 0.f, 1.f);
+	if (FillW > 0.f)
+	{
+		DrawPlate(BarLeft, MidY - BarH * 0.5f, FillW, BarH, FMath::Min(BarH * 0.5f, FillW * 0.5f), FlickPrimedColor);
+	}
+}
+
+// Restart banners (docs/referees.md): GOAL while the referee signals and returns the puck, READY, then a
+// PLAY! that fades after the buzzer.
+void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& World)
+{
+	const FString ScorerLine = GM.LastGoalText.IsEmpty() ? FString() : FString::Printf(TEXT("%s SCORES"), *GM.LastGoalText.ToUpper());
+
+	const EUwhMatchPhase Phase = GM.GetMatchPhase();
+	if (Phase == EUwhMatchPhase::GoalSignal || Phase == EUwhMatchPhase::PuckReturn)
+	{
+		// Held solid for the whole of the referee's signal and the puck's return.
+		if (!GM.LastGoalText.IsEmpty())
+		{
+			DrawBannerPlate(ScorerLine, TEXT("GOAL"), GoalBannerColor, TEXT("Swim back to your wall for the restart"), 1.f);
+		}
+		return;
+	}
+	if (Phase == EUwhMatchPhase::Ready)
+	{
+		DrawBannerPlate(FString(), TEXT("READY"), ReadyBannerColor, TEXT("Wait for the buzzer"), 1.f);
+		return;
+	}
+
+	// Playing: PLAY! fading out after the buzzer, else the GOAL fade of a goal without restart phases
+	// (free swim). The timestamps are floats and GetTimeSeconds() a double, so on the frame itself Since
+	// comes out at about -2e-5 and a "< 0" guard would swallow the first frame; the guard only exists to
+	// catch a genuinely stale / never-set timestamp, so it gets a small tolerance.
+	if (PlayFlashSeconds > 0.f)
+	{
+		const float SinceBuzzer = static_cast<float>(World.GetTimeSeconds() - GM.LastBuzzerTime);
+		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)
+		{
+			DrawBannerPlate(FString(), TEXT("PLAY!"), PlayBannerColor, FString(), 1.f - FMath::Max(SinceBuzzer, 0.f) / PlayFlashSeconds);
+			return;
+		}
+	}
+	if (GM.LastGoalText.IsEmpty() || GoalFlashSeconds <= 0.f) { return; }
+	const float SinceGoal = static_cast<float>(World.GetTimeSeconds() - GM.LastGoalTime);
+	if (SinceGoal < -0.05f || SinceGoal >= GoalFlashSeconds) { return; }
+	DrawBannerPlate(ScorerLine, TEXT("GOAL"), GoalBannerColor, FString(), 1.f - FMath::Max(SinceGoal, 0.f) / GoalFlashSeconds);
+}
+
+void ASnorkelerHUD::DrawBannerPlate(const FString& Eyebrow, const FString& Headline, const FLinearColor& HeadlineColor, const FString& Detail, float Opacity)
+{
+	const float Fade = FMath::Clamp(Opacity, 0.f, 1.f);
+	if (Fade <= 0.f) { return; }
+
+	const float EyebrowPt = 11.f;
+	const float HeadlinePt = 46.f;
+	const float DetailPt = 13.f;
+	const float LineGap = Pt(4.f);
+	const float PlatePad = Pt(18.f);
+	const FVector2D HeadlineSize = MeasureUiText(Headline, HeadlinePt, true);
+	const FVector2D EyebrowSize = Eyebrow.IsEmpty() ? FVector2D::ZeroVector : MeasureUiText(Eyebrow, EyebrowPt, true);
+	const FVector2D DetailSize = Detail.IsEmpty() ? FVector2D::ZeroVector : MeasureUiText(Detail, DetailPt, false);
+
+	// At least 310 pt, never wider than the safe area.
+	const float WidestLine = static_cast<float>(FMath::Max3(HeadlineSize.X, EyebrowSize.X, DetailSize.X));
+	const float SafeWidth = Canvas->ClipX - SafeAreaLeft - SafeAreaRight;
+	const float PlateW = FMath::Min(SafeWidth, FMath::Max(Pt(310.f), WidestLine + Pt(48.f)));
+	float PlateH = PlatePad * 2.f + static_cast<float>(HeadlineSize.Y);
+	if (!Eyebrow.IsEmpty()) { PlateH += static_cast<float>(EyebrowSize.Y) + LineGap; }
+	if (!Detail.IsEmpty()) { PlateH += static_cast<float>(DetailSize.Y) + LineGap; }
+
+	const float CentreX = Canvas->ClipX * 0.5f;
+	const float PlateTop = Canvas->ClipY * 0.4f - PlateH * 0.5f;
+	FLinearColor PlateTint = UiPlateColor;
+	PlateTint.A = FMath::Min(1.f, UiPlateColor.A * 1.2f) * Fade;
+	DrawPlate(CentreX - PlateW * 0.5f, PlateTop, PlateW, PlateH, Pt(12.f), PlateTint);
+
+	float CursorY = PlateTop + PlatePad;
+	if (!Eyebrow.IsEmpty())
+	{
+		DrawUiText(Eyebrow, CentreX, CursorY, EyebrowPt, true, SnorkelerHudFade(UiSecondaryTextColor, Fade), 0.5f, 0.f);
+		CursorY += static_cast<float>(EyebrowSize.Y) + LineGap;
+	}
+	DrawUiText(Headline, CentreX, CursorY, HeadlinePt, true, SnorkelerHudFade(HeadlineColor, Fade), 0.5f, 0.f);
+	CursorY += static_cast<float>(HeadlineSize.Y) + LineGap;
+	if (!Detail.IsEmpty())
+	{
+		DrawUiText(FitUiText(Detail, DetailPt, false, PlateW - Pt(24.f)), CentreX, CursorY, DetailPt, false,
+			SnorkelerHudFade(UiTextColor, 0.88f * Fade), 0.5f, 0.f);
 	}
 }
 
 // ---------------------------------------------------------------------------
-// Canvas primitives
+// Touch overlay
 // ---------------------------------------------------------------------------
-// AHUD hands us rectangles, lines and text. That is enough: a disc is a stack of horizontal
-// scanline rectangles and a ring is a closed polyline. Doing it this way keeps the overlay free of
-// any texture, material or Slate dependency - no new assets, which is the house rule.
+// The floating move stick on the left (ring where the thumb landed, thumb disc where it is now, a SPRINT
+// ring once it is out at the rim), the STICK / DIVE / RISE thumb cluster bottom-right and VIEW / MENU in
+// the top corners. The STICK button carries a filling arc that closes at FlickHoldTime and a green ring
+// while a press would steal the puck.
+//
+// Nothing here decides anything: every position, radius and pressed flag comes from
+// ASnorkelerPlayerController::GetTouchState(), which is also what the fingers are hit-tested against.
+void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
+{
+	// --- the floating move stick. Drawn only while a thumb is down: an empty ring sitting in the
+	// corner of the screen would be a lie, since the stick appears wherever the thumb lands.
+	if (State.bStickActive && State.StickRadius > 0.f)
+	{
+		const FVector2D StickAnchorLocal = State.StickAnchor - CanvasOrigin;
+		const FVector2D StickThumbLocal = State.StickThumb - CanvasOrigin;
+		DrawRing(StickAnchorLocal, State.StickRadius, Pt(2.f), TouchOutlineColor);
+
+		const bool bDeflected = !State.StickValue.IsNearlyZero() && !State.bAutoPilot;
+		DrawDisc(StickThumbLocal, State.StickRadius * 0.45f,
+			bDeflected ? SnorkelerHudFade(TouchActiveColor, 0.7f) : SnorkelerHudFade(UiTextColor, 0.3f));
+
+		// Auto-sprint has no button of its own, so it needs a tell.
+		if (State.bSprinting && !State.bAutoPilot)
+		{
+			DrawRing(StickAnchorLocal, State.StickRadius + Pt(4.f), Pt(2.5f), TouchSprintColor);
+			DrawUiText(TEXT("SPRINT"), static_cast<float>(StickAnchorLocal.X), static_cast<float>(StickAnchorLocal.Y) - State.StickRadius - Pt(16.f),
+				11.f, true, TouchSprintColor, 0.5f, 0.5f, true);
+		}
+	}
+
+	// --- the buttons. During a dead-ball restart the pawn ignores move / stick / dive input, so the
+	// gameplay buttons dim and never light up; MENU and VIEW keep working and stay as they are.
+	const float AutoPilotOpacity = FMath::Clamp(TouchAutoPilotOpacity, 0.f, 1.f);
+	for (const FSnorkelerTouchButtonState& Button : State.Buttons)
+	{
+		if (Button.Radius <= 0.f) { continue; }
+
+		const FVector2D ButtonCentre = Button.Centre - CanvasOrigin;
+		const float CentreX = static_cast<float>(ButtonCentre.X);
+		const float CentreY = static_cast<float>(ButtonCentre.Y);
+		const bool bGameplayButton = (Button.Button == ESnorkelerTouchButton::Dive
+			|| Button.Button == ESnorkelerTouchButton::Rise
+			|| Button.Button == ESnorkelerTouchButton::Stick);
+		const bool bIgnored = State.bAutoPilot && bGameplayButton;
+		const float Opacity = bIgnored ? AutoPilotOpacity : 1.f;
+		const bool bLit = Button.bPressed && !bIgnored;
+		const bool bStickButton = (Button.Button == ESnorkelerTouchButton::Stick);
+
+		const FLinearColor Face = bLit ? SnorkelerHudFade(TouchActiveColor, 0.5f) : (bStickButton ? TouchStickFaceColor : TouchFaceColor);
+		DrawDisc(ButtonCentre, Button.Radius, SnorkelerHudFade(Face, Opacity));
+		DrawRing(ButtonCentre, Button.Radius - Pt(0.75f), Pt(1.5f), SnorkelerHudFade(bLit ? TouchActiveColor : TouchOutlineColor, Opacity));
+
+		// STEAL available: another swimmer's puck is inside StealRadius of the blade, so pressing STICK
+		// takes it. A bold ring just outside the disc, so it reads at a glance during play.
+		if (bStickButton && State.bStealAvailable && !bIgnored)
+		{
+			DrawRing(ButtonCentre, Button.Radius + Pt(4.5f), Pt(3.f), TouchStealColor);
+		}
+		// The arc closes as the hold approaches FlickHoldTime; a release after that is a full flick.
+		if (bStickButton && State.StickHoldFraction > 0.f)
+		{
+			DrawArc(ButtonCentre, Button.Radius - Pt(2.5f), Pt(4.f), State.StickHoldFraction, SnorkelerHudFade(TouchFlickArcColor, Opacity));
+		}
+
+		const FLinearColor Ink = SnorkelerHudFade(UiTextColor, Opacity);
+		switch (Button.Button)
+		{
+		case ESnorkelerTouchButton::Dive:
+			DrawChevron(FVector2D(CentreX, CentreY - Pt(5.f)), FVector2D(0.0, 1.0), Pt(6.f), Pt(2.5f), Ink);
+			DrawUiText(TEXT("DIVE"), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		case ESnorkelerTouchButton::Rise:
+			DrawChevron(FVector2D(CentreX, CentreY - Pt(7.f)), FVector2D(0.0, -1.0), Pt(6.f), Pt(2.5f), Ink);
+			DrawUiText(TEXT("RISE"), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		case ESnorkelerTouchButton::Stick:
+			DrawUiText(TEXT("STICK"), CentreX, CentreY, 15.f, true, Ink, 0.5f, 0.5f);
+			break;
+		case ESnorkelerTouchButton::View:
+			// A camera: body outline and lens.
+			DrawPlateOutline(CentreX - Pt(10.f), CentreY - Pt(6.5f), Pt(20.f), Pt(13.f), Pt(3.f), Pt(2.25f), Ink);
+			DrawRing(ButtonCentre, Pt(3.f), Pt(2.f), Ink);
+			break;
+		case ESnorkelerTouchButton::Menu:
+			for (int32 Bar = -1; Bar <= 1; ++Bar)
+			{
+				DrawPlate(CentreX - Pt(9.f), CentreY + Bar * Pt(6.f) - Pt(1.25f), Pt(18.f), Pt(2.5f), Pt(1.25f), Ink);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	// --- flick aim: the finger holding STICK has slid far enough to steer the view. A line from the
+	// button to the finger and a ring under it; both brighten once the hold has become a full flick.
+	if (State.bStickAiming && State.Buttons.IsValidIndex(static_cast<int32>(ESnorkelerTouchButton::Stick)))
+	{
+		const FSnorkelerTouchButtonState& StickButton = State.Buttons[static_cast<int32>(ESnorkelerTouchButton::Stick)];
+		const FVector2D AimFrom = StickButton.Centre - CanvasOrigin;
+		const FVector2D AimTo = State.StickAimPoint - CanvasOrigin;
+		const FLinearColor AimColor = SnorkelerHudFade(TouchFlickArcColor, (State.StickHoldFraction >= 1.f) ? 1.f : 0.55f);
+		DrawThickLine(AimFrom, AimTo, Pt(2.f), AimColor);
+		DrawRing(AimTo, Pt(14.f), Pt(2.f), AimColor);
+	}
+
+	// --- snorkeler.TouchDebug: a magenta crosshair wherever the engine says a finger is (after
+	// snorkeler.TouchScale), and a readout of the last press. A crosshair that is not under the finger
+	// means the touch Location and the viewport are in different pixel spaces.
+	if (State.bDebug)
+	{
+		const FLinearColor DebugColor(1.f, 0.1f, 0.9f, 1.f);
+		const float Arm = Pt(14.f);
+		for (const FVector2D& Finger : State.DebugFingers)
+		{
+			const FVector2D FingerLocal = Finger - CanvasOrigin;
+			DrawThickLine(FingerLocal - FVector2D(Arm, 0.0), FingerLocal + FVector2D(Arm, 0.0), Pt(1.5f), DebugColor);
+			DrawThickLine(FingerLocal - FVector2D(0.0, Arm), FingerLocal + FVector2D(0.0, Arm), Pt(1.5f), DebugColor);
+		}
+
+		const FString Readout = FString::Printf(
+			TEXT("touch raw %.0f,%.0f  x%.3f -> %.0f,%.0f   viewport %.0fx%.0f   canvas %.0fx%.0f @ %.0f,%.0f   %.2f px/pt"),
+			State.DebugLastRaw.X, State.DebugLastRaw.Y, State.DebugTouchScale.X,
+			State.DebugLastScaled.X, State.DebugLastScaled.Y,
+			State.DebugViewport.X, State.DebugViewport.Y, Canvas->ClipX, Canvas->ClipY,
+			CanvasOrigin.X, CanvasOrigin.Y, PointScale);
+		const float ReadoutTop = Canvas->ClipY * 0.5f;
+		const FVector2D ReadoutSize = DrawUiText(Readout, SafeAreaLeft + Pt(8.f), ReadoutTop, 11.f, false, DebugColor, 0.f, 0.f, true);
+
+		// Why the steal ring is or is not lit: a steal needs the flat distance inside the radius AND the
+		// swimmer on the bottom.
+		const FString StealText = (State.DebugStealDistance < 0.f)
+			? FString(TEXT("steal: nobody else is carrying the puck"))
+			: FString::Printf(TEXT("steal: %.0f cm flat (need <= %.0f)   on bottom: %s   ring: %s"),
+				State.DebugStealDistance, State.DebugStealRadius,
+				State.bDebugAtBottom ? TEXT("yes") : TEXT("NO"),
+				State.bStealAvailable ? TEXT("ON") : TEXT("off"));
+		DrawUiText(StealText, SafeAreaLeft + Pt(8.f), ReadoutTop + static_cast<float>(ReadoutSize.Y) + Pt(2.f), 11.f, false, DebugColor, 0.f, 0.f, true);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+// ---------------------------------------------------------------------------
+// Same rules as the touch overlay: the controller lays the page out in viewport pixels and hit-tests it;
+// this only paints, subtracting CanvasOrigin because the HUD canvas sits inside the engine's safe-zone
+// transform.
+void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
+{
+	// Dim the whole screen, safe-zone margins included (the canvas origin is inset, so start behind it).
+	const float OriginX = static_cast<float>(CanvasOrigin.X);
+	const float OriginY = static_cast<float>(CanvasOrigin.Y);
+	DrawRect(MenuDimColor, -OriginX, -OriginY, Canvas->ClipX + OriginX * 2.f + 4.f, Canvas->ClipY + OriginY * 2.f + 4.f);
+
+	if (!Menu.Eyebrow.IsEmpty())
+	{
+		const FVector2D EyebrowLocal = Menu.EyebrowAnchor - CanvasOrigin;
+		DrawUiText(Menu.Eyebrow, static_cast<float>(EyebrowLocal.X), static_cast<float>(EyebrowLocal.Y), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+	}
+	if (!Menu.Title.IsEmpty())
+	{
+		const FVector2D TitleLocal = Menu.TitleAnchor - CanvasOrigin;
+		const float TitlePt = FMath::Max(11.f, Menu.TitleSize);
+		DrawUiText(Menu.Title, static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y), TitlePt, true, UiTextColor);
+		if (!Menu.TitleAccent.IsEmpty())
+		{
+			DrawUiText(Menu.TitleAccent, static_cast<float>(TitleLocal.X), static_cast<float>(TitleLocal.Y) + Pt(TitlePt * 1.06f), TitlePt, true, UiAccentColor);
+		}
+	}
+	if (!Menu.Subtitle.IsEmpty())
+	{
+		const FVector2D SubtitleLocal = Menu.SubtitleAnchor - CanvasOrigin;
+		DrawUiText(Menu.Subtitle, static_cast<float>(SubtitleLocal.X), static_cast<float>(SubtitleLocal.Y), 15.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+	}
+	if (Menu.bShowScore)
+	{
+		const FVector2D ScoreLocal = Menu.ScoreAnchor - CanvasOrigin;
+		const float MidY = static_cast<float>(ScoreLocal.Y);
+		const float PipRadius = Pt(5.5f);
+		float CursorX = static_cast<float>(ScoreLocal.X);
+		DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, true, Menu.bPlayerIsWhite);
+		CursorX += PipRadius * 2.f + Pt(8.f);
+		CursorX += static_cast<float>(DrawUiText(TEXT("WHITE"), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiAccentColor : UiTextColor, 0.f, 0.5f).X) + Pt(10.f);
+		CursorX += static_cast<float>(DrawUiText(FString::Printf(TEXT("%d : %d"), Menu.ScoreWhite, Menu.ScoreBlack), CursorX, MidY, 20.f, true, UiTextColor, 0.f, 0.5f).X) + Pt(10.f);
+		CursorX += static_cast<float>(DrawUiText(TEXT("BLACK"), CursorX, MidY, 15.f, true, Menu.bPlayerIsWhite ? UiTextColor : UiAccentColor, 0.f, 0.5f).X) + Pt(8.f);
+		DrawTeamPip(FVector2D(CursorX + PipRadius, MidY), PipRadius, false, !Menu.bPlayerIsWhite);
+	}
+	if (!Menu.Note.IsEmpty())
+	{
+		const FVector2D NoteLocal = Menu.NoteAnchor - CanvasOrigin;
+		DrawUiText(Menu.Note, static_cast<float>(NoteLocal.X), static_cast<float>(NoteLocal.Y), 13.f, false, UiSecondaryTextColor, 1.f, 0.5f);
+	}
+	for (const FSnorkelerMenuHeading& Heading : Menu.Headings)
+	{
+		const FVector2D HeadingLocal = Heading.Anchor - CanvasOrigin;
+		const FVector2D HeadingSize = DrawUiText(Heading.Text, static_cast<float>(HeadingLocal.X), static_cast<float>(HeadingLocal.Y), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+		if (!Heading.Detail.IsEmpty())
+		{
+			DrawUiText(Heading.Detail, static_cast<float>(HeadingLocal.X + HeadingSize.X) + Pt(8.f), static_cast<float>(HeadingLocal.Y), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+	}
+
+	for (const FSnorkelerMenuItem& Item : Menu.Items)
+	{
+		DrawMenuItem(Item);
+	}
+
+	// PLAYER page: this game's skills, one column per value.
+	if (Menu.Stats.Num() > 0 && Menu.StatsSize.X > 0.0 && Menu.StatsSize.Y > 0.0)
+	{
+		const FVector2D StatsLocal = Menu.StatsTopLeft - CanvasOrigin;
+		const float StripLeft = static_cast<float>(StatsLocal.X);
+		const float StripTop = static_cast<float>(StatsLocal.Y);
+		const float StripW = static_cast<float>(Menu.StatsSize.X);
+		const float StripH = static_cast<float>(Menu.StatsSize.Y);
+		DrawPlate(StripLeft, StripTop, StripW, StripH, Pt(10.f), UiTileColor);
+		const float ColumnW = StripW / Menu.Stats.Num();
+		for (int32 Index = 0; Index < Menu.Stats.Num(); ++Index)
+		{
+			const float ColumnLeft = StripLeft + Index * ColumnW + Pt(14.f);
+			const float MaxW = ColumnW - Pt(18.f);
+			DrawUiText(FitUiText(Menu.Stats[Index].Value, 17.f, true, MaxW), ColumnLeft, StripTop + StripH * 0.38f, 17.f, true, UiTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Menu.Stats[Index].Label, 11.f, true, MaxW), ColumnLeft, StripTop + StripH * 0.76f, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+	}
+}
+
+void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
+{
+	const FVector2D ItemCentre = Item.Centre - CanvasOrigin;
+	const float CentreX = static_cast<float>(ItemCentre.X);
+	const float CentreY = static_cast<float>(ItemCentre.Y);
+	const float ItemW = static_cast<float>(Item.HalfSize.X) * 2.f;
+	const float ItemH = static_cast<float>(Item.HalfSize.Y) * 2.f;
+	const float ItemLeft = CentreX - ItemW * 0.5f;
+	const float ItemTop = CentreY - ItemH * 0.5f;
+	const float Corner = FMath::Min(Pt(10.f), ItemH * 0.5f);
+	const bool bShowPill = Item.bCurrent && !Item.Badge.IsEmpty();
+
+	switch (Item.Style)
+	{
+	case ESnorkelerMenuItemStyle::GameTile:
+	{
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, Item.bCurrent ? UiTileSelectedColor : UiTileColor);
+		if (Item.bCurrent)
+		{
+			DrawPlateOutline(ItemLeft, ItemTop, ItemW, ItemH, Corner, Pt(2.f), UiAccentColor);
+		}
+
+		const float Inset = Pt(18.f);
+		const float LabelPt = (ItemH < Pt(120.f)) ? 22.f : 26.f;
+		const float PillRoom = bShowPill ? static_cast<float>(MeasureUiText(Item.Badge, 11.f, true).X) + Pt(26.f) : 0.f;
+		DrawUiText(FitUiText(Item.Label, LabelPt, true, ItemW - Inset * 2.f - PillRoom), ItemLeft + Inset, ItemTop + Pt(16.f), LabelPt, true, UiTextColor);
+		const float DetailTop = ItemTop + Pt(16.f) + Pt(LabelPt * SnorkelerHudLineHeight) + Pt(4.f);
+		DrawWrappedUiText(Item.Detail, ItemLeft + Inset, DetailTop, ItemW - Inset * 2.f, 13.f, false, UiSecondaryTextColor,
+			(ItemH >= Pt(130.f)) ? 2 : 1);
+
+		// Team pips along the bottom: the player's side first (the first pip is "you"), "v", the other side.
+		const int32 PipTotal = Item.PipsOwnTeam + Item.PipsOtherTeam;
+		if (PipTotal > 0)
+		{
+			const bool bSmallPips = PipTotal > 6;
+			const float PipRadius = Pt(bSmallPips ? 4.f : 5.5f);
+			const float PipGap = Pt(bSmallPips ? 4.f : 5.f);
+			const float PipY = ItemTop + ItemH - Pt(18.f) - PipRadius;
+			float CursorX = ItemLeft + Inset + Pt(2.f);
+			for (int32 Pip = 0; Pip < Item.PipsOwnTeam; ++Pip)
+			{
+				DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, true, Pip == 0);
+				CursorX += PipRadius * 2.f + PipGap;
+			}
+			if (Item.PipsOtherTeam > 0)
+			{
+				CursorX += static_cast<float>(DrawUiText(TEXT("v"), CursorX + Pt(1.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(6.f);
+				for (int32 Pip = 0; Pip < Item.PipsOtherTeam; ++Pip)
+				{
+					DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, false, false);
+					CursorX += PipRadius * 2.f + PipGap;
+				}
+			}
+			if (!Item.PipsCaption.IsEmpty())
+			{
+				DrawUiText(Item.PipsCaption, CursorX + Pt(2.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+			}
+		}
+		if (bShowPill)
+		{
+			DrawPill(Item.Badge, ItemLeft + ItemW - Pt(12.f), ItemTop + Pt(12.f));
+		}
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::ChoiceTile:
+	{
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, Item.bCurrent ? UiTileSelectedColor : UiTileColor);
+		if (Item.bCurrent)
+		{
+			DrawPlateOutline(ItemLeft, ItemTop, ItemW, ItemH, Corner, Pt(2.f), UiAccentColor);
+		}
+		const float Inset = Pt(14.f);
+		const float TextW = ItemW - Inset * 2.f;
+
+		if (Item.Art == ESnorkelerMenuArt::Venue)
+		{
+			// A little picture of the venue: sky / roof, the far side, the pool, in bands.
+			struct FVenueBand { float From; float To; FColor BandColor; };
+			static const FVenueBand IndoorBands[] = { { 0.f, 0.42f, FColor(195, 204, 209) }, { 0.42f, 0.5f, FColor(142, 154, 161) }, { 0.5f, 1.f, FColor(42, 159, 192) } };
+			static const FVenueBand OutdoorBands[] = { { 0.f, 0.4f, FColor(143, 211, 245) }, { 0.4f, 0.54f, FColor(79, 154, 69) }, { 0.54f, 1.f, FColor(42, 163, 194) } };
+			static const FVenueBand BeachBands[] = { { 0.f, 0.34f, FColor(143, 211, 245) }, { 0.34f, 0.46f, FColor(45, 127, 176) }, { 0.46f, 0.62f, FColor(232, 210, 160) }, { 0.62f, 1.f, FColor(42, 163, 194) } };
+			const EUwhVenue TileVenue = static_cast<EUwhVenue>(Item.ArtValue);
+			const FVenueBand* Bands = OutdoorBands;
+			int32 BandCount = UE_ARRAY_COUNT(OutdoorBands);
+			if (TileVenue == EUwhVenue::Indoor) { Bands = IndoorBands; BandCount = UE_ARRAY_COUNT(IndoorBands); }
+			else if (TileVenue == EUwhVenue::Beach) { Bands = BeachBands; BandCount = UE_ARRAY_COUNT(BeachBands); }
+
+			const float SwatchInset = Pt(6.f);
+			const float SwatchH = ItemH * 0.47f - SwatchInset;
+			for (int32 Band = 0; Band < BandCount; ++Band)
+			{
+				DrawRect(FLinearColor(Bands[Band].BandColor), ItemLeft + SwatchInset, ItemTop + SwatchInset + SwatchH * Bands[Band].From,
+					ItemW - SwatchInset * 2.f, SwatchH * (Bands[Band].To - Bands[Band].From));
+			}
+			const float TextTop = ItemTop + ItemH * 0.47f + Pt(8.f);
+			DrawUiText(FitUiText(Item.Label, 17.f, true, TextW), ItemLeft + Inset, TextTop, 17.f, true, UiTextColor);
+			DrawUiText(FitUiText(Item.Detail, 13.f, false, TextW), ItemLeft + Inset, TextTop + Pt(17.f * SnorkelerHudLineHeight) + Pt(2.f), 13.f, false, UiSecondaryTextColor);
+		}
+		else if (Item.Art == ESnorkelerMenuArt::Formation)
+		{
+			// Rows of dots, forwards at the top, read straight off the formation's own name ("2-3-1").
+			const EUwhFormation TileFormation = static_cast<EUwhFormation>(FMath::Clamp(Item.ArtValue, 0, static_cast<int32>(EUwhFormation::F_2_2_2)));
+			TArray<int32, TInlineAllocator<4>> RowCounts;
+			for (const TCHAR Ch : FString(UwhFormationName(TileFormation)))
+			{
+				if (FChar::IsDigit(Ch)) { RowCounts.Add(Ch - TEXT('0')); }
+			}
+			const float DotRadius = Pt(5.f);
+			const float DotStep = Pt(22.f);
+			const float RowStep = Pt(19.f);
+			const float DiagramTop = ItemTop + Pt(38.f);
+			const float DiagramBottom = ItemTop + ItemH - Pt(42.f);
+			const float FirstRowY = (DiagramTop + DiagramBottom) * 0.5f - (RowCounts.Num() - 1) * RowStep * 0.5f;
+			for (int32 RowIndex = 0; RowIndex < RowCounts.Num(); ++RowIndex)
+			{
+				const int32 Dots = RowCounts[RowIndex];
+				for (int32 Dot = 0; Dot < Dots; ++Dot)
+				{
+					DrawDisc(FVector2D(CentreX + (Dot - (Dots - 1) * 0.5f) * DotStep, FirstRowY + RowIndex * RowStep), DotRadius, UiTextColor);
+				}
+			}
+			DrawUiText(Item.Label, CentreX, ItemTop + ItemH - Pt(22.f), 17.f, true, UiTextColor, 0.5f, 0.5f);
+		}
+		else
+		{
+			// Label and detail sit low in the tile, so the pill in the top-right corner never covers them.
+			DrawUiText(FitUiText(Item.Label, 17.f, true, TextW), ItemLeft + Inset, ItemTop + ItemH - Pt(40.f), 17.f, true, UiTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.Detail, 13.f, false, TextW), ItemLeft + Inset, ItemTop + ItemH - Pt(19.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+		if (bShowPill)
+		{
+			DrawPill(Item.Badge, ItemLeft + ItemW - Pt(12.f), ItemTop + Pt(12.f));
+		}
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::Row:
+	{
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiTileColor);
+		DrawChevron(FVector2D(ItemLeft + ItemW - Pt(18.f), CentreY), FVector2D(1.0, 0.0), Pt(4.5f), Pt(2.f), UiSecondaryTextColor);
+		const float Inset = Pt(14.f);
+		if (Item.Detail.IsEmpty())
+		{
+			DrawUiText(Item.Label, ItemLeft + Inset, CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
+		}
+		else
+		{
+			DrawUiText(Item.Label, ItemLeft + Inset, CentreY - Pt(8.f), 12.f, true, UiTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.Detail, 13.f, false, ItemW - Inset - Pt(30.f)), ItemLeft + Inset, CentreY + Pt(9.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::Primary:
+	{
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiAccentColor);
+		const float LabelW = static_cast<float>(MeasureUiText(Item.Label, 17.f, true).X);
+		const float IconW = Pt(11.f);
+		const float GroupLeft = CentreX - (IconW + Pt(10.f) + LabelW) * 0.5f;
+		// A play triangle.
+		AddShapeTri(FVector2D(GroupLeft, CentreY - Pt(7.f)), FVector2D(GroupLeft + IconW, CentreY), FVector2D(GroupLeft, CentreY + Pt(7.f)), UiOnAccentColor);
+		FlushShapes();
+		DrawUiText(Item.Label, GroupLeft + IconW + Pt(10.f), CentreY, 17.f, true, UiOnAccentColor, 0.f, 0.5f);
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::Danger:
+	{
+		if (Item.bCurrent)
+		{
+			// Armed: filled, and the second line says what a second press does.
+			DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, SnorkelerHudFade(UiDangerColor, 0.95f));
+			const bool bTwoLines = !Item.Detail.IsEmpty();
+			DrawUiText(Item.Label, CentreX, CentreY - (bTwoLines ? Pt(7.f) : 0.f), 13.f, true, UiOnAccentColor, 0.5f, 0.5f);
+			if (bTwoLines)
+			{
+				DrawUiText(Item.Detail, CentreX, CentreY + Pt(9.f), 11.f, false, UiOnAccentColor, 0.5f, 0.5f);
+			}
+		}
+		else
+		{
+			DrawPlateOutline(ItemLeft, ItemTop, ItemW, ItemH, Corner, Pt(1.5f), SnorkelerHudFade(UiDangerColor, 0.6f));
+			DrawUiText(Item.Label, CentreX, CentreY, 13.f, true, UiDangerColor, 0.5f, 0.5f);
+		}
+		break;
+	}
+
+	case ESnorkelerMenuItemStyle::Back:
+	{
+		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, ItemH * 0.5f, UiTileColor);
+		const float LabelW = static_cast<float>(MeasureUiText(Item.Label, 13.f, true).X);
+		const float GroupLeft = CentreX - (Pt(5.f) + Pt(8.f) + LabelW) * 0.5f;
+		DrawChevron(FVector2D(GroupLeft + Pt(2.5f), CentreY), FVector2D(-1.0, 0.0), Pt(4.5f), Pt(2.f), UiTextColor);
+		DrawUiText(Item.Label, GroupLeft + Pt(13.f), CentreY, 13.f, true, UiTextColor, 0.f, 0.5f);
+		break;
+	}
+
+	default:
+		break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+void ASnorkelerHUD::ResolveUiFont()
+{
+	if (bUiFontResolved) { return; }
+	bUiFontResolved = true;
+
+	// The engine's own Roboto composite (Regular / Bold / Italic / Light faces). It is the engine's default
+	// small and medium font, so it is always loaded and cooked; no project asset involved.
+	UFont* Candidate = LoadObject<UFont>(nullptr, TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+	if (!Candidate && GEngine)
+	{
+		Candidate = GEngine->GetMediumFont();
+	}
+	const bool bRuntimeFont = Candidate && Candidate->FontCacheType == EFontCacheType::Runtime;
+	if (bRuntimeFont && FEngineFontServices::IsInitialized() && FEngineFontServices::Get().GetFontMeasure().IsValid())
+	{
+		UiFont = Candidate;
+	}
+	else
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[HUD] Roboto runtime font unavailable - drawing with the scaled engine font"));
+	}
+}
+
+float ASnorkelerHUD::GetCanvasDpi() const
+{
+	return (Canvas && Canvas->Canvas) ? FMath::Max(0.01f, Canvas->Canvas->GetDPIScale()) : 1.f;
+}
+
+FSlateFontInfo ASnorkelerHUD::MakeUiFont(float SizePt, bool bBold) const
+{
+	static const FName BoldFace(TEXT("Bold"));
+	static const FName RegularFace(TEXT("Regular"));
+	// Slate sizes are points at 96 DPI (x 4/3 to pixels) and the canvas renders glyphs at its DPI scale,
+	// so this is the size that comes out at exactly SizePt * PointScale canvas pixels.
+	const float PixelSize = FMath::Max(1.f, SizePt * PointScale);
+	return FSlateFontInfo(UiFont, FMath::Max(1.f, PixelSize * 0.75f / GetCanvasDpi()), bBold ? BoldFace : RegularFace);
+}
+
+FVector2D ASnorkelerHUD::MeasureUiText(const FString& Text, float SizePt, bool bBold) const
+{
+	if (Text.IsEmpty()) { return FVector2D::ZeroVector; }
+	if (UiFont)
+	{
+		const TSharedPtr<FSlateFontMeasure> FontMeasure = FEngineFontServices::Get().GetFontMeasure();
+		if (FontMeasure.IsValid())
+		{
+			const FVector2f Measured = FontMeasure->Measure(Text, MakeUiFont(SizePt, bBold), GetCanvasDpi());
+			return FVector2D(Measured.X, Measured.Y);
+		}
+	}
+	const UFont* LegacyFont = GEngine ? GEngine->GetLargeFont() : nullptr;
+	if (!LegacyFont || LegacyFont->GetMaxCharHeight() <= 0.f) { return FVector2D::ZeroVector; }
+	const float LegacyScale = SizePt * PointScale * SnorkelerHudLineHeight / LegacyFont->GetMaxCharHeight();
+	return FVector2D(LegacyFont->GetStringSize(*Text) * LegacyScale, LegacyFont->GetMaxCharHeight() * LegacyScale);
+}
+
+FVector2D ASnorkelerHUD::DrawUiText(const FString& Text, float AnchorX, float AnchorY, float SizePt, bool bBold,
+	const FLinearColor& TextColor, float AlignX, float AlignY, bool bShadow)
+{
+	if (!Canvas || Text.IsEmpty() || TextColor.A <= 0.f) { return FVector2D::ZeroVector; }
+
+	const FVector2D Extent = MeasureUiText(Text, SizePt, bBold);
+	const FVector2D DrawAt(AnchorX - Extent.X * AlignX, AnchorY - Extent.Y * AlignY);
+	const FLinearColor ShadowTint = SnorkelerHudFade(UiShadowColor, TextColor.A);
+	const FVector2D ShadowOffset(0.0, FMath::Max(1.0, static_cast<double>(PointScale)));
+
+	if (UiFont)
+	{
+		FCanvasTextItem TextItem(DrawAt, FText::FromString(Text), MakeUiFont(SizePt, bBold), TextColor);
+		if (bShadow) { TextItem.EnableShadow(ShadowTint, ShadowOffset); }
+		Canvas->DrawItem(TextItem);
+		return Extent;
+	}
+
+	const UFont* LegacyFont = GEngine ? GEngine->GetLargeFont() : nullptr;
+	if (!LegacyFont || LegacyFont->GetMaxCharHeight() <= 0.f) { return Extent; }
+	const float LegacyScale = SizePt * PointScale * SnorkelerHudLineHeight / LegacyFont->GetMaxCharHeight();
+	FCanvasTextItem TextItem(DrawAt, FText::FromString(Text), LegacyFont, TextColor);
+	TextItem.Scale = FVector2D(LegacyScale, LegacyScale);
+	if (bShadow) { TextItem.EnableShadow(ShadowTint, ShadowOffset); }
+	Canvas->DrawItem(TextItem);
+	return Extent;
+}
+
+FString ASnorkelerHUD::FitUiText(const FString& Text, float SizePt, bool bBold, float MaxWidth) const
+{
+	if (MaxWidth <= 0.f || MeasureUiText(Text, SizePt, bBold).X <= MaxWidth) { return Text; }
+	FString Trimmed = Text;
+	while (Trimmed.Len() > 1)
+	{
+		Trimmed.LeftChopInline(1);
+		Trimmed.TrimEndInline();
+		const FString Candidate = Trimmed + TEXT("...");
+		if (MeasureUiText(Candidate, SizePt, bBold).X <= MaxWidth) { return Candidate; }
+	}
+	return TEXT("...");
+}
+
+int32 ASnorkelerHUD::DrawWrappedUiText(const FString& Text, float TextLeft, float TextTop, float MaxWidth, float SizePt,
+	bool bBold, const FLinearColor& TextColor, int32 MaxLines)
+{
+	TArray<FString> Words;
+	Text.ParseIntoArray(Words, TEXT(" "), true);
+	if (Words.Num() == 0) { return 0; }
+
+	TArray<FString> Lines;
+	FString Current;
+	for (const FString& Word : Words)
+	{
+		const FString Candidate = Current.IsEmpty() ? Word : (Current + TEXT(" ") + Word);
+		if (Current.IsEmpty() || MeasureUiText(Candidate, SizePt, bBold).X <= MaxWidth)
+		{
+			Current = Candidate;
+		}
+		else
+		{
+			Lines.Add(Current);
+			Current = Word;
+		}
+	}
+	Lines.Add(Current);
+
+	const int32 LineLimit = FMath::Max(1, MaxLines);
+	if (Lines.Num() > LineLimit)
+	{
+		FString LastLine = Lines[LineLimit - 1];
+		for (int32 Extra = LineLimit; Extra < Lines.Num(); ++Extra)
+		{
+			LastLine += TEXT(" ") + Lines[Extra];
+		}
+		Lines.SetNum(LineLimit);
+		Lines[LineLimit - 1] = LastLine;
+	}
+
+	const float LineStep = Pt(SizePt * SnorkelerHudLineHeight * 0.95f);
+	for (int32 Index = 0; Index < Lines.Num(); ++Index)
+	{
+		DrawUiText(FitUiText(Lines[Index], SizePt, bBold, MaxWidth), TextLeft, TextTop + Index * LineStep, SizePt, bBold, TextColor);
+	}
+	return Lines.Num();
+}
+
+// ---------------------------------------------------------------------------
+// Shapes
+// ---------------------------------------------------------------------------
+// AHUD's own DrawRect / DrawLine overlap at their seams, which doubles a translucent colour's alpha
+// along every join. Everything round or rounded is therefore one translucent triangle list whose
+// triangles only share edges, drawn on the canvas's white texture - still no texture, material or
+// new .uasset of our own.
+
+void ASnorkelerHUD::AddShapeTri(const FVector2D& A, const FVector2D& B, const FVector2D& C, const FLinearColor& TriColor)
+{
+	FCanvasUVTri& Tri = ShapeTris.AddDefaulted_GetRef();
+	Tri.V0_Pos = A;
+	Tri.V1_Pos = B;
+	Tri.V2_Pos = C;
+	Tri.V0_UV = FVector2D::ZeroVector;
+	Tri.V1_UV = FVector2D::ZeroVector;
+	Tri.V2_UV = FVector2D::ZeroVector;
+	Tri.V0_Color = TriColor;
+	Tri.V1_Color = TriColor;
+	Tri.V2_Color = TriColor;
+}
+
+void ASnorkelerHUD::FlushShapes()
+{
+	if (Canvas && ShapeTris.Num() > 0 && Canvas->DefaultTexture)
+	{
+		if (const FTexture* WhiteResource = Canvas->DefaultTexture->GetResource())
+		{
+			FCanvasTriangleItem TriangleItem(ShapeTris, WhiteResource);
+			TriangleItem.BlendMode = SE_BLEND_Translucent;
+			Canvas->DrawItem(TriangleItem);
+		}
+	}
+	ShapeTris.Reset();
+}
+
+int32 ASnorkelerHUD::CircleSegmentsFor(float Radius) const
+{
+	// Keeps the chord error around a third of a pixel from a 16 px dot to a 250 px disc.
+	return FMath::Clamp(FMath::CeilToInt(Radius * 0.35f), 16, 72);
+}
 
 void ASnorkelerHUD::DrawDisc(const FVector2D& Centre, float Radius, const FLinearColor& DiscColor)
 {
-	if (!Canvas || Radius <= 0.5f || DiscColor.A <= 0.f) { return; }
-
-	// FVector2D is double-precision in UE5 (LWC) and every canvas call takes floats, so the centre is
-	// narrowed once here rather than at a dozen call sites.
-	const float CX = static_cast<float>(Centre.X);
-	const float CY = static_cast<float>(Centre.Y);
-
-	// One row every ~1 px is indistinguishable from a real circle at these sizes, and the row count
-	// is clamped so a huge disc on a 4K screen still costs a bounded number of DrawRect calls.
-	const int32 Rows = FMath::Clamp(FMath::CeilToInt(Radius), 8, 96);
-	const float RowHeight = (Radius * 2.f) / static_cast<float>(Rows);
-
-	for (int32 Row = 0; Row < Rows; ++Row)
+	if (Radius <= 0.25f || DiscColor.A <= 0.f) { return; }
+	const int32 Segments = CircleSegmentsFor(Radius);
+	FVector2D Previous = Centre + FVector2D(Radius, 0.0);
+	for (int32 Step = 1; Step <= Segments; ++Step)
 	{
-		// Half-width at the vertical centre of this row: sqrt(R^2 - dy^2).
-		const float RowTop = CY - Radius + Row * RowHeight;
-		const float DeltaY = (RowTop + RowHeight * 0.5f) - CY;
-		const float HalfWidth = FMath::Sqrt(FMath::Max(0.f, Radius * Radius - DeltaY * DeltaY));
-		if (HalfWidth <= 0.25f) { continue; }
-		DrawRect(DiscColor, CX - HalfWidth, RowTop, HalfWidth * 2.f, RowHeight + 0.5f);
+		const float Angle = 2.f * UE_PI * Step / Segments;
+		const FVector2D Next = Centre + FVector2D(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius);
+		AddShapeTri(Centre, Previous, Next, DiscColor);
+		Previous = Next;
 	}
+	FlushShapes();
 }
 
 void ASnorkelerHUD::DrawRing(const FVector2D& Centre, float Radius, float Thickness, const FLinearColor& RingColor)
@@ -369,258 +1021,138 @@ void ASnorkelerHUD::DrawRing(const FVector2D& Centre, float Radius, float Thickn
 
 void ASnorkelerHUD::DrawArc(const FVector2D& Centre, float Radius, float Thickness, float Fraction, const FLinearColor& ArcColor)
 {
-	if (!Canvas || Radius <= 0.5f || ArcColor.A <= 0.f) { return; }
-
 	const float Sweep = FMath::Clamp(Fraction, 0.f, 1.f);
-	if (Sweep <= 0.f) { return; }
+	if (Radius <= 0.25f || Sweep <= 0.f || ArcColor.A <= 0.f) { return; }
+	const float Half = FMath::Max(0.5f, Thickness * 0.5f);
+	const float Outer = Radius + Half;
+	const float Inner = FMath::Max(0.f, Radius - Half);
+	const int32 Segments = FMath::Max(3, FMath::CeilToInt(CircleSegmentsFor(Outer) * Sweep));
 
-	const int32 Segments = FMath::Max(3, FMath::CeilToInt(FMath::Max(3, TouchCircleSegments) * Sweep));
-	const float Line = FMath::Max(1.f, Thickness);
-	const float CX = static_cast<float>(Centre.X);
-	const float CY = static_cast<float>(Centre.Y);
-
-	// Starts at 12 o'clock and sweeps clockwise, because that is how a filling timer reads.
-	float PrevX = CX;
-	float PrevY = CY - Radius;
+	// Starts at 12 o'clock and sweeps clockwise on screen (Y grows downward), as a filling timer reads.
+	auto PointAt = [&Centre](float Angle, float AtRadius)
+	{
+		return Centre + FVector2D(FMath::Cos(Angle) * AtRadius, FMath::Sin(Angle) * AtRadius);
+	};
+	float Angle = -0.5f * UE_PI;
+	FVector2D PrevOuter = PointAt(Angle, Outer);
+	FVector2D PrevInner = PointAt(Angle, Inner);
 	for (int32 Step = 1; Step <= Segments; ++Step)
 	{
-		const float Alpha = static_cast<float>(Step) / static_cast<float>(Segments);
-		const float Angle = -(UE_PI * 0.5f) + Alpha * Sweep * 2.f * UE_PI;
-		const float PointX = CX + FMath::Cos(Angle) * Radius;
-		const float PointY = CY + FMath::Sin(Angle) * Radius;
-		DrawLine(PrevX, PrevY, PointX, PointY, ArcColor, Line);
-		PrevX = PointX;
-		PrevY = PointY;
+		Angle = -0.5f * UE_PI + 2.f * UE_PI * Sweep * Step / Segments;
+		const FVector2D NextOuter = PointAt(Angle, Outer);
+		const FVector2D NextInner = PointAt(Angle, Inner);
+		AddShapeTri(PrevOuter, NextOuter, NextInner, ArcColor);
+		AddShapeTri(PrevOuter, NextInner, PrevInner, ArcColor);
+		PrevOuter = NextOuter;
+		PrevInner = NextInner;
 	}
+	FlushShapes();
 }
 
-void ASnorkelerHUD::DrawCentredText(const FString& Text, const FVector2D& Centre, UFont* InFont, float InScale, const FLinearColor& TextColor)
+void ASnorkelerHUD::BuildRoundedRectPoints(float RectLeft, float RectTop, float RectWidth, float RectHeight, float Radius, int32 CornerSegments, TArray<FVector2D>& OutPoints) const
 {
-	if (!InFont || Text.IsEmpty()) { return; }
-	const float Scale = FMath::Max(0.05f, InScale);
-	const float Width = static_cast<float>(InFont->GetStringSize(*Text)) * Scale;
-	const float Height = InFont->GetMaxCharHeight() * Scale;
-	DrawText(Text, TextColor, static_cast<float>(Centre.X) - Width * 0.5f,
-		static_cast<float>(Centre.Y) - Height * 0.5f, InFont, Scale);
-}
-
-// ---------------------------------------------------------------------------
-// Touch overlay
-// ---------------------------------------------------------------------------
-// The floating move stick on the left (base ring where the thumb landed, thumb disc where it is
-// now, a SPRINT pip once it is out at the rim), and the four buttons up the right edge. The STICK
-// button carries a filling arc that closes at ASnorkelerCharacter::FlickHoldTime, so the player can
-// see the flick coming instead of counting to half a second - the existing FLICK marker under the
-// crosshair then confirms it is primed.
-//
-// Nothing here decides anything: every position, radius and pressed flag comes from
-// ASnorkelerPlayerController::GetTouchState(), which is also what the fingers are hit-tested
-// against. One source of truth for where the buttons are.
-void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State, UFont* InFont, float InUiScale)
-{
-	if (!Canvas) { return; }
-
-	const float UiScale = FMath::Max(0.01f, InUiScale);
-	const float Line = FMath::Max(1.f, TouchLineThickness * UiScale);
-	const float BaseAlpha = FMath::Clamp(TouchOpacity, 0.f, 1.f);
-	const float ActiveAlpha = FMath::Clamp(TouchActiveOpacity, 0.f, 1.f);
-
-	auto Tint = [](FLinearColor InColor, float Alpha)
+	OutPoints.Reset();
+	const float CornerRadius = FMath::Clamp(Radius, 0.f, FMath::Min(RectWidth, RectHeight) * 0.5f);
+	const int32 Segments = FMath::Max(1, CornerSegments);
+	// Corner centres clockwise from the top-left, with the angle each corner's quarter starts at (screen
+	// space: 180 = left, 270 = up).
+	const FVector2D Centres[4] =
 	{
-		InColor.A = Alpha;
-		return InColor;
+		FVector2D(RectLeft + CornerRadius, RectTop + CornerRadius),
+		FVector2D(RectLeft + RectWidth - CornerRadius, RectTop + CornerRadius),
+		FVector2D(RectLeft + RectWidth - CornerRadius, RectTop + RectHeight - CornerRadius),
+		FVector2D(RectLeft + CornerRadius, RectTop + RectHeight - CornerRadius),
 	};
-
-	// --- the floating move stick. Drawn only while a thumb is down: an empty ring sitting in the
-	// corner of the screen would be a lie, since the stick appears wherever the thumb lands.
-	// Every position in State is in full-viewport pixels; the canvas may be the engine's safe-zone
-	// canvas, offset by CanvasOrigin (see DrawHUD).
-	if (State.bStickActive && State.StickRadius > 0.f)
+	for (int32 Corner = 0; Corner < 4; ++Corner)
 	{
-		const FVector2D StickAnchorLocal = State.StickAnchor - CanvasOrigin;
-		const FVector2D StickThumbLocal = State.StickThumb - CanvasOrigin;
-
-		DrawRing(StickAnchorLocal, State.StickRadius, Line, Tint(TouchBaseColor, BaseAlpha));
-
-		const float ThumbRadius = FMath::Max(4.f, State.StickRadius * FMath::Clamp(TouchThumbFraction, 0.1f, 1.f));
-		const bool bDeflected = !State.StickValue.IsNearlyZero();
-		const FLinearColor ThumbColor = (bDeflected && !State.bAutoPilot) ? TouchActiveColor : TouchBaseColor;
-		DrawDisc(StickThumbLocal, ThumbRadius, Tint(ThumbColor, bDeflected ? ActiveAlpha : BaseAlpha));
-
-		// SPRINT pip: auto-sprint has no button of its own, so it needs a tell.
-		if (State.bSprinting && !State.bAutoPilot)
+		const float StartAngle = UE_PI + Corner * 0.5f * UE_PI;
+		for (int32 Step = 0; Step <= Segments; ++Step)
 		{
-			DrawRing(StickAnchorLocal, State.StickRadius + Line * 2.f, Line, Tint(TouchSprintColor, ActiveAlpha));
-			DrawCentredText(FString(TEXT("SPRINT")),
-				FVector2D(StickAnchorLocal.X, StickAnchorLocal.Y - State.StickRadius - 14.f * UiScale),
-				InFont, FMath::Max(0.1f, TouchLabelScale) * UiScale * 0.85f,
-				Tint(TouchSprintColor, ActiveAlpha));
+			const float Angle = StartAngle + 0.5f * UE_PI * Step / Segments;
+			OutPoints.Add(Centres[Corner] + FVector2D(FMath::Cos(Angle) * CornerRadius, FMath::Sin(Angle) * CornerRadius));
 		}
-	}
-
-	// --- the buttons. A press tints and fills; on auto-pilot (a dead-ball restart, when the pawn
-	// ignores move / stick / dive input anyway) the tint is held back so the overlay does not claim
-	// to be doing something the pawn is discarding.
-	const float LabelScale = FMath::Max(0.1f, TouchLabelScale) * UiScale;
-	for (const FSnorkelerTouchButtonState& Button : State.Buttons)
-	{
-		if (Button.Radius <= 0.f) { continue; }
-
-		// Hit-tested in viewport pixels, drawn on the (possibly safe-zone-offset) canvas.
-		const FVector2D ButtonCentre = Button.Centre - CanvasOrigin;
-		const bool bLit = Button.bPressed && !State.bAutoPilot;
-		const FLinearColor Face = bLit ? TouchActiveColor : TouchBaseColor;
-
-		// A filled disc only while held; otherwise a faint fill plus the outline, so the button is
-		// legible against bright water without ever hiding the pool.
-		DrawDisc(ButtonCentre, Button.Radius, Tint(Face, bLit ? ActiveAlpha * 0.55f : BaseAlpha * 0.35f));
-		DrawRing(ButtonCentre, Button.Radius, Line, Tint(Face, bLit ? ActiveAlpha : BaseAlpha));
-
-		// STEAL available: another swimmer's puck is inside StealRadius of the blade, so pressing
-		// STICK takes it. A bold outline (TouchStealColor, green) just outside the disc, at full
-		// opacity so it reads at a glance during play.
-		if (Button.Button == ESnorkelerTouchButton::Stick && State.bStealAvailable)
-		{
-			DrawRing(ButtonCentre, Button.Radius + Line * 2.f, Line * 3.f, TouchStealColor);
-		}
-
-		// STICK: the arc closes as the hold approaches FlickHoldTime; a release after it completes
-		// is a flick instead of a bump.
-		if (Button.Button == ESnorkelerTouchButton::Stick && State.StickHoldFraction > 0.f)
-		{
-			DrawArc(ButtonCentre, Button.Radius - Line, Line * 2.f, State.StickHoldFraction,
-				Tint(TouchFlickArcColor, ActiveAlpha));
-		}
-
-		DrawCentredText(FString(SnorkelerHudTouchButtonLabel(Button.Button)), ButtonCentre, InFont,
-			(Button.Button == ESnorkelerTouchButton::View || Button.Button == ESnorkelerTouchButton::Menu) ? LabelScale * 0.8f : LabelScale,
-			Tint(TouchLabelColor, bLit ? 1.f : FMath::Max(BaseAlpha * 2.2f, 0.55f)));
-	}
-
-	// --- flick aim: the finger holding STICK has slid far enough to steer the view. A thin line from the
-	// button to the finger and a small ring under it say "this slide is aiming"; both brighten once the
-	// hold has become a flick (the arc on STICK is closed), which is the moment aiming matters.
-	if (State.bStickAiming && State.Buttons.IsValidIndex(static_cast<int32>(ESnorkelerTouchButton::Stick)))
-	{
-		const FSnorkelerTouchButtonState& StickButton = State.Buttons[static_cast<int32>(ESnorkelerTouchButton::Stick)];
-		const FVector2D From = StickButton.Centre - CanvasOrigin;
-		const FVector2D To = State.StickAimPoint - CanvasOrigin;
-		const float AimAlpha = (State.StickHoldFraction >= 1.f) ? ActiveAlpha : BaseAlpha;
-		const FLinearColor AimColor = Tint(TouchFlickArcColor, AimAlpha);
-		DrawLine(static_cast<float>(From.X), static_cast<float>(From.Y), static_cast<float>(To.X), static_cast<float>(To.Y), AimColor, Line);
-		DrawRing(To, 14.f * UiScale, Line, AimColor);
-	}
-
-	// --- snorkeler.TouchDebug: a magenta crosshair wherever the engine says a finger is (after
-	// snorkeler.TouchScale), and a readout of the last press. A crosshair that is not under the finger
-	// means the touch Location and the viewport are in different pixel spaces.
-	if (State.bDebug)
-	{
-		const FLinearColor DebugColor(1.f, 0.1f, 0.9f, 1.f);
-		const float Arm = 24.f * UiScale;
-		for (const FVector2D& Finger : State.DebugFingers)
-		{
-			const float FX = static_cast<float>(Finger.X - CanvasOrigin.X);
-			const float FY = static_cast<float>(Finger.Y - CanvasOrigin.Y);
-			DrawLine(FX - Arm, FY, FX + Arm, FY, DebugColor, Line);
-			DrawLine(FX, FY - Arm, FX, FY + Arm, DebugColor, Line);
-		}
-
-		const FString Readout = FString::Printf(
-			TEXT("touch raw %.0f,%.0f  x%.3f -> %.0f,%.0f   viewport %.0fx%.0f   canvas %.0fx%.0f @ %.0f,%.0f"),
-			State.DebugLastRaw.X, State.DebugLastRaw.Y, State.DebugTouchScale.X,
-			State.DebugLastScaled.X, State.DebugLastScaled.Y,
-			State.DebugViewport.X, State.DebugViewport.Y, Canvas->ClipX, Canvas->ClipY,
-			CanvasOrigin.X, CanvasOrigin.Y);
-		const float ReadoutScale = FMath::Max(0.1f, TouchLabelScale) * UiScale * 0.8f;
-		DrawText(Readout, DebugColor, SafeAreaLeft + 8.f * UiScale, Canvas->ClipY * 0.5f, InFont, ReadoutScale);
-
-		// Why the STICK outline is or is not lit: a steal needs the flat distance inside the radius
-		// AND the swimmer on the bottom.
-		const FString StealText = (State.DebugStealDistance < 0.f)
-			? FString(TEXT("steal: nobody else is carrying the puck"))
-			: FString::Printf(TEXT("steal: %.0f cm flat (need <= %.0f)   on bottom: %s   outline: %s"),
-				State.DebugStealDistance, State.DebugStealRadius,
-				State.bDebugAtBottom ? TEXT("yes") : TEXT("NO"),
-				State.bStealAvailable ? TEXT("ON") : TEXT("off"));
-		DrawText(StealText, DebugColor, SafeAreaLeft + 8.f * UiScale,
-			Canvas->ClipY * 0.5f + InFont->GetMaxCharHeight() * ReadoutScale + 4.f * UiScale, InFont, ReadoutScale);
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Game setup menu
-// ---------------------------------------------------------------------------
-// Same rules as the touch overlay: the controller lays the tiles out in viewport pixels and
-// hit-tests them; this only paints, subtracting CanvasOrigin because the HUD canvas sits inside the
-// engine's safe-zone transform.
-void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu, UFont* InFont)
+void ASnorkelerHUD::DrawPlate(float PlateLeft, float PlateTop, float PlateWidth, float PlateHeight, float Radius, const FLinearColor& PlateColor)
 {
-	if (!Canvas || !InFont) { return; }
-	const float MenuScale = FMath::Max(0.1f, Menu.UiScale);
-
-	// Dim the whole screen, safe-zone margins included (the canvas origin is inset, so start behind it).
-	const float OriginX = static_cast<float>(CanvasOrigin.X);
-	const float OriginY = static_cast<float>(CanvasOrigin.Y);
-	DrawRect(MenuDimColor, -OriginX, -OriginY, Canvas->ClipX + OriginX * 2.f + 4.f, Canvas->ClipY + OriginY * 2.f + 4.f);
-
-	const FString TitleText = Menu.Title.IsEmpty() ? FString(TEXT("POOL SNORKELER")) : Menu.Title;
-	DrawCentredText(TitleText, Menu.TitleCentre - CanvasOrigin, InFont, 1.5f * MenuScale, MenuTextColor);
-	if (!Menu.Subtitle.IsEmpty())
+	if (PlateWidth <= 0.f || PlateHeight <= 0.f || PlateColor.A <= 0.f) { return; }
+	TArray<FVector2D> Points;
+	BuildRoundedRectPoints(PlateLeft, PlateTop, PlateWidth, PlateHeight, Radius, FMath::Clamp(FMath::CeilToInt(Radius * 0.35f), 2, 16), Points);
+	// Convex, so a fan from the centre covers it exactly.
+	const FVector2D Middle(PlateLeft + PlateWidth * 0.5f, PlateTop + PlateHeight * 0.5f);
+	for (int32 Index = 0; Index < Points.Num(); ++Index)
 	{
-		DrawCentredText(Menu.Subtitle,
-			FVector2D(Menu.TitleCentre.X, Menu.TitleCentre.Y + 38.f * MenuScale) - CanvasOrigin, InFont, 0.7f * MenuScale, MenuDetailColor);
+		AddShapeTri(Middle, Points[Index], Points[(Index + 1) % Points.Num()], PlateColor);
 	}
-	// Section headings ("VENUE") in the outline colour, so they read as labels rather than buttons.
-	for (const FSnorkelerMenuHeading& Heading : Menu.Headings)
+	FlushShapes();
+}
+
+void ASnorkelerHUD::DrawPlateOutline(float PlateLeft, float PlateTop, float PlateWidth, float PlateHeight, float Radius, float Thickness, const FLinearColor& LineColor)
+{
+	if (PlateWidth <= 0.f || PlateHeight <= 0.f || LineColor.A <= 0.f) { return; }
+	const float Line = FMath::Clamp(Thickness, 0.5f, FMath::Min(PlateWidth, PlateHeight) * 0.5f);
+	const int32 CornerSegments = FMath::Clamp(FMath::CeilToInt(Radius * 0.35f), 2, 16);
+	TArray<FVector2D> OuterPoints;
+	TArray<FVector2D> InnerPoints;
+	BuildRoundedRectPoints(PlateLeft, PlateTop, PlateWidth, PlateHeight, Radius, CornerSegments, OuterPoints);
+	BuildRoundedRectPoints(PlateLeft + Line, PlateTop + Line, PlateWidth - Line * 2.f, PlateHeight - Line * 2.f,
+		FMath::Max(0.f, Radius - Line), CornerSegments, InnerPoints);
+	const int32 Count = FMath::Min(OuterPoints.Num(), InnerPoints.Num());
+	for (int32 Index = 0; Index < Count; ++Index)
 	{
-		DrawCentredText(Heading.Text, Heading.Centre - CanvasOrigin, InFont, 0.8f * MenuScale, MenuOutlineColor);
+		const int32 Next = (Index + 1) % Count;
+		AddShapeTri(OuterPoints[Index], OuterPoints[Next], InnerPoints[Next], LineColor);
+		AddShapeTri(OuterPoints[Index], InnerPoints[Next], InnerPoints[Index], LineColor);
 	}
+	FlushShapes();
+}
 
-	const float Line = FMath::Max(1.f, 2.f * MenuScale);
-	for (const FSnorkelerMenuItem& Item : Menu.Items)
+void ASnorkelerHUD::DrawThickLine(const FVector2D& From, const FVector2D& To, float Thickness, const FLinearColor& LineColor)
+{
+	const FVector2D Along = To - From;
+	if (Along.IsNearlyZero() || LineColor.A <= 0.f) { return; }
+	const FVector2D Across = FVector2D(-Along.Y, Along.X).GetSafeNormal() * FMath::Max(0.5f, Thickness * 0.5f);
+	AddShapeTri(From + Across, To + Across, To - Across, LineColor);
+	AddShapeTri(From + Across, To - Across, From - Across, LineColor);
+	FlushShapes();
+}
+
+void ASnorkelerHUD::DrawChevron(const FVector2D& Centre, const FVector2D& Direction, float HalfSize, float Thickness, const FLinearColor& ChevronColor)
+{
+	const FVector2D Forward = Direction.GetSafeNormal();
+	if (Forward.IsNearlyZero()) { return; }
+	const FVector2D Side(-Forward.Y, Forward.X);
+	const FVector2D Tip = Centre + Forward * (HalfSize * 0.5f);
+	const FVector2D Back = Centre - Forward * (HalfSize * 0.5f);
+	// Each arm runs a little past the tip so the two meet in a closed point.
+	const FVector2D Overrun = Forward * (Thickness * 0.35f);
+	DrawThickLine(Back + Side * HalfSize, Tip + Overrun, Thickness, ChevronColor);
+	DrawThickLine(Back - Side * HalfSize, Tip + Overrun, Thickness, ChevronColor);
+}
+
+void ASnorkelerHUD::DrawTeamPip(const FVector2D& Centre, float Radius, bool bWhiteTeam, bool bYou)
+{
+	if (bYou)
 	{
-		const FVector2D TileCentre = Item.Centre - CanvasOrigin;
-		const float Left = static_cast<float>(TileCentre.X - Item.HalfSize.X);
-		const float Top = static_cast<float>(TileCentre.Y - Item.HalfSize.Y);
-		const float Right = static_cast<float>(TileCentre.X + Item.HalfSize.X);
-		const float Bottom = static_cast<float>(TileCentre.Y + Item.HalfSize.Y);
-
-		DrawRect(Item.bCurrent ? MenuCurrentColor : MenuTileColor, Left, Top, Right - Left, Bottom - Top);
-		DrawLine(Left, Top, Right, Top, MenuOutlineColor, Line);
-		DrawLine(Right, Top, Right, Bottom, MenuOutlineColor, Line);
-		DrawLine(Right, Bottom, Left, Bottom, MenuOutlineColor, Line);
-		DrawLine(Left, Bottom, Left, Top, MenuOutlineColor, Line);
-
-		// A slim tile (RESUME, SETTINGS, BACK) packs its two lines tighter than a full-height one. A slim
-		// tile that can carry a badge (the PLAYER choices on the settings page) keeps a third line free for
-		// it at the bottom, decided by the badge STRING rather than bCurrent so a whole row lines up.
-		const bool bSlimTile = Item.HalfSize.Y < 50.f * MenuScale;
-		const bool bSlimWithBadge = bSlimTile && !Item.Badge.IsEmpty();
-		if (Item.Detail.IsEmpty())
-		{
-			DrawCentredText(Item.Label, FVector2D(TileCentre.X, TileCentre.Y - (bSlimWithBadge ? 7.f : 0.f) * MenuScale),
-				InFont, 0.95f * MenuScale, MenuTextColor);
-		}
-		else if (bSlimWithBadge)
-		{
-			DrawCentredText(Item.Label, FVector2D(TileCentre.X, TileCentre.Y - 13.f * MenuScale), InFont, 0.9f * MenuScale, MenuTextColor);
-			DrawCentredText(Item.Detail, FVector2D(TileCentre.X, TileCentre.Y + 8.f * MenuScale), InFont, 0.5f * MenuScale, MenuDetailColor);
-		}
-		else if (bSlimTile)
-		{
-			DrawCentredText(Item.Label, FVector2D(TileCentre.X, TileCentre.Y - 10.f * MenuScale), InFont, 0.95f * MenuScale, MenuTextColor);
-			DrawCentredText(Item.Detail, FVector2D(TileCentre.X, TileCentre.Y + 17.f * MenuScale), InFont, 0.5f * MenuScale, MenuDetailColor);
-		}
-		else
-		{
-			DrawCentredText(Item.Label, FVector2D(TileCentre.X, TileCentre.Y - 16.f * MenuScale), InFont, 1.15f * MenuScale, MenuTextColor);
-			DrawCentredText(Item.Detail, FVector2D(TileCentre.X, TileCentre.Y + 26.f * MenuScale), InFont, 0.55f * MenuScale, MenuDetailColor);
-		}
-		if (Item.bCurrent && !Item.Badge.IsEmpty())
-		{
-			DrawCentredText(Item.Badge,
-				FVector2D(TileCentre.X, Bottom - (bSlimWithBadge ? 10.f : 12.f) * MenuScale), InFont, 0.45f * MenuScale, MenuOutlineColor);
-		}
+		DrawRing(Centre, Radius + Pt(2.f), Pt(2.f), UiAccentColor);
 	}
+	if (bWhiteTeam)
+	{
+		DrawDisc(Centre, Radius, UiTextColor);
+	}
+	else
+	{
+		DrawDisc(Centre, Radius, FLinearColor(FColor(11, 17, 22)));
+		DrawRing(Centre, Radius - Pt(0.75f), Pt(1.5f), FLinearColor(FColor(125, 151, 166)));
+	}
+}
+
+void ASnorkelerHUD::DrawPill(const FString& Text, float RightX, float TopY)
+{
+	const float TextW = static_cast<float>(MeasureUiText(Text, 11.f, true).X);
+	const float PillH = Pt(19.f);
+	const float PillW = TextW + Pt(14.f);
+	DrawPlate(RightX - PillW, TopY, PillW, PillH, PillH * 0.5f, UiAccentColor);
+	DrawUiText(Text, RightX - PillW * 0.5f, TopY + PillH * 0.5f, 11.f, true, UiOnAccentColor, 0.5f, 0.5f);
 }

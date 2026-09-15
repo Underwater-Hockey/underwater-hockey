@@ -131,6 +131,31 @@ namespace
 	}
 }
 
+const TArray<FVector>& SnorkelerStickMesh::GetMK1HullPoints()
+{
+	static TArray<FVector> Hull;
+	if (Hull.Num() == 0)
+	{
+		TArray<FSnkStickStation> Stations;
+		SnkStickBuildStations(Stations);
+		for (int32 Index = 0; Index < Stations.Num(); ++Index)
+		{
+			// Stations are 0.75 cm apart along the body, so every other one is plenty for a floor test;
+			// the last (the very end of the tip cap) is always kept, the first is the end of the butt cap.
+			if (Index % 2 != 0 && Index != Stations.Num() - 1) { continue; }
+			const FSnkStickStation& Station = Stations[Index];
+			for (const double SideY : { -1.0, 1.0 })
+			{
+				for (const double SideZ : { -1.0, 1.0 })
+				{
+					Hull.Add(FVector(Station.X, Station.CentreY + SideY * Station.HalfWidth, Station.CentreZ + SideZ * Station.HalfThick));
+				}
+			}
+		}
+	}
+	return Hull;
+}
+
 UStaticMesh* SnorkelerStickMesh::GetMK1()
 {
 	static UStaticMesh* Cached = nullptr;
