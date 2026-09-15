@@ -45,8 +45,9 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
-	/** How quickly the puck chases the carrier's stick point (VInterpTo speed). */
-	UPROPERTY(EditAnywhere, Category = "Puck") float FollowInterpSpeed = 8.f;
+	/** A carried puck is locked to the carrier's stick point every frame; this is only the ease onto
+	    the stick at the moment of a pick-up or steal (s). It replaced a VInterpTo chase that felt elastic. */
+	UPROPERTY(EditAnywhere, Category = "Puck") float CarrySettleSeconds = 0.1f;
 	/** Pool floor height; the puck rests at FloorZ + half its thickness. */
 	UPROPERTY(EditAnywhere, Category = "Puck") float FloorZ = -300.f;
 	/** Optional override; falls back to /Game/Pool/Materials/M_Puck then M_Plastic. */
@@ -59,14 +60,37 @@ public:
 		exactly the requested distance: v0 = sqrt(2 * a * d). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float SlideDeceleration = 250.f;
 	/** Range of a flick's arc, measured from the launch point to touchdown: 4 ft. */
-	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickDistance = 122.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickDistance = 152.5f;   // 122 cm + 25%
+	/** Share of the flicker's forward swim speed the puck keeps through the flight: extra range =
+		speed along the aim x flight time x this. 1 = the full momentum with no loss to the water;
+		0.5 at a 150 cm/s swim and a 1.1 s flight adds ~80 cm, ~130 cm at a sprint. Swimming away
+		from the aim never shortens a flick. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickCarrierSpeedFactor = 0.5f;
 	/** Apex of the flick arc above the rest height. */
-	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickPeakHeight = 25.f;
-	/** Effective underwater gravity for a flick (cm/s^2, positive = pulls down). A real puck is
-		lead-cored and drops fast; this is tuned for a snappy flight, not for air. */
-	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float PuckGravity = 600.f;
-	/** How far the puck skids on after a flick touches down. */
-	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideDistance = 15.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickPeakHeight = 76.2f;   // 2.5 ft at full power
+	/** A flick's path through the water is not a gravity arc: it climbs fast off the stick, glides over
+		the apex, then sinks, while water drag bleeds the horizontal speed off. The whole path is a
+		function of normalised flight time, so it lands on the requested range and height at any frame
+		rate. Flight time of a full-height flick (s); lower flicks are shorter (sqrt of the height share). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickFlightSeconds = 1.1f;
+	/** Share of the flight spent climbing to the apex (the rest is the glide and the sink). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickApexFraction = 0.3f;
+	/** How hard water drag slows the puck along its path: 0 = constant speed, larger = quick off the
+		stick and slow at touchdown. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickWaterDrag = 2.0f;
+	/** Shape of the sink after the apex: 1 = straight down at a steady rate, higher = a longer glide
+		near the apex, then a steeper drop. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickSinkExponent = 1.7f;
+	/** How far the puck carries on after a flick touches down (12 in): still on its edge, one small
+		bounce and a decaying wobble, then it tips over flat. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideDistance = 30.5f;
+	/** Height of the single bounce at touchdown (cm). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingBounceHeight = 5.f;
+	/** Peak side-to-side wobble while it skids on its edge (deg), decaying to nothing by the end. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingWobbleDegrees = 18.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingWobbleHz = 5.f;
+	/** Last share of the landing skid over which the puck tips from its edge down flat. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingTipOverFraction = 0.4f;
 	/** No pick-up for this long after a bump / flick comes to rest, so the striker cannot instantly regrab. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float PickupCooldown = 0.25f;
 	/** After a steal, the player the puck was taken FROM may not pick it up again for this long.
@@ -86,6 +110,9 @@ public:
 		Carried and the pick-up lock is cleared for the thief but armed against the victim for
 		StealProtectSeconds. Returns false if NewCarrier is null or already holds it. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") bool TransferTo(ASnorkelerCharacter* NewCarrier);
+	/** Whether TransferTo(NewCarrier) would succeed right now (not already theirs, and not the swimmer
+	    it was just stolen from inside StealProtectSeconds). Lets the HUD's steal prompt match the press. */
+	UFUNCTION(BlueprintPure, Category = "Puck") bool CanTransferTo(const ASnorkelerCharacter* NewCarrier) const;
 	/** Drop the carrier and re-spot the puck (Z is snapped to GetRestZ()). Used after a goal. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ResetTo(const FVector& NewLocation);
 
@@ -93,7 +120,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Puck") void Bump(const FVector& Direction, float Distance);
 	/** Detach and fly edge-on along Direction: range Distance with apex PeakHeight above the rest
 		height (<= 0 uses FlickDistance / FlickPeakHeight), then a short landing skid. */
-	UFUNCTION(BlueprintCallable, Category = "Puck") void Flick(const FVector& Direction, float Distance, float PeakHeight);
+	/** CarrierForwardSpeed: how fast the flicker was swimming along Direction at release (cm/s, >= 0).
+		The puck keeps FlickCarrierSpeedFactor of that momentum for the whole flight, so a flick from a
+		swimmer moving forward carries further than the same flick from a standstill. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void Flick(const FVector& Direction, float Distance, float PeakHeight, float CarrierForwardSpeed = 0.f);
 
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsCarried() const { return Carrier.IsValid(); }
 	bool IsCarriedBy(const ASnorkelerCharacter* Who) const { return Carrier.IsValid() && Carrier.Get() == Who; }
@@ -146,12 +176,23 @@ protected:
 	FVector FlightOrigin = FVector::ZeroVector;
 	float FlightTime = 0.f;
 	float FlightDuration = 0.f;
-	float FlightSpeedXY = 0.f;
-	float FlightSpeedZ = 0.f;
-	/** 0 = lying flat, 1 = stood on edge across MotionDir (flat faces pointing fore/aft). */
+	/** Range and apex height of the flick in progress (cm). */
+	float FlightRange = 0.f;
+	float FlightPeak = 0.f;
+	/** 0 = lying flat, 1 = stood on its edge, edge-first along MotionDir. */
 	float EdgeBlend = 0.f;
+	/** The current slide is the skid after a flick lands (bounce, wobble, tip over) rather than a bump. */
+	bool bLandingSkid = false;
+	/** Landing skid bookkeeping: its length, how far it has gone, how long it has run, and its own
+		deceleration (matched to the touchdown speed so the puck does not lurch when it lands). */
+	float SkidTotal = 0.f;
+	float SkidTravelled = 0.f;
+	float SkidTime = 0.f;
+	float SkidDecel = 0.f;
 	/** Counts down after a bump / flick; blocks pick-up while > 0. */
 	float PickupLock = 0.f;
+	/** Seconds since the current carry began (SetCarrier); drives the CarrySettleSeconds ease. */
+	float CarryTime = 0.f;
 	/** The player the puck was last stolen from; blocked from re-grabbing until StealProtectUntil.
 		Plain members: GetTimeSeconds() is a double in 5.8 and none of this needs reflecting. */
 	TWeakObjectPtr<ASnorkelerCharacter> StealVictim;

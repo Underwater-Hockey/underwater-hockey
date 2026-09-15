@@ -28,14 +28,47 @@ namespace
 	/** Stood on edge like a rolling coin: the cylinder axis is laid along Dir, so the two flat
 		faces look forward and back. Built by rotating the flat pose 90 deg about the travel-right
 		axis (UE quat order: A * B applies B first, then A). */
+	/** Stood on its edge EDGE-FIRST, like a rolling coin: the flat disc turned 90 deg about the travel
+	    direction, so the cylinder axis lies sideways, the thin edge leads and the flat faces look left
+	    and right. (It used to turn about the sideways axis, which put a flat face into the water.) */
 	FQuat PuckEdgeOrientation(const FVector& Dir)
 	{
-		const FVector Right = FVector::CrossProduct(FVector::UpVector, Dir).GetSafeNormal();
-		if (Right.IsNearlyZero())
+		const FVector Fwd = Dir.GetSafeNormal2D();
+		if (Fwd.IsNearlyZero())
 		{
 			return PuckFlatOrientation(Dir);
 		}
-		return FQuat(Right, FMath::DegreesToRadians(90.f)) * PuckFlatOrientation(Dir);
+		return FQuat(Fwd, FMath::DegreesToRadians(90.f)) * PuckFlatOrientation(Dir);
+	}
+
+	/** Share of a flick's range covered at normalised flight time U: quick off the stick, slowing as
+	    water drag bites (1 - e^-kU) / (1 - e^-k); straight-line for k ~ 0. */
+	float SnorkelerPuckFlickAlong(float U, float Drag)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		if (Drag < 0.01f) { return T; }
+		return (1.f - FMath::Exp(-Drag * T)) / (1.f - FMath::Exp(-Drag));
+	}
+
+	/** d(Along)/dU at touchdown, for the landing speed. */
+	float SnorkelerPuckFlickAlongRateAtEnd(float Drag)
+	{
+		if (Drag < 0.01f) { return 1.f; }
+		return Drag * FMath::Exp(-Drag) / (1.f - FMath::Exp(-Drag));
+	}
+
+	/** Share of the apex height at normalised flight time U: an ease-out climb to the apex over
+	    ApexFrac, then a glide that turns into a sink, 1 - s^SinkExp, back down to the tile. */
+	float SnorkelerPuckFlickHeight(float U, float ApexFrac, float SinkExp)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		const float A = FMath::Clamp(ApexFrac, 0.05f, 0.9f);
+		if (T <= A)
+		{
+			return FMath::Sin(0.5f * UE_PI * T / A);
+		}
+		const float S = (T - A) / (1.f - A);
+		return 1.f - FMath::Pow(S, FMath::Max(0.5f, SinkExp));
 	}
 }
 
@@ -108,9 +141,18 @@ void APuckActor::ApplyPuckMaterial()
 
 void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 {
+	// Tick after whoever carries the puck, so the carry reads the stick point the carrier placed THIS
+	// frame instead of last frame's (a frame of trail at swimming speed was part of the elastic feel).
+	if (ASnorkelerCharacter* Old = Carrier.Get())
+	{
+		if (Old != NewCarrier) { RemoveTickPrerequisiteActor(Old); }
+	}
 	Carrier = NewCarrier;
 	if (NewCarrier)
 	{
+		AddTickPrerequisiteActor(NewCarrier);
+		CarryTime = 0.f;
+		bLandingSkid = false;
 		Motion = EPuckMotion::Carried;
 		SlideSpeed = 0.f;
 		FlightTime = 0.f;
@@ -121,6 +163,7 @@ void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 
 void APuckActor::ClearCarrier()
 {
+	if (ASnorkelerCharacter* Old = Carrier.Get()) { RemoveTickPrerequisiteActor(Old); }
 	Carrier = nullptr;
 	if (Motion == EPuckMotion::Carried)
 	{
@@ -169,7 +212,7 @@ bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 	return true;
 }
 
-bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
+bool APuckActor::CanTransferTo(const ASnorkelerCharacter* NewCarrier) const
 {
 	if (!NewCarrier || NewCarrier == Carrier.Get()) { return false; }
 
@@ -181,6 +224,13 @@ bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
 	{
 		return false;
 	}
+	return true;
+}
+
+bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
+{
+	if (!CanTransferTo(NewCarrier)) { return false; }
+	const UWorld* World = GetWorld();
 
 	ASnorkelerCharacter* Old = Carrier.Get();
 	if (Old && Old->CarriedPuck.Get() == this) { Old->CarriedPuck = nullptr; }
@@ -226,6 +276,7 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	FlightDuration = 0.f;
 	EdgeBlend = 0.f;
 	PickupLock = 0.f;
+	bLandingSkid = false;
 
 	FVector L = NewLocation;
 	L.Z = GetRestZ();
@@ -314,8 +365,10 @@ FVector APuckActor::BeginLaunch(const FVector& Direction)
 	if (ASnorkelerCharacter* C = Carrier.Get())
 	{
 		if (C->CarriedPuck.Get() == this) { C->CarriedPuck = nullptr; }
+		RemoveTickPrerequisiteActor(C);
 	}
 	Carrier = nullptr;
+	bLandingSkid = false;
 
 	FVector Dir = Direction;
 	Dir.Z = 0.f;
@@ -348,28 +401,34 @@ void APuckActor::Bump(const FVector& Direction, float Distance)
 		Dist, *GetActorLocation().ToCompactString(), *MotionDir.ToCompactString(), SlideSpeed, SlideSpeed / Decel);
 }
 
-void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeight)
+void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeight, float CarrierForwardSpeed)
 {
 	const float Range = (Distance > 0.f) ? Distance : FlickDistance;
 	const float Peak = (PeakHeight > 0.f) ? PeakHeight : FlickPeakHeight;
-	const float Grav = FMath::Max(1.f, PuckGravity);
 
 	MotionDir = BeginLaunch(Direction);
 	FlightOrigin = GetActorLocation();
-	// Apex Peak -> vz = sqrt(2 g h); flight time t = 2 vz / g; horizontal speed = Range / t.
-	FlightSpeedZ = FMath::Sqrt(2.f * Grav * FMath::Max(1.f, Peak));
-	FlightDuration = 2.f * FlightSpeedZ / Grav;
-	FlightSpeedXY = (FlightDuration > 0.f) ? (Range / FlightDuration) : 0.f;
+	FlightRange = FMath::Max(0.f, Range);
+	FlightPeak = FMath::Max(1.f, Peak);
+	// A lower flick spends less time in the water, the way a smaller lift would under a real sink rate.
+	const float HeightShare = FMath::Clamp(FlightPeak / FMath::Max(1.f, FlickPeakHeight), 0.05f, 1.5f);
+	FlightDuration = FMath::Max(0.2f, FlickFlightSeconds * FMath::Sqrt(HeightShare));
+	// Momentum from the swimmer: the requested range is the flick itself, relative to the release
+	// point, and a forward-swimming flicker's speed carries the puck further on top of it.
+	const float CarryBonus = FMath::Max(0.f, CarrierForwardSpeed) * FMath::Max(0.f, FlickCarrierSpeedFactor) * FlightDuration;
+	FlightRange += CarryBonus;
 	FlightTime = 0.f;
+	bLandingSkid = false;
 	Motion = EPuckMotion::Flying;
 	PickupLock = PickupCooldown;
 
-	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm from %s along %s (peak %.0f cm, %.2f s, vxy %.0f cm/s, vz %.0f cm/s)"),
-		Range, *FlightOrigin.ToCompactString(), *MotionDir.ToCompactString(), Peak, FlightDuration, FlightSpeedXY, FlightSpeedZ);
+	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm (incl. %.0f cm from %.0f cm/s swim speed) from %s along %s (peak %.0f cm, %.2f s in the water)"),
+		FlightRange, CarryBonus, CarrierForwardSpeed, *FlightOrigin.ToCompactString(), *MotionDir.ToCompactString(), FlightPeak, FlightDuration);
 }
 
 void APuckActor::EnterResting()
 {
+	bLandingSkid = false;
 	Motion = EPuckMotion::Resting;
 	SlideSpeed = 0.f;
 	FlightTime = 0.f;
@@ -393,7 +452,7 @@ void APuckActor::UpdateEdgeOrientation(float DeltaSeconds, float TargetBlend, fl
 
 void APuckActor::TickSlide(float DeltaSeconds)
 {
-	const float Decel = FMath::Max(1.f, SlideDeceleration);
+	const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
 	const float TimeToStop = SlideSpeed / Decel;
 	const float Step = FMath::Min(DeltaSeconds, TimeToStop);
 	// Exact constant-deceleration integration, so the total skid is v0^2 / 2a to the centimetre.
@@ -401,13 +460,42 @@ void APuckActor::TickSlide(float DeltaSeconds)
 
 	FVector L = GetActorLocation() + MotionDir * Travel;
 	L.Z = GetRestZ();
+
+	if (bLandingSkid)
+	{
+		// After a flick: still on its edge, one small bounce over the first stretch of the skid, a
+		// side-to-side wobble that dies away, and over the last LandingTipOverFraction it tips flat.
+		// All of it is a function of how far the skid has gone, so it plays the same at any frame rate.
+		SkidTravelled += Travel;
+		SkidTime += DeltaSeconds;
+		const float Progress = (SkidTotal > KINDA_SMALL_NUMBER) ? FMath::Clamp(SkidTravelled / SkidTotal, 0.f, 1.f) : 1.f;
+
+		const float BounceShare = 0.45f;
+		if (Progress < BounceShare)
+		{
+			L.Z += static_cast<double>(FMath::Max(0.f, LandingBounceHeight) * FMath::Sin(UE_PI * Progress / BounceShare));
+		}
+
+		const float TipShare = FMath::Clamp(LandingTipOverFraction, 0.05f, 1.f);
+		EdgeBlend = FMath::Clamp((1.f - Progress) / TipShare, 0.f, 1.f);
+		const float Wobble = LandingWobbleDegrees * (1.f - Progress)
+			* FMath::Sin(2.f * UE_PI * FMath::Max(0.f, LandingWobbleHz) * SkidTime);
+		const FVector Fwd = MotionDir.GetSafeNormal2D();
+		const float TiltDeg = 90.f * EdgeBlend + Wobble * EdgeBlend;
+		SetActorRotation((FQuat(Fwd.IsNearlyZero() ? FVector::ForwardVector : Fwd, FMath::DegreesToRadians(TiltDeg))
+			* PuckFlatOrientation(MotionDir)).GetNormalized());
+	}
+
 	const bool bWall = ClampToWater(L);
 	MoveKinematic(L);
 
 	SlideSpeed = FMath::Max(0.f, SlideSpeed - Decel * Step);
 
-	// Keep settling flat while the skid plays out (a landing skid starts on edge).
-	UpdateEdgeOrientation(DeltaSeconds, 0.f, FlickSettleTime);
+	if (!bLandingSkid)
+	{
+		// A bump skids flat; keep settling flat in case anything left it tilted.
+		UpdateEdgeOrientation(DeltaSeconds, 0.f, FlickSettleTime);
+	}
 
 	if (bWall)
 	{
@@ -423,12 +511,12 @@ void APuckActor::TickSlide(float DeltaSeconds)
 
 void APuckActor::TickFlight(float DeltaSeconds)
 {
-	const float Grav = FMath::Max(1.f, PuckGravity);
 	FlightTime += DeltaSeconds;
-	const float T = FMath::Min(FlightTime, FlightDuration);
+	const float U = (FlightDuration > 0.f) ? FMath::Min(FlightTime / FlightDuration, 1.f) : 1.f;
 
-	FVector L = FlightOrigin + MotionDir * (FlightSpeedXY * T);
-	L.Z = FMath::Max<double>(FlightOrigin.Z + FlightSpeedZ * T - 0.5f * Grav * T * T, GetRestZ());
+	// Evaluated from the launch point every frame (not integrated), so range and apex are exact.
+	FVector L = FlightOrigin + MotionDir * static_cast<double>(FlightRange * SnorkelerPuckFlickAlong(U, FlickWaterDrag));
+	L.Z = static_cast<double>(GetRestZ() + FlightPeak * SnorkelerPuckFlickHeight(U, FlickApexFraction, FlickSinkExponent));
 
 	if (ClampToWater(L))
 	{
@@ -441,10 +529,11 @@ void APuckActor::TickFlight(float DeltaSeconds)
 	}
 	MoveKinematic(L);
 
-	// Roll up onto the edge over the first FlickRiseTime and stay there for the rest of the arc.
+	// Turn 90 deg up onto the edge, edge-first, over the first FlickRiseTime after release, and slice
+	// through the water like that for the rest of the flight.
 	UpdateEdgeOrientation(DeltaSeconds, 1.f, FlickRiseTime);
 
-	if (FlightTime >= FlightDuration)
+	if (U >= 1.f)
 	{
 		UE_LOG(LogPuck, Log, TEXT("Flick landed at %s, %.0f cm from the launch point"),
 			*L.ToCompactString(), static_cast<float>(FVector::Dist2D(FlightOrigin, L)));
@@ -452,7 +541,17 @@ void APuckActor::TickFlight(float DeltaSeconds)
 		const float Skid = FMath::Max(0.f, LandingSlideDistance);
 		if (Skid > 0.f)
 		{
-			SlideSpeed = FMath::Sqrt(2.f * FMath::Max(1.f, SlideDeceleration) * Skid);
+			// Carry on at the touchdown speed (the drag curve's own end speed) and stop exactly Skid cm
+			// further on, so the landing neither lurches forward nor stops dead.
+			const float LandSpeed = FMath::Clamp(
+				FlightRange * SnorkelerPuckFlickAlongRateAtEnd(FlickWaterDrag) / FMath::Max(0.05f, FlightDuration), 40.f, 250.f);
+			SkidDecel = FMath::Max(20.f, LandSpeed * LandSpeed / (2.f * Skid));
+			SlideSpeed = FMath::Sqrt(2.f * SkidDecel * Skid);
+			SkidTotal = Skid;
+			SkidTravelled = 0.f;
+			SkidTime = 0.f;
+			bLandingSkid = true;
+			EdgeBlend = 1.f;
 			Motion = EPuckMotion::Sliding;
 		}
 		else
@@ -500,8 +599,20 @@ void APuckActor::Tick(float DeltaSeconds)
 	RefreshWaterBounds();
 	ClampToWater(Target);
 
+	// Locked to the stick. The old VInterpTo chase (FollowInterpSpeed 8, plus a velocity lead to
+	// cancel its trail) read as an elastic tether in play. A carried puck now sits exactly on the
+	// stick point every frame; the only easing is CarrySettleSeconds at the moment it is picked up or
+	// stolen, finishing exactly on the stick so it neither teleports there nor lags behind. The puck
+	// ticks after its carrier (SetCarrier adds the tick prerequisite), so this is this frame's stick.
 	const FVector Current = GetActorLocation();
-	const FVector NewLoc = FMath::VInterpTo(Current, Target, DeltaSeconds, FollowInterpSpeed);
+	FVector NewLoc = Target;
+	const float PrevCarryTime = CarryTime;
+	CarryTime += DeltaSeconds;
+	if (CarrySettleSeconds > KINDA_SMALL_NUMBER && PrevCarryTime < CarrySettleSeconds)
+	{
+		const float Remaining = FMath::Max(KINDA_SMALL_NUMBER, CarrySettleSeconds - PrevCarryTime);
+		NewLoc = FMath::Lerp(Current, Target, FMath::Clamp(DeltaSeconds / Remaining, 0.f, 1.f));
+	}
 	MoveKinematic(NewLoc);
 
 	// Cosmetic: face the direction of travel.

@@ -6,7 +6,8 @@
 #   ./Scripts/mac_build_ios.sh dev         Development .ipa (default) - the iteration build
 #   ./Scripts/mac_build_ios.sh install     install the newest .ipa onto the connected iPhone
 #   ./Scripts/mac_build_ios.sh run         dev, then install
-#   ./Scripts/mac_build_ios.sh dist        Shipping + -distribution .ipa for TestFlight
+#   ./Scripts/mac_build_ios.sh dist        Shipping + -distribution .xcarchive for TestFlight / App Store
+#   ./Scripts/mac_build_ios.sh upload [x]  export + upload the newest (or given) .xcarchive to App Store Connect
 #   ./Scripts/mac_build_ios.sh clean       delete Intermediate/Build/IOS, Saved/StagedBuilds, Archive
 #
 # Everything is configurable from the block below, or by exporting the same names first:
@@ -40,7 +41,7 @@ ARCHIVE_DIR="${ARCHIVE_DIR:-$PROJECT_ROOT/Archive/IOS}"
 MAP="${MAP:-/Game/Pool/Maps/PoolLevel}"
 
 # Must match BundleIdentifier in Config/DefaultEngine.ini and the App ID in the developer portal.
-BUNDLE_ID="${BUNDLE_ID:-com.underwaterhockey.poolsnorkeler}"
+BUNDLE_ID="${BUNDLE_ID:-com.underwaterhockey.underwaterhockey}"
 
 # Extra flags appended to every BuildCookRun, e.g. EXTRA_UAT="-verbose".
 EXTRA_UAT="${EXTRA_UAT:-}"
@@ -52,6 +53,14 @@ info() { printf '    %s\n' "$*"; }
 die()  { printf '\nERROR: %s\n\n' "$*" >&2; exit 1; }
 
 RUNUAT="$UE_ROOT/Engine/Build/BatchFiles/RunUAT.sh"
+
+# If the active developer dir is the Command Line Tools (xcode-select was never pointed at
+# Xcode), use Xcode.app for this process instead of requiring `sudo xcode-select -s`.
+# xcodebuild, xcrun and `xcode-select -p` (which UBT reads) all honour DEVELOPER_DIR.
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* \
+      && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 
 preflight_common() {
     [[ "$(uname -s)" == "Darwin" ]] || die "This script only runs on macOS. Building and signing iOS requires a Mac (docs/ios_testflight.md section 2)."
@@ -96,10 +105,13 @@ preflight_build() {
     mkdir -p "$ARCHIVE_DIR"
 }
 
-# Locate the newest .ipa produced by a build.
+# Locate the newest .ipa or .app produced by a build. UE 5.8 (modern Xcode) archives a signed
+# PoolSnorkeler.app for Development builds and only makes an .ipa with -distribution; both
+# `xcrun devicectl device install app` and ios-deploy accept either.
 newest_ipa() {
     local found
-    found="$(find "$ARCHIVE_DIR" "$PROJECT_ROOT/Binaries/IOS" -name '*.ipa' -type f 2>/dev/null \
+    found="$(find "$ARCHIVE_DIR" "$PROJECT_ROOT/Binaries/IOS" -maxdepth 1 \
+                  \( -name '*.ipa' -type f -o -name '*.app' -type d \) 2>/dev/null \
              | xargs -I{} stat -f '%m %N' {} 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)"
     printf '%s' "$found"
 }
@@ -158,7 +170,8 @@ run_buildcookrun() {
     #   -package      make the .ipa (signs it)
     #   -archive      copy the result to -archivedirectory
     #   -pak -iostore matches UsePakFile/bUseIoStore in Config/DefaultGame.ini
-    #   -nocompileeditor  do not rebuild the editor; this is a game-only build
+    #   (no -nocompileeditor: the cook runs the project's Mac editor binary, and on a fresh Mac
+    #    Binaries/Mac/PoolSnorkelerEditor.target does not exist until UAT builds it)
     #   -nop4 -utf8output  no Perforce, readable log
     "$RUNUAT" BuildCookRun \
         -project="$PROJECT" \
@@ -168,7 +181,6 @@ run_buildcookrun() {
         -archivedirectory="$ARCHIVE_DIR" \
         -pak -iostore \
         -map="$MAP" \
-        -nocompileeditor \
         -nop4 -utf8output \
         "$@" ${EXTRA_UAT:+$EXTRA_UAT}
 
@@ -190,25 +202,116 @@ cmd_dev() {
     info "Next: ./Scripts/mac_build_ios.sh install"
 }
 
+# App Store Connect only accepts a build whose CFBundleVersion is higher than every earlier upload of
+# the same version. UE 5.8 writes it as <engine CL>.<counter> from Build/IOS/<checkout dir>.PackageVersionCounter
+# and adds 1 to the counter's second field after each build (Engine/Build/BatchFiles/Mac/
+# UpdateVersionAfterBuild.sh). That file is per checkout and not committed, so a fresh clone or a
+# second worktree would start again at .0.1 and be rejected. Seed it from the clock instead: minutes
+# since 2026-01-01 UTC only ever grows, whichever checkout builds.
+seed_build_number() {
+    local counter epoch minutes
+    counter="$PROJECT_ROOT/Build/IOS/$(basename "$PROJECT_ROOT").PackageVersionCounter"
+    epoch="$(date -u -j -f '%Y-%m-%d %H:%M:%S' '2026-01-01 00:00:00' +%s)"
+    minutes=$(( ( $(date -u +%s) - epoch ) / 60 ))
+    mkdir -p "$(dirname "$counter")"
+    # The post-build step adds 1 before it writes the xcconfig the archive reads.
+    echo "1.$((minutes - 1))" > "$counter"
+    info "build number (CFBundleVersion): <engine CL>.1.$minutes"
+}
+
+newest_xcarchive() {
+    find "$ARCHIVE_DIR" -maxdepth 1 -name '*.xcarchive' -type d 2>/dev/null \
+        | while IFS= read -r d; do stat -f '%m %N' "$d"; done | sort -rn | head -1 | cut -d' ' -f2-
+}
+
+# Print what App Store Connect will see, and flag the things that get a build rejected.
+verify_archive() {
+    local xc="$1" app plist exe ents
+    app="$(find "$xc/Products/Applications" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -1)"
+    [[ -n "$app" ]] || { info "WARNING: no .app inside $xc/Products/Applications"; return; }
+    plist="$app/Info.plist"
+    exe="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist" 2>/dev/null)"
+    say "Archive check"
+    info "archive      : $xc"
+    info "name         : $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist" 2>/dev/null)"
+    info "bundle id    : $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)"
+    info "version      : $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null) ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist" 2>/dev/null))"
+    info "minimum iOS  : $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist" 2>/dev/null)"
+    info "encryption   : ITSAppUsesNonExemptEncryption=$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$plist" 2>/dev/null)"
+    ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null || true)"
+    if echo "$ents" | grep -A1 'get-task-allow' | grep -q '<true/>'; then
+        info "signature    : development (expected: automatic signing archives with Apple Development; 'upload' re-signs with Apple Distribution + the App Store profile)"
+    else
+        info "signature    : release entitlements (no get-task-allow)"
+    fi
+    if [[ -d "$xc/dSYMs" ]] && ls "$xc/dSYMs" | grep -q .; then
+        info "dSYM         : $(ls "$xc/dSYMs" | head -1)"
+    else
+        info "WARNING: no dSYM in the archive - crash reports will not symbolicate (bGeneratedSYMFile)"
+    fi
+    if [[ -f "$exe" ]] && nm -u "$exe" 2>/dev/null | grep -q 'AVCaptureDevice'; then
+        if ! /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$plist" >/dev/null 2>&1; then
+            info "WARNING: camera APIs are linked but NSCameraUsageDescription is missing (ITMS-90683)"
+        fi
+    fi
+    info "app size     : $(du -sh "$app" | cut -f1)"
+}
+
 cmd_dist() {
     preflight_build
-    say "Distribution build for TestFlight"
-    info "This uses the Shipping configuration and -distribution, which requires a"
-    info "distribution certificate and an App Store provisioning profile for $BUNDLE_ID."
+    local version xcarchive
+    version="$(grep -m1 '^VersionInfo=' "$PROJECT_ROOT/Config/DefaultEngine.ini" | cut -d= -f2 | tr -d '[:space:]')"
+    xcarchive="$ARCHIVE_DIR/PoolSnorkeler-${version:-0}-$(date +%Y%m%d-%H%M).xcarchive"
+    say "Distribution build (Shipping) for TestFlight / the App Store"
+    info "archive : $xcarchive"
     info ""
-    info "Remember that Shipping compiles OUT the console and every UFUNCTION(Exec):"
-    info "AddBot, SetFormation, ResetMatch and ToggleCameraView are gone, and the"
-    info "four-finger-tap console does nothing. Bake OpponentBotCount / TeammateBotCount /"
-    info "RefereeCount into the game-mode defaults first (docs/ios_testflight.md item 17)."
+    info "Automatic signing makes the Apple Distribution certificate and App Store profile for"
+    info "$BUNDLE_ID, provided the Apple ID in Xcode > Settings > Accounts has the Account Holder"
+    info "or Admin role on the team."
+    info "Shipping compiles out the console: game setup, venues and the camera all live in the"
+    info "in-game menu, so nothing is lost for players; AddBot / SetFormation tweaks are dev-only."
+    seed_build_number
     info ""
-    info "Turn bGeneratedSYMFile=True on in Config/DefaultEngine.ini for this build so that"
-    info "TestFlight crash reports symbolicate."
+
+    # -distribution + an -archivedirectory ending in .xcarchive and NO -archive: UE 5.8 then builds
+    # the .xcarchive straight to that path (ApplePlatform.Automation.cs, "archivedirectory specifies a
+    # .xcarchive extension") instead of dropping it in ~/Library/Developer/Xcode/Archives.
+    "$RUNUAT" BuildCookRun \
+        -project="$PROJECT" \
+        -platform=IOS \
+        -clientconfig=Shipping \
+        -build -cook -stage -package -distribution \
+        -archivedirectory="$xcarchive" \
+        -pak -iostore \
+        -map="$MAP" \
+        -nop4 -utf8output \
+        ${EXTRA_UAT:+$EXTRA_UAT}
+
+    [[ -d "$xcarchive" ]] || die "No .xcarchive at $xcarchive - check the UAT log above.
+    If it built but landed elsewhere, look in ~/Library/Developer/Xcode/Archives."
+    verify_archive "$xcarchive"
     info ""
-    run_buildcookrun Shipping -distribution
-    info ""
-    info "Next: upload the .ipa - Transporter.app, or"
-    info "  xcrun altool --upload-app -f <ipa> -t ios -u <apple-id> -p <app-specific-password>"
-    info "See docs/ios_mac_deploy.md, the TestFlight section."
+    info "Next: ./Scripts/mac_build_ios.sh upload   (or Xcode > Window > Organizer > Distribute App)"
+}
+
+cmd_upload() {
+    preflight_common
+    local xc="${1:-}"
+    [[ -n "$xc" ]] || xc="$(newest_xcarchive)"
+    [[ -n "$xc" && -d "$xc" ]] || die "No .xcarchive found under $ARCHIVE_DIR. Build one first:  $0 dist"
+    # AutomationTool resolves -XcArchive against its own working directory (the engine), not ours.
+    xc="$(cd "$xc" && pwd -P)"
+    verify_archive "$xc"
+    say "Uploading $(basename "$xc") to App Store Connect (TestFlight)"
+    info "Signs in as the Apple ID in Xcode > Settings > Accounts (Account Holder, Admin or App Manager)."
+    "$RUNUAT" ExportAppleBuild \
+        -project="$PROJECT" \
+        -XcArchive="$xc" \
+        -Plist=ExportOptions_UploadTestFlight \
+        -nop4 -utf8output
+    say "Uploaded."
+    info "App Store Connect processes the build (usually 5-30 minutes), emails you, and then it"
+    info "appears under TestFlight. Internal testers can install it from the TestFlight app straight away."
 }
 
 cmd_install() {
@@ -234,7 +337,20 @@ cmd_install() {
     info "ios-deploy not found; using xcrun devicectl (Xcode 15+)."
     info "Detecting the connected device..."
     local udid
-    udid="$(xcrun devicectl list devices 2>/dev/null | awk '/connected/ {print $(NF-1)}' | head -1 || true)"
+    # The State column reads "available (paired)" (two words) on current Xcode, so parse the JSON
+    # instead of the table: first iPhone whose tunnel is not "unavailable".
+    local devjson
+    devjson="$(mktemp -t devicectl)"
+    xcrun devicectl list devices --json-output "$devjson" >/dev/null 2>&1 || true
+    udid="$(/usr/bin/python3 - "$devjson" <<'PY' 2>/dev/null || true
+import json, sys
+for d in json.load(open(sys.argv[1]))["result"]["devices"]:
+    if d.get("hardwareProperties", {}).get("deviceType") == "iPhone" \
+       and d.get("connectionProperties", {}).get("tunnelState") != "unavailable":
+        print(d["identifier"]); break
+PY
+)"
+    rm -f "$devjson"
     [[ -n "$udid" ]] || die "Could not identify a connected device.
     Run '$0 devices' to see what Xcode can see, then install by hand:
         xcrun devicectl device install app --device <identifier> \"$ipa\""
@@ -274,6 +390,7 @@ case "${1:-dev}" in
     projectfiles|xcode)   cmd_projectfiles ;;
     dev|build)            cmd_dev ;;
     dist|shipping)        cmd_dist ;;
+    upload|testflight)    cmd_upload "${2:-}" ;;
     install|deploy)       cmd_install ;;
     run)                  cmd_run ;;
     clean)                cmd_clean ;;

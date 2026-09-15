@@ -45,6 +45,20 @@ xcodebuild -version          # confirm 26.x
 
 Launch Xcode once by hand to accept the licence.
 
+**Download the Metal toolchain.** Xcode 26 no longer ships the `metal` shader compiler; without
+it the cook dies in `ShaderCompilerEditor.cpp` with "cannot execute tool 'metal' due to missing
+Metal Toolchain". One-off, ~690 MB, no sudo:
+
+```bash
+xcodebuild -downloadComponent MetalToolchain
+xcrun metal --version        # confirm it runs
+```
+
+Xcode 26.4 works with UE 5.8.2 (its `Apple_SDK.json` allows 15.2 to 27.9); 26.1.1 is only the
+version Epic tested. `mac_build_ios.sh` uses `/Applications/Xcode.app` by itself when
+`xcode-select` still points at the Command Line Tools, so the `sudo xcode-select -s` step is
+optional.
+
 **Turn off automatic updates for Xcode.** Apple ships Xcode updates that break UE toolchains on a
 regular cadence; UE 5.8 is pinned to 26.1.1 for a reason. Keep the installer.
 
@@ -109,6 +123,14 @@ IOSTeamID=A1B2C3D4E5
    It is marked `>>> FILL THIS IN ON THE MAC <<<` in the file. `bAutomaticSigning=True` is already
    set, so Unreal will ask Xcode's machinery for a certificate and profile from that team.
 
+   **Also set it in `[/Script/MacTargetPlatform.XcodeProjectSettings]`** (same file, just above).
+   UE 5.8 only builds Apple targets through "modern Xcode", and that path reads `CodeSigningTeam`,
+   `CodeSigningPrefix` and `BundleIdentifier` from that section; `IOSTeamID` alone leaves
+   `DEVELOPMENT_TEAM` empty in the generated xcconfig. Both are filled in for team `X34Z46H22Q`.
+
+   The generated project lands at `Intermediate/ProjectFilesIOS/PoolSnorkeler (IOS).xcodeproj`
+   (not a workspace in the repo root) on an installed engine.
+
 4. Confirm **Signing & Capabilities shows no red text.** If it does, stop and fix it here —
    nothing downstream works until this page is clean.
 
@@ -120,7 +142,7 @@ content. Build with `mac_build_ios.sh`.
 developer.apple.com → **Certificates, Identifiers & Profiles → Identifiers → "+" → App IDs → App**:
 
 - Description: `PoolSnorkeler`
-- Bundle ID: **explicit**, `com.underwaterhockey.poolsnorkeler`
+- Bundle ID: **explicit**, `com.underwaterhockey.underwaterhockey`
 
 It must match `BundleIdentifier` in `Config/DefaultEngine.ini` exactly, and it can never change
 afterwards. Explicit, not wildcard — TestFlight requires an application identifier in the
@@ -167,7 +189,22 @@ Budget an afternoon for the first build and do not interpret its duration as a p
 - **Cook: a few minutes.** There are only 21 `.uasset`/`.umap` files and one map.
 - **Link and package: a few minutes.** The arm64 engine link is the bulk of it.
 - **Later builds: single-digit minutes**, and a C++-only change is faster still.
-- **`.ipa` size: roughly 150–300 MB**, dominated by the engine binary, not content.
+- **Output: a signed `Archive/IOS/PoolSnorkeler.app`, ~440 MB**, not an `.ipa`. A `-distribution`
+  build on the Mac makes an `.xcarchive` instead (see Part 3); `install` takes the `.app` as-is.
+
+Measured on an M2 (8 GB) with Xcode 26.4: the first full run was ~17 min (C++ 1 min, cook with
+~3,200 cold Metal shaders 15 min); a rerun with a warm DDC was **3 min 12 s** end to end.
+
+Three first-build failures that are fixed in the repo, in case they come back:
+
+- *`Binaries/Mac/PoolSnorkelerEditor.target` not found* at COOK: the cook runs the project's Mac
+  editor build. `mac_build_ios.sh` no longer passes `-nocompileeditor`, so UAT builds it.
+- *Cook failed, exit code 25* with only `GameFeatureData` errors in the summary: BuildCookRun fails
+  on any cook error even when the cook succeeded. `Config/DefaultGame.ini` now carries the
+  `[/Script/Engine.AssetManagerSettings]` rule that silences it.
+- *`loop will run at most once` (`-Wunreachable-code-loop-increment`)*: Apple clang errors on a
+  `for` over an iterator that always breaks/returns on the first pass; MSVC does not. Use
+  `if (TActorIterator<T> It(World); It)` instead.
 
 If you want to watch progress, UAT is verbose by default; the shader count ticking down is the
 "XX Shaders remaining" line.
@@ -216,73 +253,78 @@ If `Draw` dominates it is draw calls; if `GPU` dominates it is the water materia
 
 ---
 
-## Part 3 — TestFlight
+## Part 3 — TestFlight and the App Store
 
-### 1. Decide the configuration
+The app is published as **Underwater Hockey** (`BundleDisplayName`), bundle id
+`com.underwaterhockey.underwaterhockey`, version `VersionInfo` in `Config/DefaultEngine.ini`. Store
+listing text, age-rating and privacy answers and review notes are drafted in
+[`app_store_listing.md`](app_store_listing.md).
 
-- **Development** (default) — console works, testers can be told to run `AddBot`. Bigger and slower.
-  This is what to ship while iterating.
-- **Test** — Shipping-like performance with stats retained. The right choice for a
-  performance-focused round.
-- **Shipping** — smallest and fastest, but no console and **no `AddBot` / `SetFormation` /
-  `ResetMatch` at all**. Before shipping this, bake the bot counts into the `ASnorkelerGameMode`
-  defaults (`OpponentBotCount`, `TeammateBotCount`, `RefereeCount`), or testers get exactly one
-  configuration forever.
+### 1. What is already configured for a store build
 
-Whichever you choose, before the build you upload:
+- **Shipping** is what `dist` builds. The console and `UFUNCTION(Exec)` commands are compiled out,
+  and nothing is lost for players: game setup (Free swim / 1v1 / 3v3 / 6v6), venues and the camera
+  are all in the in-game menu. `AddBot` / `SetFormation` tweaking remains a Development-build tool.
+  `snorkeler.TouchDebug` (the magenta touch crosshairs) defaults to 0 in Shipping.
+- `bGeneratedSYMFile=True`: the dSYM goes into the archive so crash reports symbolicate.
+- `bEnableAdvertisingIdentifier=False`, `bEnableStoreKitSupport=False`: no AdSupport or StoreKit.
+- `AvfMedia` and `AudioCapture` plugins disabled: no camera / microphone APIs are linked, so no
+  purpose strings are needed (ITMS-90683).
+- App icon set and launch screen: `Build/IOS/Resources/Assets.xcassets` and
+  `Build/IOS/Resources/Graphics/LaunchScreenIOS.png` (placeholders; the 1024 px icon must stay
+  opaque). The generated Xcode project prefers these over the engine's Unreal defaults.
+- Export compliance: `bUsesNonExemptEncryption=False`, which UE writes into Info.plist as
+  `ITSAppUsesNonExemptEncryption = false`. Accurate: no network calls, no cryptography.
+- Privacy manifest: UE always bundles `Engine/Build/IOS/Resources/UEMetadata/PrivacyInfo.xcprivacy`
+  (required-reason APIs plus Epic's optional analytics / crash data types). A project manifest would
+  be added next to it, not merged, so none is added. The App Privacy answer is **Data Not Collected**.
 
-```ini
-; Config/DefaultEngine.ini
-[/Script/IOSRuntimeSettings.IOSRuntimeSettings]
-bGeneratedSYMFile=True
-```
+### 2. Signing: the Apple Distribution certificate
 
-so TestFlight crash reports symbolicate. Turn it back off for the fast iteration loop.
+`security find-identity -v -p codesigning` must list an **Apple Distribution** identity (a
+Development one is not enough). Create it once: **Xcode → Settings → Accounts → (the team) → Manage
+Certificates → "+" → Apple Distribution**. This needs the Account Holder or Admin role. Automatic
+signing then makes the App Store provisioning profile during the build.
 
-### 2. Create the App Store Connect record
-
-appstoreconnect.apple.com → **My Apps → "+" → New App**:
-
-- Platform: iOS
-- Name: must be unique across the entire App Store
-- Primary language, and the **Bundle ID** you registered
-- SKU: anything, e.g. `POOLSNORK001`
-
-### 3. Build the distribution .ipa
+### 3. Build the archive
 
 ```bash
 ./Scripts/mac_build_ios.sh dist
 ```
 
-Shipping + `-distribution`. This requires the distribution certificate and an App Store
-provisioning profile for `com.underwaterhockey.poolsnorkeler`.
+Shipping + `-distribution`, written straight to
+`Archive/IOS/PoolSnorkeler-<version>-<date>.xcarchive` (an `-archivedirectory` ending in
+`.xcarchive` with no `-archive` flag makes UE 5.8 put it there instead of
+`~/Library/Developer/Xcode/Archives`). The script:
+
+- seeds the build number (CFBundleVersion) from minutes since 2026-01-01 UTC, because App Store
+  Connect rejects a build number that is not higher than the last upload and UE's own counter file
+  (`Build/IOS/<checkout>.PackageVersionCounter`) restarts in every new checkout;
+- prints an **archive check**: display name, bundle id, version (build), minimum iOS, export
+  compliance, release entitlements (a `get-task-allow` = true warning means a Development signature),
+  the dSYM, missing purpose strings, and the app size.
+
+Bump `VersionInfo` (1.0.0 → 1.0.1 …) for each App Store release; TestFlight builds of the same
+version only need the build number to grow, which the script handles.
 
 ### 4. Upload
 
-Pick one:
+```bash
+./Scripts/mac_build_ios.sh upload            # newest archive
+./Scripts/mac_build_ios.sh upload <path>.xcarchive
+```
 
-- **Transporter.app** (free, Mac App Store) — drag the `.ipa` in, click Deliver. Simplest.
-- **`xcrun altool`**:
+Runs `RunUAT ExportAppleBuild -Plist=ExportOptions_UploadTestFlight` (`xcodebuild -exportArchive
+... -allowProvisioningUpdates`) as the Apple ID signed in to **Xcode → Settings → Accounts**
+(Account Holder, Admin or App Manager). No app-specific password is needed.
 
-  ```bash
-  xcrun altool --upload-app -f Archive/IOS/PoolSnorkeler.ipa -t ios \
-      -u <your-apple-id> -p <app-specific-password>
-  ```
-
-  Generate the app-specific password at appleid.apple.com → Sign-In and Security.
-- **Xcode Organizer** — Window → Organizer → the archive → Distribute App. Only useful if you
-  built through Xcode, which you are not.
-
-All three are macOS-only; there is no supported Windows uploader.
+Alternative: **Xcode → Window → Organizer**, pick the archive (File → Import if it is not listed) →
+**Distribute App → TestFlight & App Store**. Transporter needs an exported `.ipa` and is not needed.
 
 ### 5. Processing and export compliance
 
-Processing takes 5–30 minutes, after which the build appears under **TestFlight → iOS Builds**.
-
-You should **not** be asked the export-compliance question: the Info.plist already declares
-`ITSAppUsesNonExemptEncryption = false` via `AdditionalPlistData` in `Config/DefaultEngine.ini`.
-That is accurate — the app makes no network calls and uses no cryptography (the MCP plugins that
-opened a local socket are editor-only now). If you are asked anyway, answer "no".
+Processing takes 5–30 minutes, after which the build appears under **TestFlight → iOS Builds**. You
+should not be asked the export-compliance question (see §1); if you are, answer "no".
 
 ### 6. Internal testers
 
@@ -310,7 +352,7 @@ build with an empty one and tells you where to find it. If it is filled in and s
 - Is the account actually enrolled in the Developer Program, and has enrolment finished?
 - Signing & Capabilities in the generated workspace — is it clean, or red?
 
-### "No profiles for 'com.underwaterhockey.poolsnorkeler' were found"
+### "No profiles for 'com.underwaterhockey.underwaterhockey' were found"
 
 The App ID is not registered, or is registered with a different string. It must match
 `BundleIdentifier` character for character. Check for a typo, and check you created an **explicit**
