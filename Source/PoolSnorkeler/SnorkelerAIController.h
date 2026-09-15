@@ -155,6 +155,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhAiRole GetAiRole() const { return AiRole; }
 	/** This bot's position for the match (LF / CF / RF / LW / C / RW / LB / CB / RB / FB). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhPosition GetAssignedPosition() const { return AssignedPosition; }
+	/** The position a player preference maps to in a formation: the first entry of the preference's
+	    fallback list that the formation fields (docs/player_profile.md), or the formation's first slot
+	    for Any. Never fails - every list ends on a position all five formations have. */
+	static EUwhPosition ResolvePreferredPosition(EUwhFormation Formation, EUwhPreferredPosition Preference);
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") FString GetPositionName() const;
 	/** The formation my team is playing this match ("3-3", "2-3-1", ...). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") FString GetFormationName() const;
@@ -181,7 +185,7 @@ public:
 	// ---- tunables -----------------------------------------------------------
 	/** Blade-tip distance at which a steal is attempted. 30.48 cm = 12 in, matching the pawn's own
 	    ASnorkelerCharacter::StealRadius, which is what actually decides whether it lands. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealRadius = 30.48f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealRadius = 60.96f;   // matches the pawn's doubled 24 in
 	/** Seconds between steal attempts, so a failed one is not retried every frame. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealCooldownSeconds = 0.3f;
 	/** Horizontal distance to the puck at which the AI stops surface-swimming and dives (cm). */

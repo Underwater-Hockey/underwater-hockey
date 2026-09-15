@@ -11,6 +11,17 @@ class ASnorkelerCharacter;
 class ASnorkelerAIController;
 class ASnorkelerRefereeController;
 
+/** What the player picked on the game setup menu. */
+UENUM(BlueprintType)
+enum class EUwhGameSetup : uint8
+{
+	/** The player, the puck and the goals: no bots, no referees, play never stops. */
+	FreeSwim     UMETA(DisplayName = "Free swim"),
+	OneVOne      UMETA(DisplayName = "1 v 1"),
+	ThreeVThree  UMETA(DisplayName = "3 v 3"),
+	SixVSix      UMETA(DisplayName = "6 v 6"),
+};
+
 UCLASS()
 class POOLSNORKELER_API ASnorkelerGameMode : public AGameModeBase
 {
@@ -168,6 +179,25 @@ public:
 	    Accepts 3-3, 2-3-1, 3-2-1, 3-1-2, 2-2-2 (dashes optional). Every bot on that side re-deals
 	    its position immediately. */
 	UFUNCTION(Exec) void SetFormation(const FString& TeamName, const FString& FormationName);
+	/** Re-deal every bot's position on both sides now (RefreshAssignedPosition), e.g. after the human's
+	    preferred position changed (USnorkelerPlayerProfile::SetPreferredPosition). Safe mid-match: it is
+	    the same re-deal SetFormation does live. Returns how many bots were re-dealt. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") int32 RedealPositions();
+	/** The human's preferred formation (USnorkelerPlayerProfile) onto PlayerTeam's formation - only in a
+	    chosen 3 v 3 or 6 v 6 with the human in the match and something rendering (1 v 1 has no teammates,
+	    free swim no team, the headless sim no human). bRedeal re-deals at once if it changed anything,
+	    exactly as SetFormation does live. Called by every ResetMatch and by the profile's setter.
+	    Returns true if the formation changed. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") bool ApplyPreferredFormation(bool bRedeal);
+	/** END GAME on the pause menu (console `ReturnToSetupMenu`): back to the level-start state - no bots,
+	    no referees, 0-0, puck on the centre spot, the human held on its spot, awaiting a setup, unpaused.
+	    Leaves the referees' table, the venue and the player profile alone. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "UWH|Setup") void ReturnToSetupMenu();
+	/** Share (0..1) of bots spawned left-handed, picked deterministically from each bot's name so a
+	    sim spec always gets the same hands. 0 by default: the AI's wall drives, presses and
+	    containment were tuned and measured with the pusher on the right, and every sim baseline was
+	    taken that way; the mirrored rig itself is exercised by the human's left-handed option. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI", meta = (ClampMin = "0.0", ClampMax = "1.0")) float BotLeftHandedFraction = 0.f;
 
 	// ---- HUD feed -----------------------------------------------------------
 	/** World time of the last goal; ASnorkelerHUD fades its banner out from here. */
@@ -188,6 +218,23 @@ public:
 	/** Console: `ResetMatch` - zero the score, everybody teleported to the kickoff positions, phase
 	    Ready with the KickoffReadySeconds timer, then the buzzer. */
 	UFUNCTION(Exec) void ResetMatch();
+
+	// ---- game setup menu ------------------------------------------------------
+	/** Open the setup menu when the level starts (the player picks Free swim / 1v1 / 3v3 / 6v6) instead
+	    of dropping straight into the default line-up. Never in a render-less process or a -SimSpec run. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup") bool bShowSetupMenuAtStart = true;
+	/** True from BeginPlay until a setup is chosen (or ResetMatch / OnBuzzer is called from outside):
+	    nothing is spawned, the human floats on its spot and the match phases do not advance. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsAwaitingSetup() const { return bAwaitingSetup; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool HasChosenSetup() const { return bSetupChosen; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") EUwhGameSetup GetSetup() const { return CurrentSetup; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsFreeSwim() const { return bSetupChosen && CurrentSetup == EUwhGameSetup::FreeSwim; }
+	/** Tear down the bots and referees, set the line-up for Setup (Free swim 0 / 0 / no referees, 1v1
+	    one opponent, 3v3 two teammates and three opponents, 6v6 five and six; referees in every match)
+	    and start it with ResetMatch. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void StartSetup(EUwhGameSetup Setup);
+	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6`. */
+	UFUNCTION(Exec) void PlayMode(const FString& ModeName);
 
 	/** The restart buzzer: phase Playing, HUD flash, every player AI gets its kickoff reaction, the
 	    human gets control back, referees go back to covering. Safe to call from any phase (the sim
@@ -229,6 +276,10 @@ protected:
 
 	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
 	bool bPuckPlaced = true;
+	/** See IsAwaitingSetup / HasChosenSetup / GetSetup. */
+	bool bAwaitingSetup = false;
+	bool bSetupChosen = false;
+	EUwhGameSetup CurrentSetup = EUwhGameSetup::OneVOne;
 	/** How long the current Ready phase lasts (ReadySignalSeconds after a goal, KickoffReadySeconds at a start). */
 	float ReadyDuration = 2.f;
 	/** World time the current phase was entered (a double: GetTimeSeconds() is one in 5.8). */

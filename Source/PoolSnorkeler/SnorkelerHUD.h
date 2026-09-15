@@ -124,6 +124,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchActiveColor = FLinearColor(0.45f, 0.95f, 1.f, 1.f);
 	/** The STICK button's filling arc, which reaches all the way round at FlickHoldTime. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchFlickArcColor = FLinearColor(0.35f, 1.f, 0.75f, 1.f);
+	/** Outline on STICK while a press would steal the puck another swimmer is carrying. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchStealColor = FLinearColor(0.18f, 1.f, 0.32f, 1.f);
+
+	// ---- game setup menu ------------------------------------------------------
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuDimColor = FLinearColor(0.0f, 0.02f, 0.05f, 0.72f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuTileColor = FLinearColor(0.03f, 0.16f, 0.26f, 0.9f);
+	/** The setup being played right now. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuCurrentColor = FLinearColor(0.05f, 0.36f, 0.48f, 0.95f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuOutlineColor = FLinearColor(0.55f, 0.95f, 1.f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuTextColor = FLinearColor(1.f, 1.f, 1.f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Menu") FLinearColor MenuDetailColor = FLinearColor(0.75f, 0.9f, 0.95f, 1.f);
 	/** Tint of the SPRINT pip drawn on the stick ring once the thumb is past SprintThreshold. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchSprintColor = FLinearColor(1.f, 0.84f, 0.20f, 1.f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchLabelColor = FLinearColor(0.95f, 0.97f, 1.f, 0.9f);
@@ -137,6 +148,10 @@ protected:
 	    with their labels, and the filling arc on STICK that shows the flick threshold approaching.
 	    Called from DrawHUD only when the player controller reports the touch controls are on. */
 	void DrawTouchControls(const FSnorkelerTouchState& State, UFont* InFont, float InUiScale);
+	/** The game setup menu: a dimmed screen, the page's title / subtitle / section headings and the
+	    controller's tiles (home page: Resume, Free swim, 1v1, 3v3, 6v6, Settings; settings page: the
+	    three venues and Back). Drawn instead of the touch overlay and the banners while it is open. */
+	void DrawSetupMenu(const struct FSnorkelerMenuState& Menu, UFont* InFont);
 
 	// ---- canvas primitives --------------------------------------------------
 	// AHUD gives us rectangles, lines and text and nothing else, so the discs and rings are built
@@ -158,4 +173,9 @@ protected:
 	float SafeAreaTop = 0.f;
 	float SafeAreaRight = 0.f;
 	float SafeAreaBottom = 0.f;
+
+	/** Where this frame's canvas origin sits in viewport pixels. UGameViewportClient wraps every HUD in
+	    UCanvas::ApplySafeZoneTransform, so on a phone the canvas starts at the safe-area inset, not at
+	    (0, 0). Anything handed over in viewport pixels (the touch overlay) subtracts this to draw. */
+	FVector2D CanvasOrigin = FVector2D::ZeroVector;
 };
