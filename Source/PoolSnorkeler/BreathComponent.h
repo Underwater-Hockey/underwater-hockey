@@ -48,6 +48,30 @@ public:
 	    0 does NOT start a forced ascent by itself (the next submerged tick does that). */
 	UFUNCTION(BlueprintCallable, Category = "Breath") void SetBreathFraction(float NewFraction);
 
+	// ---- sub boost (docs/substitutions.md) ----------------------------------
+	// An extra air reserve that only fills while the swimmer sits in its team's substitution box, the
+	// extra rest a substitution gives. Full, it is worth SubBoostCapacity lungfuls on top of the normal
+	// breath and is used up FIRST whenever the snorkel is under; while any of it is left the swimmer
+	// swims SubBoostSpeedMultiplier faster. Nothing else refills it.
+
+	/** 0..1 of a full sub-boost bar. */
+	UFUNCTION(BlueprintPure, Category = "Breath|SubBoost") float GetSubBoostFraction() const { return SubBoost; }
+	/** Any sub boost left, i.e. the speed bonus is on. */
+	UFUNCTION(BlueprintPure, Category = "Breath|SubBoost") bool HasSubBoost() const { return SubBoost > 0.f; }
+	/** True while the game mode has this swimmer in its substitution box. */
+	UFUNCTION(BlueprintPure, Category = "Breath|SubBoost") bool IsSubBoostCharging() const { return bSubBoostCharging; }
+	/** The game mode turns charging on when the swimmer is subbed off and off when they rejoin. */
+	UFUNCTION(BlueprintCallable, Category = "Breath|SubBoost") void SetSubBoostCharging(bool bCharging);
+	/** Empty the bar and stop charging (a match reset). */
+	UFUNCTION(BlueprintCallable, Category = "Breath|SubBoost") void ClearSubBoost();
+
+	/** Air a FULL sub-boost bar adds, in lungfuls: 0.5 = leave the box with 50% more air. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|SubBoost") float SubBoostCapacity = 0.5f;
+	/** Seconds resting (snorkel out of the water) in the box to fill the bar from empty. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|SubBoost") float SubBoostChargeSeconds = 15.f;
+	/** Swim-speed multiplier while any sub boost is left. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|SubBoost") float SubBoostSpeedMultiplier = 1.15f;
+
 	// ---- tuning -------------------------------------------------------------
 	// Timings come from the UWH reference: a bottom phase runs 8-20 s and a surface recovery 2-6 s.
 	//
@@ -115,6 +139,8 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Breath") float CurrentDrainPerSecond = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Breath") float CurrentEffort = 1.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Breath") bool bOutOfBreath = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Breath|SubBoost") float SubBoost = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Breath|SubBoost") bool bSubBoostCharging = false;
 
 	/** Find (once) the movement component and the two rig components the submersion test needs.
 	    Everything is looked up by name on the owning actor, so this works for an AI-driven pawn and

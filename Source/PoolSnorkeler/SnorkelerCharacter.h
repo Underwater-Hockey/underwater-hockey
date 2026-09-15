@@ -84,6 +84,16 @@ public:
 	    them. Default false: nothing changes for a normal match. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") bool bSpectator = false;
 
+	// ---- substitutions (docs/substitutions.md) --------------------------------
+	/** Active = in the game. Bench / ToBench swimmers are in the water but off every roster, never touch
+	    the puck and are not sent to a wall at a restart; ASnorkelerGameMode owns the transitions. */
+	UPROPERTY(BlueprintReadOnly, Category = "UWH|Subs") EUwhSubStatus SubStatus = EUwhSubStatus::Active;
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") EUwhSubStatus GetSubStatus() const { return SubStatus; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") bool IsActivePlayer() const { return SubStatus == EUwhSubStatus::Active; }
+	/** Set on the bench bot that came on for the subbed-off human: it plays the human's position (the AI
+	    deals it the human's roster slot and preferred position) until the human calls it back. */
+	UPROPERTY() TWeakObjectPtr<ASnorkelerCharacter> SubStandInFor;
+
 	// ---- water referee -------------------------------------------------------
 	/** True for the three water referees (docs/referees.md). Set by ASnorkelerGameMode::SpawnReferee
 	    before FinishSpawning. A referee is never on a roster (GetTeamPlayers skips it), never steals,

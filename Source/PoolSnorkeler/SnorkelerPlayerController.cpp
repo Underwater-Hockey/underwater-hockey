@@ -895,6 +895,16 @@ void ASnorkelerPlayerController::InjectTouchInput()
 	TouchState.bAutoPilot = Swimmer->IsAutoPilot();
 	// Same test the press itself runs, so the green outline never promises a steal that would fail.
 	TouchState.bStealAvailable = Swimmer->CanStealNow();
+
+	// Subbed off: STICK becomes CALL SUB, with no flick arc (docs/substitutions.md).
+	const ASnorkelerGameMode* const SubsMode = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const EUwhBenchState BenchState = SubsMode ? SubsMode->GetHumanBenchState() : EUwhBenchState::None;
+	TouchState.bStickCallsSub = (BenchState != EUwhBenchState::None);
+	TouchState.bSubCallAvailable = (BenchState == EUwhBenchState::SubbedOff);
+	if (TouchState.bStickCallsSub)
+	{
+		TouchState.StickHoldFraction = 0.f;
+	}
 }
 
 // ---------------------------------------------------------------------------

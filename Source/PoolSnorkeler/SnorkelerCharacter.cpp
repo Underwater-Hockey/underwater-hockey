@@ -759,7 +759,7 @@ bool ASnorkelerCharacter::CanStealNow() const
 	// APuckActor::TransferTo), so the green STICK outline never promises a steal that would fail:
 	// not already carrying, not a referee, not on the dead-ball auto-pilot, play live, somebody
 	// else's puck inside StealRadius of the blade, and not locked out as its last victim.
-	if (CarriedPuck.IsValid() || bReferee || bAutoPilot) { return false; }
+	if (CarriedPuck.IsValid() || bReferee || bAutoPilot || !IsActivePlayer()) { return false; }
 	if (const UWorld* World = GetWorld())
 	{
 		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
@@ -800,8 +800,8 @@ float ASnorkelerCharacter::GetStealDebugDistance() const
 bool ASnorkelerCharacter::TryStealPuck()
 {
 	// Dead ball: nobody plays the puck between a goal and the buzzer (docs/referees.md), and a
-	// referee never takes it off anybody.
-	if (bReferee) { return false; }
+	// referee never takes it off anybody. Neither does a swimmer who is not in the game (subbed off).
+	if (bReferee || !IsActivePlayer()) { return false; }
 	if (const UWorld* World = GetWorld())
 	{
 		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
@@ -834,6 +834,15 @@ void ASnorkelerCharacter::UpdatePuckInteraction(float DeltaSeconds)
 	// Wind-up blend for the pusher; UpdateGear reads it next frame. It grows with the flick power, so
 	// the blade visibly draws back further the longer the button is held.
 	FlickWindupBlend = FMath::FInterpTo(FlickWindupBlend, bFlickPrimed ? GetFlickPower() : 0.f, DeltaSeconds, FlickWindupSpeed);
+
+	// Off the court (on the bench, or called off and swimming to the box): hands off the puck.
+	if (!IsActivePlayer())
+	{
+		if (APuckActor* Dropped = CarriedPuck.Get()) { Dropped->ClearCarrier(); }
+		CarriedPuck = nullptr;
+		bFlickPrimed = false;
+		return;
+	}
 
 	if (APuckActor* Held = CarriedPuck.Get())
 	{
@@ -2219,6 +2228,23 @@ void ASnorkelerCharacter::Input_StickStarted()
 {
 	// Dead ball: the stick does nothing until the buzzer.
 	if (bAutoPilot) { return; }
+
+	// Subbed off (docs/substitutions.md): the stick button is CALL SUB and does nothing else. The press is
+	// spent, so its release cannot bump anything either.
+	if (!IsActivePlayer())
+	{
+		bStickHeld = false;
+		bFlickPrimed = false;
+		bStickPressConsumed = true;
+		if (UWorld* World = GetWorld())
+		{
+			if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				GM->RequestSubReturn(this);
+			}
+		}
+		return;
+	}
 
 	// Every press throws the stick arm out, steal or not, so players can see what the button does.
 	StartStickReach();
