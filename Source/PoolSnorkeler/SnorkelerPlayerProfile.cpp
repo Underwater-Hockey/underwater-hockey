@@ -5,6 +5,7 @@
 #include "SnorkelerCharacter.h"
 #include "SnorkelerAIController.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerLocalization.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -228,42 +229,75 @@ bool USnorkelerPlayerProfile::GetResolvedPosition(const UObject* WorldContextObj
 // ---------------------------------------------------------------------------
 // Menu text
 // ---------------------------------------------------------------------------
-// Literal strings rather than UEnum::GetDisplayValueAsText: UMETA(DisplayName) is editor metadata and a
-// cooked iOS build strips it, so the enum would read "Female" there. These match the UMETA names.
+// From the string table in the current language (SnorkelerLocalization.h) rather than
+// UEnum::GetDisplayValueAsText: UMETA(DisplayName) is editor metadata that a cooked iOS build strips, and it
+// is English only. The console parsers below match the English labels whatever language the menu is in.
+namespace
+{
+	/** A choice's tile label, its word in the home page summary and its tile's second line. */
+	struct FSnorkelerProfileTexts
+	{
+		ESnorkelerText Label;
+		ESnorkelerText Short;
+		ESnorkelerText Detail;
+	};
+
+	FSnorkelerProfileTexts SnorkelerProfileBodyTexts(ESnorkelerBodyType Value)
+	{
+		return (Value == ESnorkelerBodyType::Female)
+			? FSnorkelerProfileTexts{ ESnorkelerText::BodyFemale, ESnorkelerText::BodyFemaleShort, ESnorkelerText::BodyFemaleDetail }
+			: FSnorkelerProfileTexts{ ESnorkelerText::BodyMale, ESnorkelerText::BodyMaleShort, ESnorkelerText::BodyMaleDetail };
+	}
+
+	FSnorkelerProfileTexts SnorkelerProfileHandTexts(ESnorkelerHandedness Value)
+	{
+		return (Value == ESnorkelerHandedness::Left)
+			? FSnorkelerProfileTexts{ ESnorkelerText::HandLeft, ESnorkelerText::HandLeftShort, ESnorkelerText::HandLeftDetail }
+			: FSnorkelerProfileTexts{ ESnorkelerText::HandRight, ESnorkelerText::HandRightShort, ESnorkelerText::HandRightDetail };
+	}
+
+	FSnorkelerProfileTexts SnorkelerProfilePositionTexts(EUwhPreferredPosition Value)
+	{
+		switch (Value)
+		{
+		case EUwhPreferredPosition::Forward: return { ESnorkelerText::PositionForward, ESnorkelerText::PositionForwardShort, ESnorkelerText::PositionForwardDetail };
+		case EUwhPreferredPosition::Wing:    return { ESnorkelerText::PositionWing, ESnorkelerText::PositionWingShort, ESnorkelerText::PositionWingDetail };
+		case EUwhPreferredPosition::Centre:  return { ESnorkelerText::PositionCentre, ESnorkelerText::PositionCentreShort, ESnorkelerText::PositionCentreDetail };
+		case EUwhPreferredPosition::Back:    return { ESnorkelerText::PositionBack, ESnorkelerText::PositionBackShort, ESnorkelerText::PositionBackDetail };
+		case EUwhPreferredPosition::Any:
+		default:                             return { ESnorkelerText::PositionAny, ESnorkelerText::PositionAnyShort, ESnorkelerText::PositionAnyDetail };
+		}
+	}
+}
+
 FString USnorkelerPlayerProfile::GetBodyTypeLabel(ESnorkelerBodyType Value)
 {
-	return (Value == ESnorkelerBodyType::Female) ? TEXT("FEMALE") : TEXT("MALE");
+	return SnkText(SnorkelerProfileBodyTexts(Value).Label);
+}
+
+const TCHAR* USnorkelerPlayerProfile::GetBodyTypeDetail(ESnorkelerBodyType Value)
+{
+	return SnkText(SnorkelerProfileBodyTexts(Value).Detail);
 }
 
 FString USnorkelerPlayerProfile::GetHandednessLabel(ESnorkelerHandedness Value)
 {
-	return (Value == ESnorkelerHandedness::Left) ? TEXT("LEFT-HANDED") : TEXT("RIGHT-HANDED");
+	return SnkText(SnorkelerProfileHandTexts(Value).Label);
+}
+
+const TCHAR* USnorkelerPlayerProfile::GetHandednessDetail(ESnorkelerHandedness Value)
+{
+	return SnkText(SnorkelerProfileHandTexts(Value).Detail);
 }
 
 FString USnorkelerPlayerProfile::GetPreferredPositionLabel(EUwhPreferredPosition Value)
 {
-	switch (Value)
-	{
-	case EUwhPreferredPosition::Forward: return TEXT("FORWARD");
-	case EUwhPreferredPosition::Wing:    return TEXT("WING");
-	case EUwhPreferredPosition::Centre:  return TEXT("CENTRE");
-	case EUwhPreferredPosition::Back:    return TEXT("BACK");
-	case EUwhPreferredPosition::Any:
-	default:                             return TEXT("ANY");
-	}
+	return SnkText(SnorkelerProfilePositionTexts(Value).Label);
 }
 
 const TCHAR* USnorkelerPlayerProfile::GetPreferredPositionDetail(EUwhPreferredPosition Value)
 {
-	switch (Value)
-	{
-	case EUwhPreferredPosition::Forward: return TEXT("CF, else LF");
-	case EUwhPreferredPosition::Wing:    return TEXT("LW / RW, else LF");
-	case EUwhPreferredPosition::Centre:  return TEXT("C, else CB / FB / RW");
-	case EUwhPreferredPosition::Back:    return TEXT("CB, else FB / RB");
-	case EUwhPreferredPosition::Any:
-	default:                             return TEXT("first free slot");
-	}
+	return SnkText(SnorkelerProfilePositionTexts(Value).Detail);
 }
 
 FString USnorkelerPlayerProfile::GetFormationLabel(EUwhFormation Value)
@@ -291,29 +325,32 @@ bool USnorkelerPlayerProfile::ParsePreferredFormation(const FString& Text, EUwhF
 
 FString USnorkelerPlayerProfile::GetSummary()
 {
-	return FString::Printf(TEXT("%s, %s, %s"),
-		*GetBodyTypeLabel(GetBodyType()).ToLower(),
-		*GetHandednessLabel(GetHandedness()).ToLower(),
-		*GetPreferredPositionLabel(GetPreferredPosition()).ToLower());
+	// Each word is written in the case it takes in the sentence, so nothing is lower- or upper-cased here
+	// (German nouns keep their capital, Turkish its dotted i).
+	return USnorkelerLocalization::Format(ESnorkelerText::SummaryList, {
+		FString(SnkText(SnorkelerProfileBodyTexts(GetBodyType()).Short)),
+		FString(SnkText(SnorkelerProfileHandTexts(GetHandedness()).Short)),
+		FString(SnkText(SnorkelerProfilePositionTexts(GetPreferredPosition()).Short)) });
 }
 
 // ---------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------
+// English labels, so `PlayerHand left` means the same thing whatever language the menu is in.
 bool USnorkelerPlayerProfile::ParseBodyType(const FString& Text, ESnorkelerBodyType& Out)
 {
 	return SnorkelerProfileParse<ESnorkelerBodyType>(Text,
-		[](ESnorkelerBodyType Value) -> FString { return GetBodyTypeLabel(Value); }, Out);
+		[](ESnorkelerBodyType Value) -> FString { return USnorkelerLocalization::Get(SnorkelerProfileBodyTexts(Value).Label, ESnorkelerLanguage::English); }, Out);
 }
 
 bool USnorkelerPlayerProfile::ParseHandedness(const FString& Text, ESnorkelerHandedness& Out)
 {
 	return SnorkelerProfileParse<ESnorkelerHandedness>(Text,
-		[](ESnorkelerHandedness Value) -> FString { return GetHandednessLabel(Value); }, Out);
+		[](ESnorkelerHandedness Value) -> FString { return USnorkelerLocalization::Get(SnorkelerProfileHandTexts(Value).Label, ESnorkelerLanguage::English); }, Out);
 }
 
 bool USnorkelerPlayerProfile::ParsePreferredPosition(const FString& Text, EUwhPreferredPosition& Out)
 {
 	return SnorkelerProfileParse<EUwhPreferredPosition>(Text,
-		[](EUwhPreferredPosition Value) -> FString { return GetPreferredPositionLabel(Value); }, Out);
+		[](EUwhPreferredPosition Value) -> FString { return USnorkelerLocalization::Get(SnorkelerProfilePositionTexts(Value).Label, ESnorkelerLanguage::English); }, Out);
 }

@@ -54,10 +54,12 @@ enum class ESnorkelerMenuPage : uint8
 {
 	/** RESUME, the four game setups, SETTINGS. */
 	Main,
-	/** GAME SETTINGS: VENUE (indoor / outdoor / beach) and FORMATION (3 v 3 / 6 v 6), then BACK. */
+	/** GAME SETTINGS: VENUE (indoor / outdoor / beach) and FORMATION (3 v 3 / 6 v 6), the LANGUAGE chip, BACK. */
 	Settings,
 	/** PLAYER: BODY / STICK HAND and PREFERRED POSITION (docs/player_profile.md), then BACK. */
 	Player,
+	/** LANGUAGE, under GAME SETTINGS: one tile per language (docs/localization.md); BACK returns to GAME SETTINGS. */
+	Language,
 };
 
 /** FSnorkelerMenuItem::Action values. 0..3 are EUwhGameSetup values; everything else is listed here.
@@ -72,6 +74,8 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_OpenPlayer = 102,
 	/** Pause menu: END GAME. The first press arms it, a second within a few seconds ends the game. */
 	SnorkelerMenuAction_EndGame = 103,
+	/** GAME SETTINGS: the LANGUAGE page. */
+	SnorkelerMenuAction_OpenLanguage = 104,
 	/** SnorkelerMenuAction_VenueFirst + EUwhVenue value. */
 	SnorkelerMenuAction_VenueFirst = 200,
 	/** SnorkelerMenuAction_BodyFirst + ESnorkelerBodyType value (300 male, 301 female). */
@@ -82,6 +86,8 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_PositionFirst = 320,
 	/** SnorkelerMenuAction_FormationFirst + EUwhFormation value (330 3-3 .. 334 2-2-2). */
 	SnorkelerMenuAction_FormationFirst = 330,
+	/** SnorkelerMenuAction_LanguageFirst + ESnorkelerLanguage value (340 English .. 349 Chinese). */
+	SnorkelerMenuAction_LanguageFirst = 340,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -183,6 +189,9 @@ struct FSnorkelerMenuState
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D TitleAnchor = FVector2D::ZeroVector;
 	/** Title size, pt. */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float TitleSize = 24.f;
+	/** Widest the title (both lines), the eyebrow and the subtitle may be, viewport px; 0 = no limit. The HUD
+	    shrinks the title to fit (a translated wordmark can be twice as long) before it ellipsises. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float TitleMaxWidth = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Subtitle;
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D SubtitleAnchor = FVector2D::ZeroVector;
 	/** Right-aligned header note; NoteAnchor is its RIGHT edge and vertical centre. */
@@ -369,6 +378,9 @@ public:
 	UFUNCTION(Exec) void PlayerPosition(const FString& PositionName);
 	/** Console: `PlayerFormation 2-3-1` (3-3, 2-3-1, 3-2-1, 3-1-2, 2-2-2). */
 	UFUNCTION(Exec) void PlayerFormation(const FString& FormationName);
+	/** Console: `Language fr` / `Language japanese` / `Language auto` (follow the device again). Applies now
+	    and is remembered (USnorkelerLocalization). */
+	UFUNCTION(Exec) void Language(const FString& LanguageName);
 	/** Console: `EndGame` - END GAME without the confirmation tap. */
 	UFUNCTION(Exec) void EndGame();
 	/** This world's ASnorkelerVenue, spawned on first use. Null in a render-less process. */
@@ -472,11 +484,13 @@ protected:
 	void UpdateSettingsLayout(int32 SizeX, int32 SizeY);
 	/** The PLAYER page: BODY + STICK HAND row, a PREFERRED POSITION row and this game's skills; BACK at the top-left. */
 	void UpdatePlayerLayout(int32 SizeX, int32 SizeY);
+	/** The LANGUAGE page: two rows of five language tiles; BACK at the top-left. */
+	void UpdateLanguageLayout(int32 SizeX, int32 SizeY);
 	/** Clears the laid-out page, keeping bOpen / Page, and sets the point scale. */
 	void ResetMenuPage(float PointPx);
 	/** Sub-page header: BACK chip at the top-left, the title beside it, Note right-aligned. Returns the
 	    viewport Y where the page's content starts. */
-	float AddMenuHeader(const TCHAR* PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY);
+	float AddMenuHeader(const FString& PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY);
 	/** Pauses the game while the menu is up over a running game, and undoes only a pause it made. */
 	void SetMenuPause(bool bPause);
 	/** END GAME, confirmed: unpause, ASnorkelerGameMode::ReturnToSetupMenu, home page. */
@@ -486,8 +500,11 @@ protected:
 	/** An ESnorkelerMenuAction (see FSnorkelerMenuItem::Action). */
 	void ChooseMenuItem(int32 Action);
 	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 9 end game (twice); GAME SETTINGS 1-3
-	    venue, 4 next formation, 0 back; PLAYER 1 body, 2 stick hand, 3 next position, 0 back. */
+	    venue, 4 next formation, 5 language, 0 back; PLAYER 1 body, 2 stick hand, 3 next position, 0 back;
+	    LANGUAGE 1-9 and 0 the ten languages in order (BackSpace is back there). */
 	void HandleMenuNumberKey(int32 Number);
+	void OnMenuKey7();
+	void OnMenuKey8();
 	void OnMenuKey9();
 	void OnMenuKey0();
 	void OnMenuKey1();

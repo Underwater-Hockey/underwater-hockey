@@ -1,0 +1,208 @@
+// PoolSnorkeler - the language the menus and the HUD are drawn in (docs/localization.md).
+//
+// Ten languages, picked for where underwater hockey is played: English, French, Spanish, German, Dutch,
+// Italian, Portuguese, Turkish, Japanese and Simplified Chinese. Every string the player can read lives in
+// one table in SnorkelerLocalization.cpp, a row per string with a column per language, so a translation
+// is reviewed next to its English source. The table is checked at compile time: rows in ESnorkelerText
+// order, no empty cell.
+//
+// Deliberately not UE's FText / .locres pipeline: that needs a gather-and-compile step through the
+// Localization Dashboard and binary .locres assets, while this project keeps everything as diffable C++
+// with no new .uassets. The HUD already draws FString through Slate fonts, and the engine's Roboto
+// composite falls back to its cooked DroidSansFallback face for Japanese and Chinese glyphs.
+//
+// The choice is saved in GameUserSettings.ini next to the venue and the player profile. Until the player
+// picks one, the game follows the device language (FPlatformMisc::GetDefaultLanguage), English when the
+// device language is not one of the ten.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "SnorkelerLocalization.generated.h"
+
+/** The languages the game is translated into, in the order the LANGUAGE page shows them. The ini stores
+    the language code (GetLanguageCode), never this index, so the order can change freely. */
+UENUM(BlueprintType)
+enum class ESnorkelerLanguage : uint8
+{
+	English,
+	French,
+	Spanish,
+	German,
+	Dutch,
+	Italian,
+	Portuguese,
+	Turkish,
+	Japanese,
+	ChineseSimplified,
+	Count UMETA(Hidden),
+};
+
+/** Every translated string. SnorkelerLocalization.cpp has one row per value, in this order. */
+enum class ESnorkelerText : uint16
+{
+	// ---- teams, games, HUD ----------------------------------------------------------------------
+	TeamWhite,
+	TeamBlack,
+	WhiteScores,
+	BlackScores,
+	SetupFreeSwim,
+	SetupOneVOne,
+	SetupThreeVThree,
+	SetupSixVSix,
+	/** Between the team pips on a game tile ("v"). */
+	Versus,
+	HudAir,
+	HudSurfaceReadout,
+	HudSurfaceWarning,
+	HudFlick,
+	HudGoal,
+	HudGoalDetail,
+	HudReady,
+	HudReadyDetail,
+	HudPlay,
+	TouchSprint,
+	TouchDive,
+	TouchRise,
+	TouchStick,
+
+	// ---- menu, shared ---------------------------------------------------------------------------
+	MenuBack,
+	MenuCurrent,
+	MenuPlaying,
+	MenuChangesApply,
+
+	// ---- home / pause page ----------------------------------------------------------------------
+	HomeWordmarkTop,
+	HomeWordmarkBottom,
+	HomeEyebrow,
+	HomeSubtitle,
+	HomePaused,
+	HomeResume,
+	HomeEndGame,
+	HomeEndGameArmed,
+	HomeEndGameArmedDetail,
+	HomeFreeSwimDetail,
+	HomeFreeSwimCaption,
+	HomeOneVOneDetail,
+	HomeThreeVThreeDetail,
+	HomeSixVSixDetail,
+	HomeRestartDetail,
+	HomeGameSettings,
+	/** {0} venue, {1} formation. */
+	HomeSettingsSummary,
+	HomePlayer,
+	/** {0}, {1}, {2}: the list punctuation of the language. */
+	SummaryList,
+
+	// ---- GAME SETTINGS page ---------------------------------------------------------------------
+	SettingsKeys,
+	SettingsVenue,
+	SettingsFormation,
+	SettingsFormationDetail,
+	SettingsLanguage,
+	VenueIndoor,
+	VenueOutdoor,
+	VenueBeach,
+	VenueIndoorShort,
+	VenueOutdoorShort,
+	VenueBeachShort,
+	VenueIndoorDetail,
+	VenueOutdoorDetail,
+	VenueBeachDetail,
+
+	// ---- LANGUAGE page --------------------------------------------------------------------------
+	LanguageKeys,
+	LanguageFollowingDevice,
+
+	// ---- PLAYER page ----------------------------------------------------------------------------
+	PlayerKeys,
+	PlayerBody,
+	PlayerStickHand,
+	BodyMale,
+	BodyFemale,
+	BodyMaleShort,
+	BodyFemaleShort,
+	BodyMaleDetail,
+	BodyFemaleDetail,
+	HandRight,
+	HandLeft,
+	HandRightShort,
+	HandLeftShort,
+	HandRightDetail,
+	HandLeftDetail,
+	PlayerPreferredPosition,
+	PlayerNoTeamInFreeSwim,
+	/** {0} formation. */
+	PlayerTeamPlays,
+	/** {0} position abbreviation. */
+	PlayerPlays,
+	PositionAny,
+	PositionForward,
+	PositionWing,
+	PositionCentre,
+	PositionBack,
+	PositionAnyShort,
+	PositionForwardShort,
+	PositionWingShort,
+	PositionCentreShort,
+	PositionBackShort,
+	PositionAnyDetail,
+	PositionForwardDetail,
+	PositionWingDetail,
+	PositionCentreDetail,
+	PositionBackDetail,
+	PlayerSkills,
+	StatSwim,
+	StatSprint,
+	StatFlick,
+	StatBump,
+	StatBreathHold,
+	StatRecovery,
+
+	Count,
+};
+
+UCLASS()
+class POOLSNORKELER_API USnorkelerLocalization : public UBlueprintFunctionLibrary
+{
+	GENERATED_BODY()
+
+public:
+	/** The language everything is drawn in: the saved choice, else the device language, else English. */
+	UFUNCTION(BlueprintPure, Category = "Language") static ESnorkelerLanguage GetLanguage();
+	/** The player has picked a language (otherwise the game follows the device). */
+	UFUNCTION(BlueprintPure, Category = "Language") static bool HasChosenLanguage();
+	/** Saves the choice and applies it from the next frame on (every string is looked up as it is drawn). */
+	UFUNCTION(BlueprintCallable, Category = "Language") static void SetLanguage(ESnorkelerLanguage NewLanguage);
+	/** Forgets the saved choice, so the game follows the device language again. */
+	UFUNCTION(BlueprintCallable, Category = "Language") static void FollowDeviceLanguage();
+	/** The device language mapped onto the ten, English when it is none of them. */
+	UFUNCTION(BlueprintPure, Category = "Language") static ESnorkelerLanguage GetDeviceLanguage();
+
+	/** The string in the current language. The pointer is to a static literal and never goes stale. */
+	static const TCHAR* Get(ESnorkelerText Id);
+	static const TCHAR* Get(ESnorkelerText Id, ESnorkelerLanguage InLanguage);
+	/** The string in the current language with {0}, {1} ... replaced (FString::Format). */
+	static FString Format(ESnorkelerText Id, const FStringFormatOrderedArguments& Args);
+
+	/** "en", "fr" ... "zh-Hans": the ini token and the console name. */
+	static const TCHAR* GetLanguageCode(ESnorkelerLanguage Language);
+	/** The language's own name in capitals, for its tile ("FRANÇAIS", "日本語"). */
+	static const TCHAR* GetNativeLabel(ESnorkelerLanguage Language);
+	/** Language Of named in language In ("Spanisch" for Spanish in German). */
+	static const TCHAR* GetLanguageName(ESnorkelerLanguage Of, ESnorkelerLanguage In);
+	/** A code ("es", "pt-BR", "zh_Hans"), an English name ("spanish") or a native name ("español"),
+	    case-insensitively. */
+	static bool ParseLanguage(const FString& Text, ESnorkelerLanguage& OutLanguage);
+
+private:
+	/** Maps a BCP 47 / POSIX culture ("es-CO", "zh-Hant-TW", "pt_BR") by its primary subtag. */
+	static bool LanguageFromCultureCode(const FString& CultureCode, ESnorkelerLanguage& OutLanguage);
+};
+
+/** Shorthand for USnorkelerLocalization::Get in the current language. */
+inline const TCHAR* SnkText(ESnorkelerText Id)
+{
+	return USnorkelerLocalization::Get(Id);
+}

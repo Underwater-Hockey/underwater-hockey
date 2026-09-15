@@ -291,11 +291,13 @@ reference px.
 
 | Input | Home | GAME SETTINGS | PLAYER |
 |---|---|---|---|
-| Touch / mouse | tap a tile | tap a tile | tap a tile |
-| Keys | 1-4 setups, 5 game settings, 6 player, 9 end game (twice) | 1-3 venue, 4 next formation, 0 / BackSpace back | 1 body, 2 hand, 3 next position, 0 / BackSpace back |
-| Console | `EndGame`, `PlayMode 3v3` | `Venue beach`, `PlayerFormation 2-3-1` | `PlayerBody female`, `PlayerHand left`, `PlayerPosition back` |
+| Touch / mouse | tap a tile | tap a tile, or the LANGUAGE chip | tap a tile |
+| Keys | 1-4 setups, 5 game settings, 6 player, 9 end game (twice) | 1-3 venue, 4 next formation, 5 language, 0 / BackSpace back | 1 body, 2 hand, 3 next position, 0 / BackSpace back |
+| Console | `EndGame`, `PlayMode 3v3` | `Venue beach`, `PlayerFormation 2-3-1`, `Language fr` | `PlayerBody female`, `PlayerHand left`, `PlayerPosition back` |
 
-M / gamepad Start / the touch MENU button open and close the menu as before.
+M / gamepad Start / the touch MENU button open and close the menu as before. The LANGUAGE page under GAME
+SETTINGS, and the translated labels on these pages, are in `docs/localization.md`; the console parsers
+still take the English labels whatever language the menu is in.
 
 ---
 
