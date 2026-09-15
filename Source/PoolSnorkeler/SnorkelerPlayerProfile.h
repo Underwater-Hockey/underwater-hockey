@@ -47,6 +47,32 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Player Profile", meta = (WorldContext = "WorldContextObject"))
 	static void SetPreferredFormation(const UObject* WorldContextObject, EUwhFormation NewFormation);
 
+	// ---- game speed (slow motion) -----------------------------------------------------------------
+	/** Multiplier on the normal game speed, GetMinGameSpeed()..GetMaxGameSpeed() in GameSpeedStep steps
+	    (default 1). Applied as the world's global time dilation, so the whole match - swimmers, bots,
+	    referees, puck, breath and restart timers - runs slower (or faster) together. */
+	UFUNCTION(BlueprintPure, Category = "Player Profile") static float GetGameSpeed();
+	/** Clamps and snaps NewSpeed, stores it and applies it to WorldContextObject's world now. bFlush
+	    writes GameUserSettings.ini to disk; the menu slider passes false while a finger is dragging and
+	    flushes once on release. */
+	UFUNCTION(BlueprintCallable, Category = "Player Profile", meta = (WorldContext = "WorldContextObject"))
+	static void SetGameSpeed(const UObject* WorldContextObject, float NewSpeed, bool bFlush = true);
+	/** Sets the saved speed as the world's time dilation. Does nothing in a render-less process or the
+	    headless sim harness (-SimSpec=), whose batches must always run at 1. */
+	UFUNCTION(BlueprintCallable, Category = "Player Profile", meta = (WorldContext = "WorldContextObject"))
+	static void ApplyGameSpeed(const UObject* WorldContextObject);
+	static float GetMinGameSpeed() { return 0.25f; }
+	static float GetMaxGameSpeed() { return 1.5f; }
+	static float GetGameSpeedStep() { return 0.05f; }
+	/** Clamped to the range and snapped to GetGameSpeedStep(). */
+	static float SanitizeGameSpeed(float Speed);
+	/** "slow motion" below 1, "normal" at 1, "faster" above, in English (logs, console). */
+	static const TCHAR* GetGameSpeedWord(float Speed);
+	/** The same word in the current language for the GAME SPEED slider, and in capitals for the in-game
+	    score caption (empty at normal speed). */
+	static const TCHAR* GetGameSpeedLabel(float Speed);
+	static const TCHAR* GetGameSpeedCaption(float Speed);
+
 	/** Pushes all three persisted choices onto Pawn (the human). Called by the pawn's BeginPlay and by
 	    the game mode on every ResetMatch; safe to call again at any time. */
 	UFUNCTION(BlueprintCallable, Category = "Player Profile") static void ApplyToPawn(ASnorkelerCharacter* Pawn);

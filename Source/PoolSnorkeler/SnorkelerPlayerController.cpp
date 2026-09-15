@@ -77,6 +77,17 @@ namespace
 	constexpr float SnorkelerUiSafeSidePoints = 16.f;
 	constexpr float SnorkelerUiSafeTopPoints = 10.f;
 	constexpr float SnorkelerUiSafeBottomPoints = 10.f;
+
+	/** MenuSliderPointer / HandleMenuPress pointer id of the mouse (finger indices are 0 and up). */
+	constexpr int32 SnorkelerMenuMousePointer = -2;
+
+	/** The value a slider item takes at viewport X, clamped to its track. */
+	float SnorkelerMenuSliderValueAt(const FSnorkelerMenuItem& Item, double ScreenX)
+	{
+		const float Span = Item.SliderTrackRight - Item.SliderTrackLeft;
+		const float Alpha = (Span > 1.f) ? FMath::Clamp(static_cast<float>(ScreenX - Item.SliderTrackLeft) / Span, 0.f, 1.f) : 0.f;
+		return FMath::Lerp(Item.SliderMin, Item.SliderMax, Alpha);
+	}
 }
 
 ASnorkelerPlayerController::ASnorkelerPlayerController()
@@ -111,6 +122,11 @@ void ASnorkelerPlayerController::BeginPlay()
 	// The saved venue is dressed at level start, behind the setup menu (docs/venues.md). Does
 	// nothing in a render-less process.
 	GetVenueActor();
+	// The saved GAME SPEED (slow motion) as the world's time dilation; also a no-op without rendering.
+	if (IsLocalController())
+	{
+		USnorkelerPlayerProfile::ApplyGameSpeed(this);
+	}
 }
 
 void ASnorkelerPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -484,7 +500,7 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 	// The setup menu takes every press while it is open; nothing reaches the controls underneath.
 	if (MenuState.bOpen)
 	{
-		HandleMenuPress(TouchToViewport(Location));
+		HandleMenuPress(TouchToViewport(Location), static_cast<int32>(FingerIndex));
 		return;
 	}
 
@@ -581,6 +597,11 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 
 void ASnorkelerPlayerController::OnTouchMoved(ETouchIndex::Type FingerIndex, FVector Location)
 {
+	if (MenuState.bOpen && MenuSliderPointer == static_cast<int32>(FingerIndex))
+	{
+		DragMenuSlider(TouchToViewport(Location).X);
+		return;
+	}
 	if (FSnorkelerTouchPoint* Point = FindTouch(static_cast<int32>(FingerIndex)))
 	{
 		Point->Current = TouchToViewport(Location);
@@ -608,6 +629,10 @@ void ASnorkelerPlayerController::ClearRoleState(ESnorkelerTouchRole Role)
 void ASnorkelerPlayerController::OnTouchEnd(ETouchIndex::Type FingerIndex, FVector Location)
 {
 	const int32 Index = static_cast<int32>(FingerIndex);
+	if (MenuSliderPointer == Index)
+	{
+		EndMenuSliderDrag();
+	}
 	for (int32 Slot = 0; Slot < Touches.Num(); ++Slot)
 	{
 		FSnorkelerTouchPoint& Point = Touches[Slot];
@@ -1019,6 +1044,26 @@ void ASnorkelerPlayerController::Language(const FString& LanguageName)
 	if (MenuState.bOpen) { UpdateMenuState(); }
 }
 
+void ASnorkelerPlayerController::GameSpeed(const FString& SpeedText)
+{
+	FString Text = SpeedText.TrimStartAndEnd();
+	if (Text.IsEmpty())
+	{
+		UE_LOG(LogSnorkeler, Log, TEXT("GameSpeed: x%.2f (%s) - use 0.25 to 1.5, 1 is normal"),
+			USnorkelerPlayerProfile::GetGameSpeed(), USnorkelerPlayerProfile::GetGameSpeedWord(USnorkelerPlayerProfile::GetGameSpeed()));
+		return;
+	}
+	Text.RemoveFromStart(TEXT("x"), ESearchCase::IgnoreCase);
+	Text.RemoveFromEnd(TEXT("x"), ESearchCase::IgnoreCase);
+	if (Text.IsEmpty() || !Text.IsNumeric())
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("GameSpeed: '%s' is not a number - use 0.25 to 1.5, 1 is normal"), *SpeedText);
+		return;
+	}
+	USnorkelerPlayerProfile::SetGameSpeed(this, FCString::Atof(*Text), true);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
 void ASnorkelerPlayerController::EndGame()
 {
 	EndGameNow();
@@ -1064,9 +1109,10 @@ void ASnorkelerPlayerController::UpdateMenuState()
 	if (bWantOpen != MenuState.bOpen)
 	{
 		MenuState.bOpen = bWantOpen;
-		// Every open (and every close) starts over on the home page, with END GAME disarmed.
+		// Every open (and every close) starts over on the home page, with END GAME disarmed and no slider held.
 		MenuState.Page = ESnorkelerMenuPage::Main;
 		EndGameArmedUntil = 0.0;
+		EndMenuSliderDrag();
 		// No finger may stay latched on a control across the menu (a held DIVE would keep diving).
 		ReleaseAllTouches();
 #if !PLATFORM_IOS && !PLATFORM_ANDROID
@@ -1214,9 +1260,14 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	FSnorkelerMenuItem SettingsRow;
 	SettingsRow.Style = ESnorkelerMenuItemStyle::Row;
 	SettingsRow.Label = SnkText(ESnorkelerText::HomeGameSettings);
-	SettingsRow.Detail = USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummary, {
-		FString(ASnorkelerVenue::GetVenueShortLabel(VenueInUse)),
-		FString(UwhFormationName(USnorkelerPlayerProfile::GetPreferredFormation())) });
+	const FString VenueWords(ASnorkelerVenue::GetVenueShortLabel(VenueInUse));
+	const FString FormationWords(UwhFormationName(USnorkelerPlayerProfile::GetPreferredFormation()));
+	const float SpeedInUse = USnorkelerPlayerProfile::GetGameSpeed();
+	// The speed only shows when it is not normal (and then "formation" goes, so the line still fits).
+	SettingsRow.Detail = FMath::IsNearlyEqual(SpeedInUse, 1.f, 0.001f)
+		? USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummary, { VenueWords, FormationWords })
+		: USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummarySpeed,
+			{ VenueWords, FormationWords, FString::Printf(TEXT("x%.2f"), SpeedInUse) });
 	SettingsRow.Action = SnorkelerMenuAction_OpenSettings;
 	SettingsRow.HalfSize = PlayerRow.HalfSize;
 	SettingsRow.Centre = FVector2D(ColumnCentreX, PlayerRow.Centre.Y - RowH - 6.f * PointPx);
@@ -1307,8 +1358,10 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	const float Gap = 12.f * PointPx;
 	const float HeadingH = 18.f * PointPx;
 
-	// Venue row first, formation row takes what is left (the dot diagrams like the height).
-	const float Available = AreaBottom - CursorY - HeadingH * 2.f - Gap;
+	// Venue row first, the GAME SPEED slider (no heading of its own) along the bottom, and the formation row
+	// takes what is left (the dot diagrams like the height).
+	const float SpeedH = 52.f * PointPx;
+	const float Available = AreaBottom - CursorY - HeadingH * 2.f - Gap * 2.f - SpeedH;
 	const float VenueH = FMath::Clamp(Available * 0.48f, 84.f * PointPx, 118.f * PointPx);
 	const float FormationH = FMath::Max(60.f * PointPx, Available - VenueH);
 
@@ -1368,6 +1421,27 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 		Item.Centre = FVector2D(AreaLeft + FormationW * 0.5f + Index * (FormationW + FormationGap), CursorY + FormationH * 0.5f);
 		MenuState.Items.Add(Item);
 	}
+	CursorY += FormationH + Gap;
+
+	// --- GAME SPEED (slow motion): x0.25 .. x1.50 of the normal speed, as the world's time dilation. Dragging
+	// applies it at once (behind the setup menu the pool visibly slows; over a paused game it takes hold on
+	// RESUME) and letting go saves it. Tapping the label / value on the left puts it back to x1.
+	const float SpeedNow = USnorkelerPlayerProfile::GetGameSpeed();
+	FSnorkelerMenuItem SpeedItem;
+	SpeedItem.Style = ESnorkelerMenuItemStyle::Slider;
+	SpeedItem.Label = SnkText(ESnorkelerText::SettingsGameSpeed);
+	SpeedItem.Detail = USnorkelerPlayerProfile::GetGameSpeedLabel(SpeedNow);
+	SpeedItem.Action = SnorkelerMenuAction_GameSpeed;
+	SpeedItem.bCurrent = !FMath::IsNearlyEqual(SpeedNow, 1.f, 0.001f);
+	SpeedItem.SliderValue = SpeedNow;
+	SpeedItem.SliderMin = USnorkelerPlayerProfile::GetMinGameSpeed();
+	SpeedItem.SliderMax = USnorkelerPlayerProfile::GetMaxGameSpeed();
+	SpeedItem.SliderMarkStep = 0.25f;
+	SpeedItem.HalfSize = FVector2D(AreaWidth * 0.5f, SpeedH * 0.5f);
+	SpeedItem.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + SpeedH * 0.5f);
+	SpeedItem.SliderTrackLeft = AreaLeft + 176.f * PointPx;
+	SpeedItem.SliderTrackRight = AreaLeft + AreaWidth - 28.f * PointPx;
+	MenuState.Items.Add(SpeedItem);
 }
 
 void ASnorkelerPlayerController::UpdateLanguageLayout(int32 SizeX, int32 SizeY)
@@ -1554,7 +1628,7 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 	}
 }
 
-bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos)
+bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos, int32 PointerId)
 {
 	if (!MenuState.bOpen) { return false; }
 	for (const FSnorkelerMenuItem& Item : MenuState.Items)
@@ -1562,11 +1636,66 @@ bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos)
 		if (FMath::Abs(ScreenPos.X - Item.Centre.X) <= Item.HalfSize.X
 			&& FMath::Abs(ScreenPos.Y - Item.Centre.Y) <= Item.HalfSize.Y)
 		{
+			if (Item.Style == ESnorkelerMenuItemStyle::Slider)
+			{
+				EndGameArmedUntil = 0.0;
+				if (ScreenPos.X < Item.SliderTrackLeft - 16.f * MenuState.PointScale)
+				{
+					// The label and value left of the track: back to normal speed.
+					USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+					UpdateMenuState();
+					return true;
+				}
+				// Mouse-as-touch in PIE reports a press as both a touch and a mouse click; a finger that already
+				// holds the slider keeps it.
+				if (PointerId != SnorkelerMenuMousePointer || MenuSliderPointer == INDEX_NONE)
+				{
+					MenuSliderPointer = PointerId;
+				}
+				DragMenuSlider(ScreenPos.X);
+				return true;
+			}
 			ChooseMenuItem(Item.Action);
 			return true;
 		}
 	}
 	return false;
+}
+
+void ASnorkelerPlayerController::DragMenuSlider(double ScreenX)
+{
+	for (const FSnorkelerMenuItem& Item : MenuState.Items)
+	{
+		if (Item.Style != ESnorkelerMenuItemStyle::Slider) { continue; }
+		const float Wanted = USnorkelerPlayerProfile::SanitizeGameSpeed(SnorkelerMenuSliderValueAt(Item, ScreenX));
+		if (!FMath::IsNearlyEqual(Wanted, USnorkelerPlayerProfile::GetGameSpeed(), 0.001f))
+		{
+			// Live but not flushed; EndMenuSliderDrag writes the file once. UpdateMenuState rebuilds Items, so
+			// nothing reads Item after it.
+			USnorkelerPlayerProfile::SetGameSpeed(this, Wanted, false);
+			UpdateMenuState();
+		}
+		return;
+	}
+}
+
+void ASnorkelerPlayerController::EndMenuSliderDrag()
+{
+	if (MenuSliderPointer == INDEX_NONE) { return; }
+	MenuSliderPointer = INDEX_NONE;
+	USnorkelerPlayerProfile::SetGameSpeed(this, USnorkelerPlayerProfile::GetGameSpeed(), true);
+}
+
+void ASnorkelerPlayerController::StepGameSpeed(int32 Direction)
+{
+	// To the next quarter in that direction, so x0.80 steps to x0.75 or x1.00.
+	const float Quarter = 0.25f;
+	const float Now = USnorkelerPlayerProfile::GetGameSpeed();
+	const float Next = (Direction < 0)
+		? FMath::FloorToFloat((Now - 0.001f) / Quarter) * Quarter
+		: FMath::CeilToFloat((Now + 0.001f) / Quarter) * Quarter;
+	USnorkelerPlayerProfile::SetGameSpeed(this, Next, true);
+	UpdateMenuState();
 }
 
 void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
@@ -1683,12 +1812,16 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 
 	if (MenuState.Page == ESnorkelerMenuPage::Settings)
 	{
-		// GAME SETTINGS: 1-3 venue, 4 steps through the formations, 5 language, 0 back.
+		// GAME SETTINGS: 1-3 venue, 4 steps through the formations, 5 / 6 game speed down / up, 7 language, 0 back.
 		if (Number == 0)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_Back);
 		}
-		else if (Number == 5)
+		else if (Number == 5 || Number == 6)
+		{
+			StepGameSpeed(Number == 5 ? -1 : 1);
+		}
+		else if (Number == 7)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_OpenLanguage);
 		}
@@ -1774,7 +1907,7 @@ void ASnorkelerPlayerController::OnMenuMouseClick()
 	float MouseY = 0.f;
 	if (GetMousePosition(MouseX, MouseY))
 	{
-		HandleMenuPress(FVector2D(MouseX, MouseY));
+		HandleMenuPress(FVector2D(MouseX, MouseY), SnorkelerMenuMousePointer);
 	}
 }
 
@@ -1783,6 +1916,21 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 	// The cvar is polled rather than watched so `snorkeler.TouchControls 1` takes effect live in PIE.
 	RefreshEnabled();
 	UpdateMenuState();
+
+	// A mouse drag on the GAME SPEED slider: the LMB binding only reports the press, so the held button is polled.
+	if (MenuSliderPointer == SnorkelerMenuMousePointer)
+	{
+		float MouseX = 0.f;
+		float MouseY = 0.f;
+		if (MenuState.bOpen && IsInputKeyDown(EKeys::LeftMouseButton) && GetMousePosition(MouseX, MouseY))
+		{
+			DragMenuSlider(MouseX);
+		}
+		else
+		{
+			EndMenuSliderDrag();
+		}
+	}
 
 	if (bTouchControlsEnabled)
 	{

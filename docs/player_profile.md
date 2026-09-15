@@ -264,6 +264,7 @@ Each has a hidden `Count`.
 | 310 + `ESnorkelerHandedness` | 310 RIGHT-HANDED, 311 LEFT-HANDED |
 | 320 + `EUwhPreferredPosition` | 320 ANY ... 324 BACK |
 | 330 + `EUwhFormation` | 330 3-3, 331 2-3-1, 332 3-2-1, 333 3-1-2, 334 2-2-2 |
+| 340 | the GAME SPEED slider (`ESnorkelerMenuItemStyle::Slider`; the value comes from the press position, see 7.4) |
 
 The settings were split over two pages (`ESnorkelerMenuPage::Settings` and `::Player`) once FORMATION
 joined them: on one page the rows would have run into BACK on a landscape phone.
@@ -272,7 +273,8 @@ joined them: on one page the rows would have run into BACK on a landscape phone.
   "paused"); the 2x2 grid FREE SWIM / 1 v 1 / 3 v 3 / 6 v 6; two slim tiles in the same columns,
   **GAME SETTINGS** ("outdoor pool, formation 3-3") and **PLAYER** ("female, left-handed, back").
 * **GAME SETTINGS** (`Settings`): the **VENUE** row (unchanged), a **FORMATION** row of five
-  full-height tiles (label "2-3-1", second line the line-up "LF RF | LW C RW | FB"), BACK.
+  full-height tiles (label "2-3-1", second line the line-up "LF RF | LW C RW | FB"), then the full-width
+  **GAME SPEED** slider along the bottom (7.4), BACK.
 * **PLAYER** (`Player`): **BODY** (MALE "jammers" / FEMALE "one-piece suit") and **STICK HAND**
   (RIGHT-HANDED / LEFT-HANDED) side by side, then **PREFERRED POSITION** (five tiles, second line
   "plays CF" for the team's formation now), BACK. Full-height tiles.
@@ -291,9 +293,9 @@ reference px.
 
 | Input | Home | GAME SETTINGS | PLAYER |
 |---|---|---|---|
-| Touch / mouse | tap a tile | tap a tile, or the LANGUAGE chip | tap a tile |
-| Keys | 1-4 setups, 5 game settings, 6 player, 9 end game (twice) | 1-3 venue, 4 next formation, 5 language, 0 / BackSpace back | 1 body, 2 hand, 3 next position, 0 / BackSpace back |
-| Console | `EndGame`, `PlayMode 3v3` | `Venue beach`, `PlayerFormation 2-3-1`, `Language fr` | `PlayerBody female`, `PlayerHand left`, `PlayerPosition back` |
+| Touch / mouse | tap a tile | tap a tile or the LANGUAGE chip; drag the GAME SPEED track, tap its value for x1 | tap a tile |
+| Keys | 1-4 setups, 5 game settings, 6 player, 9 end game (twice) | 1-3 venue, 4 next formation, 5 / 6 game speed down / up a quarter, 7 language, 0 / BackSpace back | 1 body, 2 hand, 3 next position, 0 / BackSpace back |
+| Console | `EndGame`, `PlayMode 3v3` | `Venue beach`, `PlayerFormation 2-3-1`, `GameSpeed 0.5`, `Language fr` | `PlayerBody female`, `PlayerHand left`, `PlayerPosition back` |
 
 M / gamepad Start / the touch MENU button open and close the menu as before. The LANGUAGE page under GAME
 SETTINGS, and the translated labels on these pages, are in `docs/localization.md`; the console parsers
@@ -344,6 +346,29 @@ controller yaw at release, so the bump or flick goes along the new heading. Bump
 the hold time alone, and a tap inside the dead zone never turns the view. While aiming the HUD draws a
 thin line from STICK to the finger and a small ring under it, brighter once the hold has become a flick.
 Mouse aiming on desktop is unchanged.
+
+### 7.4 Game speed (slow motion)
+
+`USnorkelerPlayerProfile::GetGameSpeed` / `SetGameSpeed(WorldContext, Speed, bFlush)` / `ApplyGameSpeed`
+(ini key `GameSpeed=0.500000` in the same section, default 1). The value is a multiplier on the normal
+game speed, **x0.25 to x1.50** in 0.05 steps (`SanitizeGameSpeed`), applied as the world's global time
+dilation (`UGameplayStatics::SetGlobalTimeDilation`), so everything that runs on game time slows together:
+swimmers, bots, referees, the puck, breath, restart timers, HUD fades, the flick hold. Pause is separate,
+so a speed chosen over the pause menu takes hold on RESUME. It is applied at the player controller's
+BeginPlay and on every change; `ApplyGameSpeed` does nothing without rendering or with `-SimSpec=`, so
+headless batches always run at x1. `claude_recorder` / `claude_experiments` still set their own dilation
+and put it back to 1 when they stop, which overrides the saved speed for the rest of that PIE session.
+
+The slider (`ESnorkelerMenuItemStyle::Slider`, 52 pt tall, full width, no heading) sits under the
+FORMATION row, which gives up that height. Left: GAME SPEED over the value ("x0.50 slow motion", the
+value yellow when it is not x1); right: the track from 176 pt to 28 pt short of the right edge, filled
+yellow between x1 and the value, a labelled mark every x0.25. The controller stores the track's ends in
+viewport px on the item (`SliderTrackLeft` / `SliderTrackRight`) and the HUD draws from the same numbers.
+A press on the track starts a drag owned by that finger (`MenuSliderPointer`; the mouse is polled with
+`IsInputKeyDown` from `PlayerTick`), each move applies the speed without flushing, and the release (or the
+menu closing) writes the ini once. A press on the label / value resets to x1. In play the score plate's
+caption adds "SLOW MOTION x0.50" / "FASTER x1.25" whenever the speed is not x1, and the home page's GAME
+SETTINGS row reads "Outdoor pool, 3-3, speed x0.50".
 
 ## 6. Verified and not verified
 

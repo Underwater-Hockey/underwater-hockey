@@ -10,7 +10,11 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Parse.h"
 
 namespace
 {
@@ -21,6 +25,7 @@ namespace
 	const TCHAR* const SnorkelerProfileHandKey = TEXT("Handedness");
 	const TCHAR* const SnorkelerProfilePositionKey = TEXT("PreferredPosition");
 	const TCHAR* const SnorkelerProfileFormationKey = TEXT("PreferredFormation");
+	const TCHAR* const SnorkelerProfileGameSpeedKey = TEXT("GameSpeed");
 
 	/** The ini token for an enum value: the UENUM name without the type prefix ("Female", "Left"). */
 	template <typename TEnum>
@@ -150,6 +155,79 @@ void USnorkelerPlayerProfile::SetPreferredFormation(const UObject* WorldContextO
 		GM->ApplyPreferredFormation(true);
 	}
 	UE_LOG(LogSnorkeler, Log, TEXT("[Profile] preferred formation %s"), UwhFormationName(NewFormation));
+}
+
+// ---------------------------------------------------------------------------
+// Game speed
+// ---------------------------------------------------------------------------
+float USnorkelerPlayerProfile::SanitizeGameSpeed(float Speed)
+{
+	if (!FMath::IsFinite(Speed)) { return 1.f; }
+	const float Step = GetGameSpeedStep();
+	const float Snapped = FMath::RoundToFloat(Speed / Step) * Step;
+	return FMath::Clamp(Snapped, GetMinGameSpeed(), GetMaxGameSpeed());
+}
+
+const TCHAR* USnorkelerPlayerProfile::GetGameSpeedWord(float Speed)
+{
+	if (FMath::IsNearlyEqual(Speed, 1.f, 0.001f)) { return TEXT("normal"); }
+	return (Speed < 1.f) ? TEXT("slow motion") : TEXT("faster");
+}
+
+const TCHAR* USnorkelerPlayerProfile::GetGameSpeedLabel(float Speed)
+{
+	if (FMath::IsNearlyEqual(Speed, 1.f, 0.001f)) { return SnkText(ESnorkelerText::GameSpeedNormal); }
+	return SnkText((Speed < 1.f) ? ESnorkelerText::GameSpeedSlow : ESnorkelerText::GameSpeedFast);
+}
+
+const TCHAR* USnorkelerPlayerProfile::GetGameSpeedCaption(float Speed)
+{
+	if (FMath::IsNearlyEqual(Speed, 1.f, 0.001f)) { return TEXT(""); }
+	return SnkText((Speed < 1.f) ? ESnorkelerText::GameSpeedSlowCaption : ESnorkelerText::GameSpeedFastCaption);
+}
+
+float USnorkelerPlayerProfile::GetGameSpeed()
+{
+	float Saved = 1.f;
+	if (GConfig && GConfig->GetFloat(SnorkelerProfileSection, SnorkelerProfileGameSpeedKey, Saved, GGameUserSettingsIni))
+	{
+		return SanitizeGameSpeed(Saved);
+	}
+	return 1.f;
+}
+
+void USnorkelerPlayerProfile::SetGameSpeed(const UObject* WorldContextObject, float NewSpeed, bool bFlush)
+{
+	const float Speed = SanitizeGameSpeed(NewSpeed);
+	if (GConfig)
+	{
+		// Always into the in-memory config (GetGameSpeed reads it back, so a drag shows its value live);
+		// only written to disk when asked, so a slider drag does not hit the file every frame.
+		GConfig->SetFloat(SnorkelerProfileSection, SnorkelerProfileGameSpeedKey, Speed, GGameUserSettingsIni);
+		if (bFlush)
+		{
+			GConfig->Flush(false, GGameUserSettingsIni);
+		}
+	}
+	ApplyGameSpeed(WorldContextObject);
+	if (bFlush)
+	{
+		UE_LOG(LogSnorkeler, Log, TEXT("[Profile] game speed x%.2f"), Speed);
+	}
+}
+
+void USnorkelerPlayerProfile::ApplyGameSpeed(const UObject* WorldContextObject)
+{
+	// Headless batches are measured at a fixed 30 Hz step and compared against baselines taken at x1.
+	if (!FApp::CanEverRender()) { return; }
+	FString SimSpecArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg)) { return; }
+
+	UWorld* const World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
+	if (!World || !World->IsGameWorld()) { return; }
+	// AWorldSettings::TimeDilation. Pause is separate (SetGamePaused), so the pause menu is unaffected
+	// and a speed chosen while paused takes hold on RESUME.
+	UGameplayStatics::SetGlobalTimeDilation(World, GetGameSpeed());
 }
 
 ASnorkelerCharacter* USnorkelerPlayerProfile::FindHumanPawn(const UObject* WorldContextObject)
