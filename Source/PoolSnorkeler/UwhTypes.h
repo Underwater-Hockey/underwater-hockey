@@ -56,6 +56,63 @@ enum class EUwhPositionClass : uint8
 	FullBack	UMETA(DisplayName = "Full back"),
 };
 
+/**
+ * The player's preferred line on the team (docs/player_profile.md). Coarse on purpose: the five
+ * formations field different sets of EUwhPosition values (3-3 has no wings, 2-2-2 has no centre, and
+ * the L / R letters are the play-frame weak / strong side rather than a fixed side of the pool), so a
+ * specific position cannot mean the same thing in all of them. Each preference maps into every
+ * formation through an ordered fallback list (ASnorkelerAIController::ResolvePreferredPosition).
+ * Display names are the menu tile labels.
+ */
+UENUM(BlueprintType)
+enum class EUwhPreferredPosition : uint8
+{
+	/** No preference: the formation's first slot (LF), as before the option existed. */
+	Any		UMETA(DisplayName = "ANY"),
+	/** CF, else LF / RF. */
+	Forward	UMETA(DisplayName = "FORWARD"),
+	/** LW / RW, else the weak-side forward (LF), which plays the same swing-receiver role. */
+	Wing	UMETA(DisplayName = "WING"),
+	/** C, else CB / FB, else the strong-side wing (RW). */
+	Centre	UMETA(DisplayName = "CENTRE"),
+	/** CB, else FB, else RB / LB. */
+	Back	UMETA(DisplayName = "BACK"),
+	Count	UMETA(Hidden),
+};
+
+/** Which generated body a swimmer wears (SnorkelerBodyMesh.*). Presentation only: the joint tree, every
+    length gameplay reads and the kit are identical, so both play exactly the same. */
+UENUM(BlueprintType)
+enum class ESnorkelerBodyType : uint8
+{
+	Male	UMETA(DisplayName = "MALE"),
+	Female	UMETA(DisplayName = "FEMALE"),
+	Count	UMETA(Hidden),
+};
+
+/** Which hand holds the pusher. Left mirrors the stick, the glove, the stick-arm pose and reach, the
+    glove plant and the referee signals across the body's midline. */
+UENUM(BlueprintType)
+enum class ESnorkelerHandedness : uint8
+{
+	Right	UMETA(DisplayName = "RIGHT-HANDED"),
+	Left	UMETA(DisplayName = "LEFT-HANDED"),
+	Count	UMETA(Hidden),
+};
+
+FORCEINLINE const TCHAR* UwhPreferredPositionName(EUwhPreferredPosition Preference)
+{
+	switch (Preference)
+	{
+	case EUwhPreferredPosition::Forward: return TEXT("Forward");
+	case EUwhPreferredPosition::Wing:    return TEXT("Wing");
+	case EUwhPreferredPosition::Centre:  return TEXT("Centre");
+	case EUwhPreferredPosition::Back:    return TEXT("Back");
+	case EUwhPreferredPosition::Any:
+	default:                             return TEXT("Any");
+	}
+}
+
 /** The formations the AI knows. Named offensive line first, as the sport does. */
 UENUM(BlueprintType)
 enum class EUwhFormation : uint8
@@ -184,19 +241,20 @@ struct FSnorkelerSkills
 	/** Display name for logs / HUD. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") FString Name = TEXT("Player");
 	/** Underwater cruise speed, cm/s (movement MaxUnderwaterSwimSpeed; the surface speed is 1.2x this). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SwimSpeed = 150.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SwimSpeed = 105.f;   // 150 -30% after device playtesting
 	/** Sprint multiplier on the swim speed (movement SprintMultiplier). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SprintMultiplier = 1.6f;
-	/** How far a flick carries, cm (puck FlickDistance; the arc height scales with it). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float FlickDistance = 122.f;
+	/** How far a full-power flick carries, cm (overrides the puck's FlickDistance; the held power scales
+	    it, and the arc height comes from the puck's FlickPeakHeight). 152.5 = 122 + 25%. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float FlickDistance = 152.5f;
 	/** How far a bump (click) slides the puck, cm (puck BumpDistance). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float BumpDistance = 122.f;
 	/** Pick-up reach from the body, cm (ArmReach; BladeReach = 0.3 x this). StealRadius is a rule, not a skill. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float Reach = 150.f;
 	/** Resting breath-hold, seconds (breath BaseHoldSeconds). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float LungCapacitySeconds = 25.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float LungCapacitySeconds = 39.f;   // 25 s, +20%, +30%
 	/** Seconds at the surface to refill empty lungs (breath RecoverSeconds). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float AirRecoverySeconds = 4.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float AirRecoverySeconds = 5.2f;   // 4 s +30%
 	/** Bots only: random reaction delay, seconds, sampled per event (puck loose, carrier change, kickoff). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMin = 0.15f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMax = 0.7f;
