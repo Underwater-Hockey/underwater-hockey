@@ -349,6 +349,13 @@ protected:
 	/** Puck centre to stick axis, horizontally: puck radius 4 cm + the blade face's 0.6..1.8 cm offset
 	    from the axis (1.2 cm plate, stepped 1.2 cm off the handle line), so the rim just touches it. */
 	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float PuckCarryStandoff = 5.2f;
+	/** No part of the pusher goes closer than this to the floor under it, cm. The swim pose, the flick
+	    wind-up and the stick-press reach are all written blind; KeepStickAboveFloor then lifts the stick
+	    arm at the shoulder just enough that the blade rests on the tile (or a kerb, or a goal) instead of
+	    passing through it. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float StickFloorClearance = 0.5f;
+	/** The most shoulder lift KeepStickAboveFloor may add, degrees. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float StickFloorMaxLift = 60.f;
 
 	// ---- team kit colours (picked by Team in ApplyGearMaterials) ------------
 	// Team kit (device playtesting): White plays in white clothes, white headgear (cap, mask frame, strap,
@@ -679,6 +686,13 @@ protected:
 	    a right-hander, mirrored across the body's midline (pitch kept, yaw and roll negated) for a
 	    left-hander. Exact because every joint rests at identity. */
 	FRotator ToHandSide(const FRotator& RightHanded) const;
+	/** Called from UpdateGear once this frame's grip is on StickRoot: finds the lowest point of the
+	    pusher (SnorkelerStickMesh::GetMK1HullPoints through the chest -> shoulder -> elbow -> hand -> stick
+	    transforms, composed by hand so nothing is moved while it searches), traces the floor under it
+	    and, if the stick would be below StickFloorClearance, adds the shoulder pitch that puts it back on
+	    top (a few Newton steps, clamped to StickFloorMaxLift). Writes the stick shoulder only when it has
+	    to; the next frame starts again from the animated pose, so nothing accumulates. */
+	void KeepStickAboveFloor();
 	/** Moves the pusher onto the stick hand and mirrors its parts when Handedness differs from the side
 	    it is rigged on. Idempotent; a mirror is its own inverse, so switching back restores it exactly. */
 	void ApplyHandednessRig();
