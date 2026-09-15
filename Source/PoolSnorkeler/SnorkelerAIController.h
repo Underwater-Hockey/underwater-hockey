@@ -37,7 +37,10 @@ enum class EUwhAiState : uint8
 	/** Dead ball (a goal has been scored, the buzzer has not gone): surface and swim back to my own
 	    restart spot on the wall, stop there facing the centre. The whole tree is bypassed while the
 	    game mode says play is not live (docs/referees.md). */
-	ReturnToWall	UMETA(DisplayName = "Return to wall")
+	ReturnToWall	UMETA(DisplayName = "Return to wall"),
+	/** Not in the game (docs/substitutions.md): swim at the surface to my spot in the team's substitution
+	    box and wait there. Bypasses the whole tree, the dead-ball ReturnToWall included. */
+	Bench		UMETA(DisplayName = "Bench")
 };
 
 /**
@@ -510,6 +513,9 @@ protected:
 	    wall spot (ASnorkelerGameMode::GetTeamStartLocationAt with my RestartWallY), stop inside
 	    ReturnToWallStopDistance, face the centre, keep the ascend held. Sub-state "swim" / "wall". */
 	void TickReturnToWall(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const ASnorkelerGameMode* GM);
+	/** Bench: to my bench spot in the substitution box at the surface (sprinting across a long leg when
+	    called off), then face the pitch and wait. Sub-state "to-box" / "to-spot" / "box". */
+	void TickBench(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const ASnorkelerGameMode* GM);
 	/** The basin the AI is allowed to swim in, shrunk by BoundsInset. */
 	FBox GetPlayBounds(const ASnorkelerCharacter* Me) const;
 	/** Point in the goal the AI is attacking (the goal its opponents defend). */

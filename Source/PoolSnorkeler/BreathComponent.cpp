@@ -121,7 +121,21 @@ float UBreathComponent::GetSecondsRemaining() const
 	{
 		return 999.f;
 	}
-	return Breath / CurrentDrainPerSecond;
+	// The sub boost is air too, and it is used first.
+	return (Breath + SubBoost * FMath::Max(0.f, SubBoostCapacity)) / CurrentDrainPerSecond;
+}
+
+void UBreathComponent::SetSubBoostCharging(bool bCharging)
+{
+	bSubBoostCharging = bCharging;
+}
+
+void UBreathComponent::ClearSubBoost()
+{
+	SubBoost = 0.f;
+	bSubBoostCharging = false;
+	ResolveReferences();
+	if (USnorkelerMovementComponent* Move = CachedMovement.Get()) { Move->SpeedBoostMultiplier = 1.f; }
 }
 
 void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -141,7 +155,8 @@ void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		Speed = static_cast<float>(Move->Velocity.Size());
 		if (Move->MaxUnderwaterSwimSpeed > UE_KINDA_SMALL_NUMBER)
 		{
-			MaxSwimSpeed = Move->MaxUnderwaterSwimSpeed;
+			// Against the boosted cruise, so the sub boost's extra speed does not also cost extra air.
+			MaxSwimSpeed = Move->MaxUnderwaterSwimSpeed * FMath::Max(1.f, Move->SpeedBoostMultiplier);
 		}
 	}
 	else if (const AActor* OwningActor = GetOwner())
@@ -190,7 +205,25 @@ void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		}
 		CurrentDrainPerSecond = Drain;
 
-		Breath = FMath::Clamp(Breath - Drain * DeltaTime, 0.f, 1.f);
+		// The sub boost is spent before the lungs: it is the extra air a substitution's rest gave.
+		float Need = Drain * DeltaTime;
+		const float BoostCapacity = FMath::Max(0.f, SubBoostCapacity);
+		if (SubBoost > 0.f && BoostCapacity > UE_KINDA_SMALL_NUMBER)
+		{
+			const float FromBoost = FMath::Min(Need, SubBoost * BoostCapacity);
+			SubBoost = FMath::Max(0.f, SubBoost - FromBoost / BoostCapacity);
+			Need -= FromBoost;
+			if (SubBoost <= 0.f)
+			{
+				UE_LOG(LogSnorkeler, Log, TEXT("[Breath] %s: sub boost used up, back to normal speed."), *GetNameSafe(GetOwner()));
+			}
+		}
+		else
+		{
+			SubBoost = 0.f;
+		}
+
+		Breath = FMath::Clamp(Breath - Need, 0.f, 1.f);
 
 		if (Breath <= 0.f)
 		{
@@ -222,12 +255,26 @@ void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 			? FMath::Clamp(Breath + DeltaTime / RecoverSeconds, 0.f, 1.f)
 			: 1.f;
 
+		// Resting in the substitution box: the sub boost fills. Nowhere else.
+		if (bSubBoostCharging && SubBoost < 1.f)
+		{
+			SubBoost = (SubBoostChargeSeconds > UE_KINDA_SMALL_NUMBER)
+				? FMath::Min(1.f, SubBoost + DeltaTime / SubBoostChargeSeconds)
+				: 1.f;
+		}
+
 		// Held until there is a real lungful back, so an empty swimmer cannot tap the surface and
 		// dive straight down again.
 		if (bOutOfBreath && Breath > RecoveredThreshold)
 		{
 			bOutOfBreath = false;
 		}
+	}
+
+	// The sub boost's speed bonus lasts exactly as long as the bar has anything in it.
+	if (Move)
+	{
+		Move->SpeedBoostMultiplier = (SubBoost > 0.f) ? FMath::Max(1.f, SubBoostSpeedMultiplier) : 1.f;
 	}
 
 	if (!bOutOfBreath && bForcingAscend)

@@ -236,6 +236,41 @@ public:
 	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6`. */
 	UFUNCTION(Exec) void PlayMode(const FString& ModeName);
 
+	// ---- substitutions (docs/substitutions.md) ------------------------------------
+	/** Bench bots per side, waiting in the team's substitution box. StartSetup sets it: 3 in a 3 v 3,
+	    4 in a 6 v 6 (CMAS: a match roster is up to 10, six in the water), 0 otherwise. 0 = no boxes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") int32 SubstitutesPerTeam = 0;
+	/** CMAS Volume 1: the substitution area starts this far from the end line of the goal the team
+	    defends (5 m)... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxStartFromGoalLine = 500.f;
+	/** ...and runs this far along the sideline (5 m, i.e. 5 to 10 m from the end line). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxLength = 500.f;
+	/** How far the in-water box reaches out from the sideline kerb into the pool (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxDepth = 300.f;
+	/** Gap between the kerb's inner face and the box: the kerb itself (8 cm) plus a hair. CMAS allows no
+	    neutral area between the playing area and a substitution area. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxSidelineGap = 10.f;
+	/** Both boxes on the north sideline, opposite the officials' table on the south deck (CMAS's preferred
+	    placement). False puts them on the south sideline. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") bool bSubBoxesOnNorthSide = true;
+	/** A subbed-off human who is free to go rejoins once they are this far outside the box (cm), so
+	    bobbing on the line cannot flip them straight back to the bench. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubRejoinMargin = 40.f;
+
+	/** The team's substitution box: floor to water surface, in world space. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") FBox GetSubBox(EUwhTeam Team) const;
+	/** This match has benches (a 3 v 3 / 6 v 6 is being played). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") bool HasSubstitutes() const;
+	/** Where a bench bot waits: its slot along the back of its team's box, at the surface fallback Z. */
+	FVector GetBenchSpot(const ASnorkelerCharacter* Who) const;
+	/** The subbed-off human presses CALL SUB: the bot playing their position leaves the game and swims to
+	    the box, and reaching it frees the human to swim back in. False if there is nothing to call. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Subs") bool RequestSubReturn(ASnorkelerCharacter* Human);
+	/** The human's side of a substitution, for the HUD. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") EUwhBenchState GetHumanBenchState() const;
+	/** The bot playing the subbed-off human's position (null while the human is in the game). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") ASnorkelerCharacter* GetHumanStandIn() const { return HumanStandIn.Get(); }
+
 	/** The restart buzzer: phase Playing, HUD flash, every player AI gets its kickoff reaction, the
 	    human gets control back, referees go back to covering. Safe to call from any phase (the sim
 	    harness uses it to make play live at once). */
@@ -273,6 +308,41 @@ protected:
 	void HoldHumanForKickoff();
 	/** The human's pawn if it is in the match (a spectator does not count), else null. */
 	ASnorkelerCharacter* GetHumanPawn() const;
+
+	// ---- substitutions ----------------------------------------------------------
+	/** Per tick: the human reaching the box at the surface subs off, the called stand-in reaching it frees
+	    the human, a free human leaving it rejoins; the box markers follow HasSubstitutes. */
+	void UpdateSubstitutions();
+	/** Everyone back where a match starts: the human in the game with no sub boost, every stand-in or
+	    called-off bot on the bench. State only; ResetOpponentToOwnWall does the teleports. */
+	void ResetSubstitutions();
+	/** The human has reached the box at the surface: the nearest bench bot takes their position. */
+	void SubOffHuman(ASnorkelerCharacter* Human);
+	/** The called stand-in has reached the box (or is gone): the human may leave the box. */
+	void UnlockHuman(ASnorkelerCharacter* Human);
+	/** A free human has left the box: back in the game. */
+	void RejoinHuman(ASnorkelerCharacter* Human);
+	/** One off-court bot teleported to its bench spot at the surface, facing the pitch. */
+	void ResetBotToBench(ASnorkelerCharacter* Bot);
+	/** Bench slot bookkeeping (slot index = position along the back of the box). */
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>>& BenchSlotsFor(EUwhTeam Team) { return (Team == EUwhTeam::White) ? WhiteBenchSlots : BlackBenchSlots; }
+	const TArray<TWeakObjectPtr<ASnorkelerCharacter>>& BenchSlotsFor(EUwhTeam Team) const { return (Team == EUwhTeam::White) ? WhiteBenchSlots : BlackBenchSlots; }
+	int32 AssignBenchSlot(ASnorkelerCharacter* Bot);
+	void ReleaseBenchSlot(const ASnorkelerCharacter* Bot);
+	FVector BenchSpotForSlot(EUwhTeam Team, int32 Slot) const;
+	/** Spawn the two box markers (render-capable processes only); shown only while HasSubstitutes. */
+	void SpawnSubBoxMarkers();
+	void RefreshSubBoxMarkers(bool bShow);
+	/** SpawnBot's body; bBench puts the bot on the bench (off every roster from before BeginPlay). */
+	ASnorkelerCharacter* SpawnBotInternal(EUwhTeam Team, float WallY, const FSnorkelerSkills& BotSkills, bool bBench);
+
+	TWeakObjectPtr<ASnorkelerCharacter> HumanStandIn;
+	/** The subbed-off human is held in the box until their stand-in gets there. */
+	bool bHumanSubLocked = false;
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>> WhiteBenchSlots;
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>> BlackBenchSlots;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SubBoxMarkers;
+	bool bSubBoxMarkersShown = false;
 
 	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
 	bool bPuckPlaced = true;

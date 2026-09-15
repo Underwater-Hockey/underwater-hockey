@@ -65,6 +65,19 @@ enum class ESnorkelerText : uint16
 	TouchDive,
 	TouchRise,
 	TouchStick,
+	/** Substitutions (docs/substitutions.md): the SUB BOOST bar, the bench prompt, the touch CALL SUB label
+	    (a small top line and a big bottom line). */
+	HudBoost,
+	HudSubbedOff,
+	HudSubbedOffDetail,
+	HudSubCalled,
+	/** {0} metres. */
+	HudSubCalledDetail,
+	HudSubOnTheWay,
+	HudYoureUp,
+	HudYoureUpDetail,
+	TouchCallSubTop,
+	TouchCallSubBottom,
 
 	// ---- menu, shared ---------------------------------------------------------------------------
 	MenuBack,
