@@ -365,6 +365,7 @@ FString ASnorkelerAIController::StateToString(EUwhAiState S)
 	case EUwhAiState::Recover:    return TEXT("Recover");
 	case EUwhAiState::Position:   return TEXT("Position");
 	case EUwhAiState::ReturnToWall: return TEXT("ReturnToWall");
+	case EUwhAiState::Bench:      return TEXT("Bench");
 	case EUwhAiState::Idle:
 	default:                      return TEXT("Idle");
 	}
@@ -1432,7 +1433,9 @@ int32 ASnorkelerAIController::GetPositionRoster(const ASnorkelerCharacter* C, TA
 		FEntry E;
 		E.Who = Who;
 		E.Name = NameOf(Who);
-		E.bBot = (Cast<ASnorkelerAIController>(Who->GetController()) != nullptr);
+		// A bot standing in for the subbed-off human sorts where the human would, so it takes the human's
+		// slot and every other position on the team stays put (docs/substitutions.md).
+		E.bBot = (Cast<ASnorkelerAIController>(Who->GetController()) != nullptr) && !Who->SubStandInFor.IsValid();
 		Entries.Add(E);
 	}
 	Entries.Sort([](const FEntry& L, const FEntry& R)
@@ -1503,10 +1506,13 @@ EUwhPosition ASnorkelerAIController::ComputePositionFor(const ASnorkelerCharacte
 	EUwhPosition Order[6];
 	for (int32 Slot = 0; Slot < Count; ++Slot) { Order[Slot] = Def.Positions[Slot].Position; }
 	const ASnorkelerCharacter* const Head = (Roster.Num() > 0) ? Roster[0] : nullptr;
-	if (Head && Cast<ASnorkelerAIController>(Head->GetController()) == nullptr
-		&& Head->PreferredPosition != EUwhPreferredPosition::Any)
+	// A stand-in at the head plays the subbed-off human's preference, not its own.
+	const ASnorkelerCharacter* const HeadHuman = (Head && Head->SubStandInFor.IsValid()) ? Head->SubStandInFor.Get() : Head;
+	if (Head && HeadHuman
+		&& (Cast<ASnorkelerAIController>(Head->GetController()) == nullptr || Head->SubStandInFor.IsValid())
+		&& HeadHuman->PreferredPosition != EUwhPreferredPosition::Any)
 	{
-		const EUwhPosition Preferred = ResolvePreferredPosition(Def.Formation, Head->PreferredPosition);
+		const EUwhPosition Preferred = ResolvePreferredPosition(Def.Formation, HeadHuman->PreferredPosition);
 		int32 From = 0;
 		while (From < Count && Order[From] != Preferred) { ++From; }
 		if (From < Count)
@@ -2468,6 +2474,57 @@ void ASnorkelerAIController::TickReturnToWall(ASnorkelerCharacter* Me, USnorkele
 	}
 }
 
+void ASnorkelerAIController::TickBench(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
+	const ASnorkelerGameMode* GM)
+{
+	if (!Me) { return; }
+	EnterState(EUwhAiState::Bench);
+	ReactionTimer = 0.f;
+	bHasHeldSteer = false;
+	bHeldSprint = false;
+
+	// At the surface the whole way, like the swim back to the wall.
+	SetVertical(MC, false, true);
+	if (!GM)
+	{
+		if (MC) { MC->bSprinting = false; }
+		SetSubState(TEXT("box"));
+		return;
+	}
+
+	const FVector MyLoc = Me->GetActorLocation();
+	const FVector Spot = GM->GetBenchSpot(Me);
+	const float D = Dist2Df(MyLoc, Spot);
+	const bool bCalledOff = (Me->GetSubStatus() == EUwhSubStatus::ToBench);
+
+	if (D > 30.f)
+	{
+		// Not SteerToward: it clamps every target inside the arena kerb, and the box is outside it.
+		FVector Dir = Spot - MyLoc;
+		Dir.Z = 0.0;
+		Dir = Dir.GetSafeNormal();
+		if (!Dir.IsNearlyZero())
+		{
+			SetControlRotation(FRotator(0.f, static_cast<float>(Dir.Rotation().Yaw), 0.f));
+			Me->AddMovementInput(Dir, FMath::Clamp(D / 250.f, 0.3f, 1.f));
+		}
+		if (MC) { MC->bSprinting = bCalledOff && (D > SprintDistance); }
+		SetSubState(bCalledOff ? TEXT("to-box") : TEXT("to-spot"));
+		return;
+	}
+
+	// On the spot: face the pitch and wait.
+	const FBox Arena = GM->GetArena();
+	FVector Aim = FVector((Arena.Min.X + Arena.Max.X) * 0.5, (Arena.Min.Y + Arena.Max.Y) * 0.5, MyLoc.Z) - MyLoc;
+	Aim.Z = 0.0;
+	if (!Aim.IsNearlyZero())
+	{
+		SetControlRotation(FRotator(0.f, static_cast<float>(Aim.Rotation().Yaw), 0.f));
+	}
+	if (MC) { MC->bSprinting = false; }
+	SetSubState(TEXT("box"));
+}
+
 void ASnorkelerAIController::SwimToPuck(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const FVector& PuckLoc)
 {
 	SwimToPoint(Me, MC, PuckLoc, /*bChaseOrPress=*/true);
@@ -2515,6 +2572,16 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 		return;
 	}
 	if (!bRngSeeded) { SeedRandom(Me); }
+
+	// ---- substitutions --------------------------------------------------------
+	// Not in the game (on the bench, or called off and swimming to the box): nothing else applies, not
+	// even the dead-ball swim back to the wall.
+	if (!Me->IsActivePlayer())
+	{
+		const UWorld* World = GetWorld();
+		TickBench(Me, MC, World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr);
+		return;
+	}
 
 	// ---- dead ball --------------------------------------------------------------
 	// Between a goal and the buzzer the whole tree is bypassed: nobody chases, steals, positions or

@@ -44,12 +44,18 @@ float USnorkelerMovementComponent::GetMaxSpeed() const
 {
 	switch (GetSwimState())
 	{
-	case ESwimState::Surface:    return bSprinting ? MaxSurfaceSwimSpeed * SprintMultiplier : MaxSurfaceSwimSpeed;
-	case ESwimState::Underwater: return bSprinting ? MaxUnderwaterSwimSpeed * SprintMultiplier : MaxUnderwaterSwimSpeed;
+	case ESwimState::Surface:    return SpeedBoostMultiplier * (bSprinting ? MaxSurfaceSwimSpeed * SprintMultiplier : MaxSurfaceSwimSpeed);
+	case ESwimState::Underwater: return SpeedBoostMultiplier * (bSprinting ? MaxUnderwaterSwimSpeed * SprintMultiplier : MaxUnderwaterSwimSpeed);
 	default: break;
 	}
 	const float Base = Super::GetMaxSpeed();
 	return (bSprinting && IsMovingOnGround()) ? Base * WalkSprintMultiplier : Base;
+}
+
+void USnorkelerMovementComponent::SetConfineXY(bool bOn, const FBox2D& Area)
+{
+	bConfineXY = bOn && Area.bIsValid;
+	ConfineArea = Area;
 }
 
 // ---------------------------------------------------------------------------
@@ -392,6 +398,21 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 			{
 				return;
 			}
+		}
+	}
+
+	// A subbed-off player waits inside the substitution box: clamp the capsule centre back into it and
+	// kill the velocity pushing outward. Before the read-back below, so the measured velocity agrees.
+	if (bConfineXY && UpdatedComponent)
+	{
+		const FVector P = UpdatedComponent->GetComponentLocation();
+		const FVector Clamped(FMath::Clamp(P.X, ConfineArea.Min.X, ConfineArea.Max.X),
+			FMath::Clamp(P.Y, ConfineArea.Min.Y, ConfineArea.Max.Y), P.Z);
+		if (!Clamped.Equals(P, 0.01))
+		{
+			UpdatedComponent->SetWorldLocation(Clamped, false, nullptr, ETeleportType::None);
+			if (!FMath::IsNearlyEqual(Clamped.X, P.X)) { Velocity.X = 0.0; }
+			if (!FMath::IsNearlyEqual(Clamped.Y, P.Y)) { Velocity.Y = 0.0; }
 		}
 	}
 

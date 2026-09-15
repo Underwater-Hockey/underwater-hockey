@@ -89,6 +89,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Breath") FLinearColor BreathLowColor = FLinearColor(FColor(255, 74, 61, 255));
 	/** The empty part of the bar. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Breath") FLinearColor BreathTrackColor = FLinearColor(FColor(0, 0, 0, 90));
+	/** SUB BOOST bar fill (docs/substitutions.md). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Breath") FLinearColor SubBoostColor = FLinearColor(FColor(168, 242, 92, 255));
+	/** How far above the safe bottom edge the bench prompt plate sits, pt (clear of the thumbs). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Breath") float SubPromptBottomPoints = 24.f;
 
 	// ---- touch overlay ------------------------------------------------------
 	// Geometry comes entirely from ASnorkelerPlayerController (it owns the layout and the finger
@@ -122,6 +126,10 @@ protected:
 	void DrawBreathGauge(const UBreathComponent* BreathComp, const FSnorkelerTouchState* TouchState);
 	/** FLICK pill with its power bar, under the screen centre. */
 	void DrawFlickPill(float Power);
+	/** SUB BOOST bar under the AIR plate, while it is charging or has anything left. */
+	void DrawSubBoostGauge(const UBreathComponent* BreathComp, float GaugeLeft, float GaugeTop, float GaugeW);
+	/** SUBBED OFF / SUB CALLED / YOU'RE UP plate at the bottom centre while the human is subbed off. */
+	void DrawSubPrompt(const ASnorkelerGameMode& GM, const FSnorkelerTouchState* TouchState);
 	/** GOAL / READY / PLAY! plates, off the game mode's match phase and timestamps. */
 	void DrawBanners(const ASnorkelerGameMode& GM, const UWorld& World);
 	void DrawBannerPlate(const FString& Eyebrow, const FString& Headline, const FLinearColor& HeadlineColor, const FString& Detail, float Opacity);

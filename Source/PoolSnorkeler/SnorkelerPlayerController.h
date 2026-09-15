@@ -246,6 +246,11 @@ struct FSnorkelerTouchState
 	    (ASnorkelerCharacter::CanStealNow), so the HUD outlines the button green. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bStealAvailable = false;
 
+	/** The human is subbed off (docs/substitutions.md): STICK is the CALL SUB button... */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bStickCallsSub = false;
+	/** ...and a press right now would call the stand-in back (false once it is already on its way). */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bSubCallAvailable = false;
+
 	/** The pawn is on auto-pilot (a dead-ball restart): input is being ignored, so the HUD greys the
 	    "active" tint out rather than lying about what the buttons are doing. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bAutoPilot = false;

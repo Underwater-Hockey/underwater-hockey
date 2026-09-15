@@ -57,6 +57,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float MaxUnderwaterSwimSpeed = 105.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float SprintMultiplier = 1.6f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float WalkSprintMultiplier = 1.5f;
+	/** Multiplier on both swim speeds, set every tick by UBreathComponent: its SubBoostSpeedMultiplier
+	    while the sub boost has anything left, 1 otherwise (docs/substitutions.md). */
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Swim|Speed") float SpeedBoostMultiplier = 1.f;
+
+	/** Hold the capsule centre inside an XY rectangle while swimming (a subbed-off player waiting in the
+	    substitution box). Depth is untouched. Off by default. */
+	void SetConfineXY(bool bOn, const FBox2D& Area = FBox2D(ForceInit));
+	bool IsConfinedXY() const { return bConfineXY; }
 	/** Interp speed toward the desired velocity while input is held (feel of water resistance). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swim|Speed") float SwimResponsiveness = 1.8f;
 	/** Interp speed toward zero when no input (glide). */
@@ -174,4 +182,7 @@ protected:
 	bool TryClimbOut(const FHitResult& WallHit);
 
 	float BobTime = 0.f;
+	/** See SetConfineXY. */
+	bool bConfineXY = false;
+	FBox2D ConfineArea = FBox2D(ForceInit);
 };

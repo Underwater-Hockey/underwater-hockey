@@ -15,6 +15,33 @@ enum class EUwhTeam : uint8
 	Black	UMETA(DisplayName = "Black"),
 };
 
+/** Where a swimmer stands in the substitution system (docs/substitutions.md). Only Active swimmers are
+    in the match: on a roster, able to touch the puck, sent back to a wall at a restart. */
+UENUM(BlueprintType)
+enum class EUwhSubStatus : uint8
+{
+	/** In the game. */
+	Active		UMETA(DisplayName = "Active"),
+	/** On the bench, in the team's substitution box. */
+	Bench		UMETA(DisplayName = "Bench"),
+	/** Called off: swimming to the substitution box, already out of the game. */
+	ToBench		UMETA(DisplayName = "To bench"),
+};
+
+/** The human's side of a substitution, for the HUD and the touch STICK button. */
+UENUM(BlueprintType)
+enum class EUwhBenchState : uint8
+{
+	/** In the game (or no substitutes in this setup). */
+	None		UMETA(DisplayName = "None"),
+	/** Subbed off and held in the box; STICK calls the sub back. */
+	SubbedOff	UMETA(DisplayName = "Subbed off"),
+	/** Called: the stand-in is swimming to the box; still held. */
+	SubCalled	UMETA(DisplayName = "Sub called"),
+	/** The stand-in has reached the box: swim out to rejoin. */
+	FreeToRejoin UMETA(DisplayName = "Free to rejoin"),
+};
+
 /**
  * One playing position. Real underwater-hockey formations are named offensive-leaning players
  * first, then defensive: "3-3" is Left Forward / Centre Forward / Right Forward | Left Back /
