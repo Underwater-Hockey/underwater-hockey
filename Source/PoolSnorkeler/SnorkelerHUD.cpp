@@ -100,6 +100,7 @@ void ASnorkelerHUD::DrawHUD()
 		{
 			DrawFlickPill(Swimmer->GetFlickPower());
 		}
+		DrawSubPrompt(*GM, TouchState);
 	}
 	// On top of the readouts and under the banners. The controller owns the layout and the finger
 	// tracking; this only paints what it reports.
@@ -276,12 +277,112 @@ void ASnorkelerHUD::DrawBreathGauge(const UBreathComponent* BreathComp, const FS
 	}
 	DrawUiText(Readout, ReadoutRight, GaugeMidY, bUnder ? 15.f : 13.f, true, bUnder ? UiTextColor : UiSecondaryTextColor, 1.f, 0.5f);
 
+	// The SUB BOOST bar hangs under the AIR plate while it matters.
+	if (BreathComp->IsSubBoostCharging() || BreathComp->HasSubBoost())
+	{
+		DrawSubBoostGauge(BreathComp, GaugeLeft, GaugeTop + GaugeH + Pt(6.f), GaugeW);
+	}
+
 	// SURFACE!: the lungs are empty and BreathComponent is already pushing the swimmer up.
 	if (BreathComp->IsOutOfBreath())
 	{
 		DrawUiText(SnkText(ESnorkelerText::HudSurfaceWarning), Canvas->ClipX * 0.5f, Canvas->ClipY * FMath::Clamp(BreathWarnScreenY, 0.f, 1.f), 30.f, true,
 			SnorkelerHudFade(BreathLowColor, PulseAlpha), 0.5f, 0.5f, true);
 	}
+}
+
+// SUB BOOST (docs/substitutions.md): the extra air a substitution's rest gives. While the swimmer rests in
+// the box the bar fills and reads its percentage; out of it, "+15%" says the speed bonus is on until the
+// bar is spent.
+void ASnorkelerHUD::DrawSubBoostGauge(const UBreathComponent* BreathComp, float GaugeLeft, float GaugeTop, float GaugeW)
+{
+	if (!BreathComp) { return; }
+	const float Fraction = FMath::Clamp(BreathComp->GetSubBoostFraction(), 0.f, 1.f);
+	const bool bCharging = BreathComp->IsSubBoostCharging();
+
+	const float GaugeH = Pt(30.f);
+	const float MidY = GaugeTop + GaugeH * 0.5f;
+	DrawPlate(GaugeLeft, GaugeTop, GaugeW, GaugeH, Pt(10.f), UiPlateColor);
+	if (bCharging && Fraction >= 1.f)
+	{
+		DrawPlateOutline(GaugeLeft, GaugeTop, GaugeW, GaugeH, Pt(10.f), Pt(1.5f), SubBoostColor);
+	}
+
+	float CursorX = GaugeLeft + Pt(12.f);
+	const FString BoostWord = FitUiText(SnkText(ESnorkelerText::HudBoost), 11.f, true, GaugeW * 0.35f);
+	CursorX += static_cast<float>(DrawUiText(BoostWord, CursorX, MidY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X) + Pt(9.f);
+
+	const FString Readout = bCharging
+		? FString::Printf(TEXT("%d%%"), FMath::FloorToInt(Fraction * 100.f))
+		: FString::Printf(TEXT("+%d%%"), FMath::RoundToInt((FMath::Max(1.f, BreathComp->SubBoostSpeedMultiplier) - 1.f) * 100.f));
+	const float ReadoutSlot = static_cast<float>(MeasureUiText(TEXT("100%"), 13.f, true).X);
+	const float ReadoutRight = GaugeLeft + GaugeW - Pt(12.f);
+	const float TrackW = FMath::Max(Pt(10.f), ReadoutRight - ReadoutSlot - Pt(9.f) - CursorX);
+	const float TrackH = Pt(8.f);
+	DrawPlate(CursorX, MidY - TrackH * 0.5f, TrackW, TrackH, TrackH * 0.5f, BreathTrackColor);
+	if (Fraction > 0.f)
+	{
+		const float FillW = TrackW * Fraction;
+		DrawPlate(CursorX, MidY - TrackH * 0.5f, FillW, TrackH, FMath::Min(TrackH * 0.5f, FillW * 0.5f), SubBoostColor);
+	}
+	DrawUiText(Readout, ReadoutRight, MidY, 13.f, true, bCharging ? UiTextColor : SubBoostColor, 1.f, 0.5f);
+}
+
+// The human's side of a substitution, at the bottom centre between the thumbs.
+void ASnorkelerHUD::DrawSubPrompt(const ASnorkelerGameMode& GM, const FSnorkelerTouchState* TouchState)
+{
+	const EUwhBenchState State = GM.GetHumanBenchState();
+	if (State == EUwhBenchState::None) { return; }
+
+	FString Headline;
+	FString Detail;
+	FLinearColor HeadlineColor = UiAccentColor;
+	switch (State)
+	{
+	case EUwhBenchState::SubbedOff:
+		Headline = SnkText(ESnorkelerText::HudSubbedOff);
+		Detail = SnkText(ESnorkelerText::HudSubbedOffDetail);
+		break;
+	case EUwhBenchState::SubCalled:
+	{
+		Headline = SnkText(ESnorkelerText::HudSubCalled);
+		HeadlineColor = UiTextColor;
+		const ASnorkelerCharacter* const StandIn = GM.GetHumanStandIn();
+		if (StandIn)
+		{
+			const FBox Box = GM.GetSubBox(GM.PlayerTeam);
+			const FVector Loc = StandIn->GetActorLocation();
+			const double DX = FMath::Max3(Box.Min.X - Loc.X, 0.0, Loc.X - Box.Max.X);
+			const double DY = FMath::Max3(Box.Min.Y - Loc.Y, 0.0, Loc.Y - Box.Max.Y);
+			const float Metres = static_cast<float>(FMath::Sqrt(DX * DX + DY * DY)) / 100.f;
+			Detail = USnorkelerLocalization::Format(ESnorkelerText::HudSubCalledDetail,
+				{ FString::Printf(TEXT("%.0f"), FMath::Max(0.f, Metres)) });
+		}
+		else
+		{
+			Detail = SnkText(ESnorkelerText::HudSubOnTheWay);
+		}
+		break;
+	}
+	case EUwhBenchState::FreeToRejoin:
+	default:
+		Headline = SnkText(ESnorkelerText::HudYoureUp);
+		HeadlineColor = PlayBannerColor;
+		Detail = SnkText(ESnorkelerText::HudYoureUpDetail);
+		break;
+	}
+
+	const float HeadPt = 15.f;
+	const float DetailPt = 12.f;
+	const float PlateW = FMath::Min(Canvas->ClipX - SafeAreaLeft - SafeAreaRight,
+		FMath::Max(Pt(220.f), static_cast<float>(FMath::Max(MeasureUiText(Headline, HeadPt, true).X, MeasureUiText(Detail, DetailPt, false).X)) + Pt(32.f)));
+	const float PlateH = Pt(50.f);
+	const float PlateLeft = Canvas->ClipX * 0.5f - PlateW * 0.5f;
+	const float PlateTop = Canvas->ClipY - SafeAreaBottom - Pt(SubPromptBottomPoints) - PlateH;
+	DrawPlate(PlateLeft, PlateTop, PlateW, PlateH, Pt(10.f), UiPlateColor);
+	DrawUiText(FitUiText(Headline, HeadPt, true, PlateW - Pt(24.f)), Canvas->ClipX * 0.5f, PlateTop + Pt(16.f), HeadPt, true, HeadlineColor, 0.5f, 0.5f);
+	DrawUiText(FitUiText(Detail, DetailPt, false, PlateW - Pt(24.f)), Canvas->ClipX * 0.5f, PlateTop + Pt(35.f), DetailPt, false,
+		UiSecondaryTextColor, 0.5f, 0.5f);
 }
 
 // The local swimmer has held the stick button past the tap window: letting go flicks instead of bumps,
@@ -483,9 +584,27 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 			break;
 		case ESnorkelerTouchButton::Stick:
 		{
-			const FString StickWord(SnkText(ESnorkelerText::TouchStick));
-			const float StickPt = FitUiTextSize(StickWord, 15.f, 11.f, true, LabelMaxW);
-			DrawUiText(FitUiText(StickWord, StickPt, true, LabelMaxW), CentreX, CentreY, StickPt, true, Ink, 0.5f, 0.5f);
+			if (State.bStickCallsSub)
+			{
+				// Subbed off (docs/substitutions.md): CALL SUB on two lines, ringed in the accent while a press
+				// would call the sub back.
+				const FLinearColor SubInk = SnorkelerHudFade(UiTextColor, State.bSubCallAvailable ? Opacity : Opacity * 0.45f);
+				if (State.bSubCallAvailable)
+				{
+					DrawRing(ButtonCentre, Button.Radius + Pt(4.5f), Pt(3.f), SnorkelerHudFade(UiAccentColor, Opacity));
+				}
+				const FString CallTop(SnkText(ESnorkelerText::TouchCallSubTop));
+				const FString CallBottom(SnkText(ESnorkelerText::TouchCallSubBottom));
+				const float BottomPt = FitUiTextSize(CallBottom, 15.f, 11.f, true, LabelMaxW);
+				DrawUiText(FitUiText(CallTop, 11.f, true, LabelMaxW), CentreX, CentreY - Pt(8.f), 11.f, true, SubInk, 0.5f, 0.5f);
+				DrawUiText(FitUiText(CallBottom, BottomPt, true, LabelMaxW), CentreX, CentreY + Pt(8.f), BottomPt, true, SubInk, 0.5f, 0.5f);
+			}
+			else
+			{
+				const FString StickWord(SnkText(ESnorkelerText::TouchStick));
+				const float StickPt = FitUiTextSize(StickWord, 15.f, 11.f, true, LabelMaxW);
+				DrawUiText(FitUiText(StickWord, StickPt, true, LabelMaxW), CentreX, CentreY, StickPt, true, Ink, 0.5f, 0.5f);
+			}
 			break;
 		}
 		case ESnorkelerTouchButton::View:

@@ -179,6 +179,8 @@ bool APuckActor::IsCarriable() const
 bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 {
 	if (!IsCarriable()) { return false; }
+	// A player who is not in the game (on the bench or swimming to it) never touches the puck.
+	if (Who && !Who->bReferee && !Who->IsActivePlayer()) { return false; }
 	const UWorld* World = GetWorld();
 
 	// Match phase (docs/referees.md): while play is live only a PLAYER may pick the puck up - a

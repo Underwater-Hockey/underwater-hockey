@@ -58,6 +58,16 @@ namespace
 		SNORKELER_TEXT_ROW(TouchDive, "DIVE", "PLONGER", "BAJAR", "TAUCHEN", "DUIKEN", "GIÙ", "DESCER", "DAL", "潜る", "下潜"),
 		SNORKELER_TEXT_ROW(TouchRise, "RISE", "MONTER", "SUBIR", "HOCH", "OMHOOG", "SU", "SUBIR", "ÇIK", "浮上", "上浮"),
 		SNORKELER_TEXT_ROW(TouchStick, "STICK", "CROSSE", "STICK", "SCHLÄGER", "STICK", "STECCA", "TACO", "SOPA", "スティック", "球杆"),
+		SNORKELER_TEXT_ROW(HudBoost, "BOOST", "BOOST", "IMPULSO", "BOOST", "BOOST", "BOOST", "IMPULSO", "TAKVİYE", "ブースト", "加成"),
+		SNORKELER_TEXT_ROW(HudSubbedOff, "SUBBED OFF", "REMPLACÉ", "SUSTITUIDO", "AUSGEWECHSELT", "GEWISSELD", "SOSTITUITO", "SUBSTITUÍDO", "OYUNDAN ÇIKTIN", "交代中", "已被换下"),
+		SNORKELER_TEXT_ROW(HudSubbedOffDetail, "Use the stick button to call your sub back", "Utilisez le bouton de crosse pour rappeler votre remplaçant", "Usa el botón del stick para pedir el cambio", "Drück die Schlägertaste, um deinen Wechselspieler zu rufen", "Gebruik de stickknop om je wissel terug te roepen", "Usa il tasto della stecca per richiamare il cambio", "Use o botão do taco para chamar a troca", "Yedeğini çağırmak için sopa tuşunu kullan", "スティックボタンで交代選手を呼び戻します", "按球杆键召回替补队员"),
+		SNORKELER_TEXT_ROW(HudSubCalled, "SUB CALLED", "REMPLAÇANT APPELÉ", "CAMBIO PEDIDO", "WECHSEL ANGEFORDERT", "WISSEL GEVRAAGD", "CAMBIO CHIAMATO", "TROCA PEDIDA", "YEDEK ÇAĞRILDI", "交代を要請", "已呼叫换人"),
+		SNORKELER_TEXT_ROW(HudSubCalledDetail, "Your sub is {0} m from the box", "Votre remplaçant est à {0} m de la zone", "Tu cambio está a {0} m de la zona", "Dein Wechselspieler ist {0} m vom Wechselraum entfernt", "Je wissel is {0} m van het wisselvak", "Il tuo cambio è a {0} m dall’area", "Sua troca está a {0} m da área", "Yedeğin alana {0} m uzakta", "交代選手はエリアまであと {0} m", "替补队员距离换人区 {0} m"),
+		SNORKELER_TEXT_ROW(HudSubOnTheWay, "Your sub is on the way", "Votre remplaçant arrive", "Tu cambio está en camino", "Dein Wechselspieler ist unterwegs", "Je wissel is onderweg", "Il tuo cambio sta arrivando", "Sua troca está a caminho", "Yedeğin yolda", "交代選手が向かっています", "替补队员正在赶来"),
+		SNORKELER_TEXT_ROW(HudYoureUp, "YOU’RE UP", "À VOUS", "TE TOCA", "DU BIST DRAN", "JIJ BENT AAN DE BEURT", "TOCCA A TE", "SUA VEZ", "SIRA SENDE", "出番です", "轮到你了"),
+		SNORKELER_TEXT_ROW(HudYoureUpDetail, "Swim out of the box to rejoin the game", "Sortez de la zone pour revenir en jeu", "Sal de la zona para volver al juego", "Schwimm aus dem Wechselraum, um wieder mitzuspielen", "Zwem het wisselvak uit om weer mee te doen", "Esci dall’area per tornare in gioco", "Saia da área para voltar ao jogo", "Oyuna dönmek için alandan çık", "エリアから泳ぎ出て試合に戻ります", "游出换人区即可重新上场"),
+		SNORKELER_TEXT_ROW(TouchCallSubTop, "CALL", "APPELER", "PEDIR", "SPIELER", "VRAAG", "CHIAMA", "PEDIR", "YEDEK", "交代を", "呼叫"),
+		SNORKELER_TEXT_ROW(TouchCallSubBottom, "SUB", "REMPLAÇANT", "CAMBIO", "WECHSELN", "WISSEL", "CAMBIO", "TROCA", "ÇAĞIR", "呼ぶ", "换人"),
 
 		// ---- menu, shared -------------------------------------------------------------------------
 		SNORKELER_TEXT_ROW(MenuBack, "BACK", "RETOUR", "VOLVER", "ZURÜCK", "TERUG", "INDIETRO", "VOLTAR", "GERİ", "戻る", "返回"),

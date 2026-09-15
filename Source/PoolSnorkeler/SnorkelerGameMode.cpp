@@ -9,6 +9,7 @@
 #include "SnorkelerMovementComponent.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
+#include "SnorkelerSubBox.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -79,6 +80,13 @@ void ASnorkelerGameMode::BeginPlay()
 	}
 	// ==== end referees' table =========================================================================
 
+	// The two substitution box markers (docs/substitutions.md): presentation only, hidden until a game with
+	// benches is chosen. The boxes themselves are GetSubBox, so a render-less process needs none.
+	if (FApp::CanEverRender())
+	{
+		SpawnSubBoxMarkers();
+	}
+
 	// The human's own profile does not depend on there being any bots, so it is dealt here rather
 	// than inside the line-up spawn. ApplyHumanSkills resolves the match seed if nothing has yet.
 	if (bRandomizeSkills && !ApplyHumanSkills())
@@ -127,6 +135,7 @@ void ASnorkelerGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateMatchPhase(DeltaSeconds);
+	UpdateSubstitutions();
 }
 
 // ---------------------------------------------------------------------------
@@ -190,6 +199,20 @@ bool ASnorkelerGameMode::SpawnOpponent()
 		if (bRandomizeSkills) { BotSkills = FSnorkelerSkills::MakeRandom(Rng, BotName); }
 		else                  { BotSkills.Name = BotName; }
 		SpawnBot(PlayerTeam, BotWallY(PlayerTeam, Index, TeammateBotCount), BotSkills);
+	}
+
+	// The benches (docs/substitutions.md): SubstitutesPerTeam bots per side waiting in their team's
+	// substitution box. After the line-up, so the field bots' profiles for a given seed are unchanged.
+	for (const EUwhTeam Team : { AiTeam, PlayerTeam })
+	{
+		for (int32 Index = 0; Index < SubstitutesPerTeam; ++Index)
+		{
+			const FString BotName = FString::Printf(TEXT("Bot-%s-Sub-%d"), SnorkelerGameModeTeamWord(Team), Index + 1);
+			FSnorkelerSkills BotSkills;
+			if (bRandomizeSkills) { BotSkills = FSnorkelerSkills::MakeRandom(Rng, BotName); }
+			else                  { BotSkills.Name = BotName; }
+			SpawnBotInternal(Team, DefaultWallY(), BotSkills, /*bBench=*/true);
+		}
 	}
 
 	// The human is dealt a profile too - otherwise they would be the only swimmer left on the
@@ -305,6 +328,11 @@ FLinearColor ASnorkelerGameMode::BotCapTint(EUwhTeam Team, int32 IndexOnTeam) co
 
 ASnorkelerCharacter* ASnorkelerGameMode::SpawnBot(EUwhTeam Team, float WallY, const FSnorkelerSkills& BotSkills)
 {
+	return SpawnBotInternal(Team, WallY, BotSkills, /*bBench=*/false);
+}
+
+ASnorkelerCharacter* ASnorkelerGameMode::SpawnBotInternal(EUwhTeam Team, float WallY, const FSnorkelerSkills& BotSkills, bool bBench)
+{
 	UWorld* World = GetWorld();
 	if (!World) { return nullptr; }
 
@@ -337,6 +365,8 @@ ASnorkelerCharacter* ASnorkelerGameMode::SpawnBot(EUwhTeam Team, float WallY, co
 	// (Its body type is picked from the same name by the pawn itself, see bPickBodyTypeByName.)
 	Bot->Handedness = ASnorkelerCharacter::PickHandednessForName(BotSkills.Name, BotLeftHandedFraction);
 	Bot->AIControllerClass = ASnorkelerAIController::StaticClass();
+	// A substitute is off every roster before its (and its team's) first position deal.
+	if (bBench) { Bot->SubStatus = EUwhSubStatus::Bench; }
 	Bot->FinishSpawning(SpawnTM);
 
 	// APawn::AutoPossessAI can already have spawned one during FinishSpawning (it would use the
@@ -356,23 +386,33 @@ ASnorkelerCharacter* ASnorkelerGameMode::SpawnBot(EUwhTeam Team, float WallY, co
 		}
 	}
 
-	// Start it floating at the wall exactly as the post-goal restart does.
-	Loc.Z = GetSurfaceCapsuleZ(Bot);
-	if (USnorkelerMovementComponent* MC = Bot->GetSnorkelerMovement())
+	if (bBench)
 	{
-		MC->ResetToSurfaceAt(Loc);
+		// A substitute waits on its slot in the team's box instead of on the wall.
+		ResetBotToBench(Bot);
+		Loc = Bot->GetActorLocation();
+	}
+	else
+	{
+		// Start it floating at the wall exactly as the post-goal restart does.
+		Loc.Z = GetSurfaceCapsuleZ(Bot);
+		if (USnorkelerMovementComponent* MC = Bot->GetSnorkelerMovement())
+		{
+			MC->ResetToSurfaceAt(Loc);
+		}
 	}
 
 	Bots.Add(Bot);
 	// `Opponent` keeps meaning "the first bot on the side the human is playing against", for
-	// GetOpponent() and everything already written against it.
-	if (Team == UwhOtherTeam(PlayerTeam) && !Opponent.IsValid())
+	// GetOpponent() and everything already written against it. Never a substitute.
+	if (!bBench && Team == UwhOtherTeam(PlayerTeam) && !Opponent.IsValid())
 	{
 		Opponent = Bot;
 	}
 
-	UE_LOG(LogSnorkeler, Log, TEXT("Bot %s (%s, #%d on the side) spawned at %s facing yaw %.0f"),
-		*BotSkills.Name, UwhTeamName(Team), IndexOnTeam + 1, *Loc.ToCompactString(), Facing.Yaw);
+	UE_LOG(LogSnorkeler, Log, TEXT("Bot %s (%s, #%d on the side%s) spawned at %s facing yaw %.0f"),
+		*BotSkills.Name, UwhTeamName(Team), IndexOnTeam + 1, bBench ? TEXT(", bench") : TEXT(""),
+		*Loc.ToCompactString(), Facing.Yaw);
 	return Bot;
 }
 
@@ -387,6 +427,8 @@ bool ASnorkelerGameMode::RemoveBot(ASnorkelerCharacter* Bot)
 	const bool bWasOpponent = (Opponent.Get() == Bot);
 	const FString BotName = Bot->GetSkills().Name;
 	const EUwhTeam BotTeam = Bot->GetTeam();
+
+	ReleaseBenchSlot(Bot);
 
 	// The controller first: destroying a possessed pawn on its own leaves an AI controller alive
 	// with nothing to drive.
@@ -427,6 +469,9 @@ void ASnorkelerGameMode::RemoveAllBots()
 	}
 	Bots.Reset();
 	Opponent = nullptr;
+	WhiteBenchSlots.Reset();
+	BlackBenchSlots.Reset();
+	HumanStandIn = nullptr;
 	UE_LOG(LogSnorkeler, Log, TEXT("All bots removed."));
 }
 
@@ -445,7 +490,8 @@ TArray<ASnorkelerCharacter*> ASnorkelerGameMode::GetTeamPlayers(EUwhTeam Team) c
 	{
 		ASnorkelerCharacter* Swimmer = *It;
 		if (!IsValid(Swimmer)) { continue; }
-		if (Swimmer->bSpectator || Swimmer->bReferee) { continue; }
+		// Substitutes on the bench (or swimming to it) are not in the game either (docs/substitutions.md).
+		if (Swimmer->bSpectator || Swimmer->bReferee || !Swimmer->IsActivePlayer()) { continue; }
 		if (Swimmer->GetTeam() == Team) { Players.Add(Swimmer); }
 	}
 	return Players;
@@ -770,6 +816,8 @@ void ASnorkelerGameMode::ReturnToSetupMenu()
 	// The line-up and the referees (both drop any puck they carry on the way out).
 	RemoveAllBots();
 	RemoveAllReferees();
+	// Nobody left subbed off, held in a box or carrying a sub boost into the next game.
+	ResetSubstitutions();
 
 	// Score, banners and the goal bookkeeping, as ResetMatch clears them.
 	ScoreWhite = 0;
@@ -1002,7 +1050,9 @@ void ASnorkelerGameMode::ResetMatch()
 	}
 
 	// A match start is a teleport, not a swim back: puck on the spot, players on their walls,
-	// referees on their spots, and then the READY signal with the kickoff timer.
+	// referees on their spots, and then the READY signal with the kickoff timer. Substitutions first: the
+	// human back in the game and every sub on its bench, so the teleports below put each where it belongs.
+	ResetSubstitutions();
 	ResetAfterGoal();
 	ResetRefereesToSpots();
 	bPuckPlaced = true;
@@ -1026,14 +1076,17 @@ void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 	int32 Opponents = 0;
 	int32 Teammates = 0;
 	int32 Refs = 0;
+	// Substitutes per side (docs/substitutions.md): 3 in a 3 v 3, 4 in a 6 v 6 (a CMAS match roster of 10).
+	int32 Subs = 0;
 	switch (Setup)
 	{
-	case EUwhGameSetup::FreeSwim:    Opponents = 0; Teammates = 0; Refs = 0; break;
-	case EUwhGameSetup::OneVOne:     Opponents = 1; Teammates = 0; Refs = 3; break;
-	case EUwhGameSetup::ThreeVThree: Opponents = 3; Teammates = 2; Refs = 3; break;
-	case EUwhGameSetup::SixVSix:     Opponents = 6; Teammates = 5; Refs = 3; break;
+	case EUwhGameSetup::FreeSwim:    Opponents = 0; Teammates = 0; Refs = 0; Subs = 0; break;
+	case EUwhGameSetup::OneVOne:     Opponents = 1; Teammates = 0; Refs = 3; Subs = 0; break;
+	case EUwhGameSetup::ThreeVThree: Opponents = 3; Teammates = 2; Refs = 3; Subs = 3; break;
+	case EUwhGameSetup::SixVSix:     Opponents = 6; Teammates = 5; Refs = 3; Subs = 4; break;
 	default: break;
 	}
+	SubstitutesPerTeam = Subs;
 
 	CurrentSetup = Setup;
 	bSetupChosen = true;
@@ -1174,7 +1227,7 @@ void ASnorkelerGameMode::OnBuzzer()
 	for (const TWeakObjectPtr<ASnorkelerCharacter>& B : Bots)
 	{
 		ASnorkelerCharacter* Bot = B.Get();
-		if (!IsValid(Bot)) { continue; }
+		if (!IsValid(Bot) || !Bot->IsActivePlayer()) { continue; }
 		if (ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Bot->GetController()))
 		{
 			Brain->OnBuzzer();
@@ -1230,13 +1283,16 @@ void ASnorkelerGameMode::BeginRestart()
 	for (const TWeakObjectPtr<ASnorkelerCharacter>& B : Bots)
 	{
 		ASnorkelerCharacter* Bot = B.Get();
-		if (!IsValid(Bot)) { continue; }
+		// Substitutes stay in their box; their controller ignores the dead ball anyway.
+		if (!IsValid(Bot) || !Bot->IsActivePlayer()) { continue; }
 		if (ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Bot->GetController()))
 		{
 			Brain->BeginReturnToWall();
 		}
 	}
-	if (ASnorkelerCharacter* Human = GetHumanPawn())
+	// A subbed-off human stays in the box too.
+	ASnorkelerCharacter* const Human = GetHumanPawn();
+	if (Human && Human->IsActivePlayer())
 	{
 		FVector Spot = GetTeamStartLocation(PlayerTeam);
 		Spot.Z = GetSurfaceCapsuleZ(Human);
@@ -1290,11 +1346,13 @@ bool ASnorkelerGameMode::ArePlayersAtWalls() const
 	for (const TWeakObjectPtr<ASnorkelerCharacter>& B : Bots)
 	{
 		const ASnorkelerCharacter* Bot = B.Get();
-		if (!IsValid(Bot)) { continue; }
+		// Nobody off the court is waited for.
+		if (!IsValid(Bot) || !Bot->IsActivePlayer()) { continue; }
 		const FVector Spot = TeamStartLocationAt(Bot->GetTeam(), Bot->RestartWallY);
 		if (FVector::Dist2D(Bot->GetActorLocation(), Spot) > Radius) { return false; }
 	}
-	if (const ASnorkelerCharacter* Human = GetHumanPawn())
+	const ASnorkelerCharacter* const Human = GetHumanPawn();
+	if (Human && Human->IsActivePlayer())
 	{
 		if (FVector::Dist2D(Human->GetActorLocation(), GetTeamStartLocation(PlayerTeam)) > Radius) { return false; }
 	}
@@ -1313,13 +1371,13 @@ void ASnorkelerGameMode::ForceRestartPositions()
 	for (const TWeakObjectPtr<ASnorkelerCharacter>& B : Bots)
 	{
 		ASnorkelerCharacter* Bot = B.Get();
-		if (!IsValid(Bot)) { continue; }
+		if (!IsValid(Bot) || !Bot->IsActivePlayer()) { continue; }
 		const FVector Spot = TeamStartLocationAt(Bot->GetTeam(), Bot->RestartWallY);
 		if (FVector::Dist2D(Bot->GetActorLocation(), Spot) > Radius) { ResetBotToOwnWall(Bot); }
 	}
 	if (ASnorkelerCharacter* Human = GetHumanPawn())
 	{
-		if (FVector::Dist2D(Human->GetActorLocation(), GetTeamStartLocation(PlayerTeam)) > Radius)
+		if (Human->IsActivePlayer() && FVector::Dist2D(Human->GetActorLocation(), GetTeamStartLocation(PlayerTeam)) > Radius)
 		{
 			ResetPlayerToOwnWall();
 			// Still nobody's to control until the buzzer.
@@ -1341,7 +1399,8 @@ void ASnorkelerGameMode::HoldHumanForKickoff()
 {
 	// The kickoff Ready phase: the human sits on its spot (it was just put there) and gets the
 	// controls back on the buzzer, so nobody moves before it - the same rule as after a goal.
-	if (ASnorkelerCharacter* Human = GetHumanPawn())
+	ASnorkelerCharacter* const Human = GetHumanPawn();
+	if (Human && Human->IsActivePlayer())
 	{
 		FVector Spot = GetTeamStartLocation(PlayerTeam);
 		Spot.Z = GetSurfaceCapsuleZ(Human);
@@ -1442,6 +1501,12 @@ void ASnorkelerGameMode::ResetOpponentToOwnWall()
 void ASnorkelerGameMode::ResetBotToOwnWall(ASnorkelerCharacter* Bot)
 {
 	if (!IsValid(Bot)) { return; }
+	// A substitute's restart spot is its bench slot.
+	if (!Bot->IsActivePlayer())
+	{
+		ResetBotToBench(Bot);
+		return;
+	}
 
 	// Its OWN wall spot: bots spread along the wall at spawn keep the Y they were given, so a
 	// restart puts the line-up back the way it started instead of stacking everyone on 1375.
@@ -1476,4 +1541,348 @@ void ASnorkelerGameMode::ResetBotToOwnWall(ASnorkelerCharacter* Bot)
 
 	UE_LOG(LogSnorkeler, Log, TEXT("Restart: %s (%s, AI) at %s facing yaw %.0f"),
 		*Bot->GetSkills().Name, UwhTeamName(BotTeam), *Loc.ToCompactString(), Facing.Yaw);
+}
+
+// ---------------------------------------------------------------------------
+// Substitutions (docs/substitutions.md)
+// ---------------------------------------------------------------------------
+bool ASnorkelerGameMode::HasSubstitutes() const
+{
+	return SubstitutesPerTeam > 0 && !bAwaitingSetup && !IsFreeSwim();
+}
+
+FBox ASnorkelerGameMode::GetSubBox(EUwhTeam Team) const
+{
+	// CMAS Volume 1 (Playing Area Requirements): each team's substitution area runs along the sideline in
+	// the 5 m between 5 m and 10 m from the end line of the goal that team defends; both teams' areas are on
+	// the same side, preferably opposite the officials' table, and immediately adjacent to the playing area.
+	// This is the in-water layout (Figure 1D): the box reaches SubBoxDepth out from the kerb into the pool.
+	const FBox Arena = GetArena();
+	const double GoalX = static_cast<double>(GetGoalX(Team));
+	const double Toward = (static_cast<double>(PuckResetXY.X) >= GoalX) ? 1.0 : -1.0;
+	const double XA = GoalX + Toward * static_cast<double>(FMath::Max(0.f, SubBoxStartFromGoalLine));
+	const double XB = XA + Toward * static_cast<double>(FMath::Max(50.f, SubBoxLength));
+	const double Depth = static_cast<double>(FMath::Max(80.f, SubBoxDepth));
+	const double Gap = static_cast<double>(FMath::Max(0.f, SubBoxSidelineGap));
+
+	double YA = bSubBoxesOnNorthSide ? (Arena.Max.Y + Gap) : (Arena.Min.Y - Gap);
+	double YB = bSubBoxesOnNorthSide ? (YA + Depth) : (YA - Depth);
+	// Never through a pool side wall (no arena, or a court too close to the wall): slide it inward.
+	const double PoolMinY = 60.0;
+	const double PoolMaxY = static_cast<double>(PoolWidthY) - 60.0;
+	if (bSubBoxesOnNorthSide && YB > PoolMaxY)  { YB = PoolMaxY; YA = FMath::Min(YA, YB - Depth); }
+	if (!bSubBoxesOnNorthSide && YB < PoolMinY) { YB = PoolMinY; YA = FMath::Max(YA, YB + Depth); }
+
+	return FBox(FVector(FMath::Min(XA, XB), FMath::Min(YA, YB), Arena.Min.Z),
+	            FVector(FMath::Max(XA, XB), FMath::Max(YA, YB), Arena.Max.Z));
+}
+
+FVector ASnorkelerGameMode::BenchSpotForSlot(EUwhTeam Team, int32 Slot) const
+{
+	// Evenly along the back of the box (the side away from the court), so the swimmer coming in from the
+	// court has open water and the benched bots are not in the way.
+	const FBox Box = GetSubBox(Team);
+	const int32 Count = FMath::Max3(SubstitutesPerTeam, Slot + 1, 1);
+	const double T = (static_cast<double>(Slot) + 1.0) / (static_cast<double>(Count) + 1.0);
+	const double Back = FMath::Min(80.0, (Box.Max.Y - Box.Min.Y) * 0.5);
+	const double Y = bSubBoxesOnNorthSide ? (Box.Max.Y - Back) : (Box.Min.Y + Back);
+	return FVector(FMath::Lerp(Box.Min.X, Box.Max.X, T), Y, static_cast<double>(FallbackSurfaceZ));
+}
+
+FVector ASnorkelerGameMode::GetBenchSpot(const ASnorkelerCharacter* Who) const
+{
+	const EUwhTeam Team = Who ? Who->GetTeam() : PlayerTeam;
+	if (Who)
+	{
+		const TArray<TWeakObjectPtr<ASnorkelerCharacter>>& Slots = BenchSlotsFor(Team);
+		for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+		{
+			if (Slots[Slot].Get() == Who) { return BenchSpotForSlot(Team, Slot); }
+		}
+	}
+	// No slot (should not happen): the middle of the box.
+	FVector Centre = GetSubBox(Team).GetCenter();
+	Centre.Z = static_cast<double>(FallbackSurfaceZ);
+	return Centre;
+}
+
+int32 ASnorkelerGameMode::AssignBenchSlot(ASnorkelerCharacter* Bot)
+{
+	if (!IsValid(Bot)) { return INDEX_NONE; }
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>>& Slots = BenchSlotsFor(Bot->GetTeam());
+	int32 Free = INDEX_NONE;
+	for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+	{
+		if (Slots[Slot].Get() == Bot) { return Slot; }
+		if (Free == INDEX_NONE && !Slots[Slot].IsValid()) { Free = Slot; }
+	}
+	if (Free == INDEX_NONE) { Free = Slots.AddDefaulted(); }
+	Slots[Free] = Bot;
+	return Free;
+}
+
+void ASnorkelerGameMode::ReleaseBenchSlot(const ASnorkelerCharacter* Bot)
+{
+	if (!Bot) { return; }
+	for (TArray<TWeakObjectPtr<ASnorkelerCharacter>>* Slots : { &WhiteBenchSlots, &BlackBenchSlots })
+	{
+		for (TWeakObjectPtr<ASnorkelerCharacter>& Entry : *Slots)
+		{
+			if (Entry.Get() == Bot) { Entry.Reset(); }
+		}
+	}
+}
+
+void ASnorkelerGameMode::ResetBotToBench(ASnorkelerCharacter* Bot)
+{
+	if (!IsValid(Bot)) { return; }
+	AssignBenchSlot(Bot);
+	FVector Loc = GetBenchSpot(Bot);
+	Loc.Z = GetSurfaceCapsuleZ(Bot);
+
+	const FBox Arena = GetArena();
+	FVector ToPitch = FVector((Arena.Min.X + Arena.Max.X) * 0.5, (Arena.Min.Y + Arena.Max.Y) * 0.5, Loc.Z) - Loc;
+	ToPitch.Z = 0.0;
+	const FRotator Facing(0.f, ToPitch.IsNearlyZero() ? 0.f : static_cast<float>(ToPitch.Rotation().Yaw), 0.f);
+
+	if (APuckActor* Held = Bot->CarriedPuck.Get()) { Held->ClearCarrier(); }
+	Bot->CarriedPuck = nullptr;
+
+	Bot->SetActorRotation(Facing);
+	if (USnorkelerMovementComponent* MC = Bot->GetSnorkelerMovement())
+	{
+		MC->ResetToSurfaceAt(Loc);
+	}
+	else
+	{
+		Bot->SetActorLocation(Loc, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	if (AController* Brain = Bot->GetController())
+	{
+		Brain->SetControlRotation(Facing);
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("Restart: %s (%s, bench) at %s"),
+		*Bot->GetSkills().Name, UwhTeamName(Bot->GetTeam()), *Loc.ToCompactString());
+}
+
+void ASnorkelerGameMode::SpawnSubBoxMarkers()
+{
+	UWorld* const World = GetWorld();
+	if (!World || SubBoxMarkers.Num() > 0) { return; }
+	for (const EUwhTeam Team : { EUwhTeam::White, EUwhTeam::Black })
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ASnorkelerSubBox* const Marker = World->SpawnActor<ASnorkelerSubBox>(ASnorkelerSubBox::StaticClass(), FTransform::Identity, Params);
+		if (!Marker) { continue; }
+		Marker->Configure(Team, GetSubBox(Team), /*bCourtTowardMinY=*/bSubBoxesOnNorthSide);
+		Marker->SetShown(false);
+		SubBoxMarkers.Add(Marker);
+	}
+	bSubBoxMarkersShown = false;
+}
+
+void ASnorkelerGameMode::RefreshSubBoxMarkers(bool bShow)
+{
+	if (bShow == bSubBoxMarkersShown) { return; }
+	bSubBoxMarkersShown = bShow;
+	for (const TObjectPtr<AActor>& Marker : SubBoxMarkers)
+	{
+		if (ASnorkelerSubBox* const Box = Cast<ASnorkelerSubBox>(Marker.Get())) { Box->SetShown(bShow); }
+	}
+}
+
+EUwhBenchState ASnorkelerGameMode::GetHumanBenchState() const
+{
+	const ASnorkelerCharacter* const Human = GetHumanPawn();
+	if (!Human || Human->IsActivePlayer()) { return EUwhBenchState::None; }
+	if (!bHumanSubLocked) { return EUwhBenchState::FreeToRejoin; }
+	const ASnorkelerCharacter* const StandIn = HumanStandIn.Get();
+	return (StandIn && StandIn->GetSubStatus() == EUwhSubStatus::ToBench) ? EUwhBenchState::SubCalled : EUwhBenchState::SubbedOff;
+}
+
+void ASnorkelerGameMode::UpdateSubstitutions()
+{
+	const bool bSubs = HasSubstitutes();
+	RefreshSubBoxMarkers(bSubs);
+
+	ASnorkelerCharacter* const Human = GetHumanPawn();
+	if (!Human) { return; }
+	if (!bSubs)
+	{
+		// No benches in this game: nobody may be left held in a box.
+		if (!Human->IsActivePlayer() || bHumanSubLocked) { ResetSubstitutions(); }
+		return;
+	}
+
+	const FBox Box = GetSubBox(PlayerTeam);
+	const FVector Loc = Human->GetActorLocation();
+
+	// 1. In the game: reaching the box AT THE SURFACE is the substitution (never on the dead-ball auto-pilot).
+	if (Human->IsActivePlayer())
+	{
+		if (!Human->IsAutoPilot() && Human->GetSwimState() == ESwimState::Surface && Box.IsInsideXY(Loc))
+		{
+			SubOffHuman(Human);
+		}
+		return;
+	}
+
+	// 2. Off: resting in the box fills the sub boost (the breath component only fills it at the surface).
+	if (UBreathComponent* const HumanBreath = Human->GetBreath())
+	{
+		HumanBreath->SetSubBoostCharging(true);
+	}
+
+	// 3. Held until the stand-in, called off with CALL SUB, reaches the box.
+	if (bHumanSubLocked)
+	{
+		ASnorkelerCharacter* const StandIn = HumanStandIn.Get();
+		if (!IsValid(StandIn) || StandIn->GetSubStatus() == EUwhSubStatus::Bench)
+		{
+			UnlockHuman(Human);
+		}
+		else if (StandIn->GetSubStatus() == EUwhSubStatus::ToBench && Box.IsInsideXY(StandIn->GetActorLocation()))
+		{
+			StandIn->SubStatus = EUwhSubStatus::Bench;
+			UE_LOG(LogSnorkeler, Log, TEXT("[Subs] %s reached the %s box"), *StandIn->GetSkills().Name, UwhTeamName(PlayerTeam));
+			UnlockHuman(Human);
+		}
+		return;
+	}
+
+	// 4. Free: swimming out of the box is rejoining.
+	const double Margin = static_cast<double>(FMath::Max(0.f, SubRejoinMargin));
+	if (!Box.ExpandBy(FVector(Margin, Margin, 0.0)).IsInsideXY(Loc))
+	{
+		RejoinHuman(Human);
+	}
+}
+
+void ASnorkelerGameMode::SubOffHuman(ASnorkelerCharacter* Human)
+{
+	if (!IsValid(Human)) { return; }
+
+	// The bench bot nearest the human comes on. An empty bench means no substitution.
+	const FVector Loc = Human->GetActorLocation();
+	ASnorkelerCharacter* Incoming = nullptr;
+	double BestD2 = TNumericLimits<double>::Max();
+	for (const TWeakObjectPtr<ASnorkelerCharacter>& Entry : BenchSlotsFor(PlayerTeam))
+	{
+		ASnorkelerCharacter* const Bot = Entry.Get();
+		if (!IsValid(Bot) || Bot->GetSubStatus() != EUwhSubStatus::Bench) { continue; }
+		const double D2 = FVector::DistSquared2D(Bot->GetActorLocation(), Loc);
+		if (D2 < BestD2) { BestD2 = D2; Incoming = Bot; }
+	}
+	if (!Incoming) { return; }
+
+	// Off: an empty stick, held in the box until the sub is called back, the sub boost filling.
+	if (APuckActor* const Held = Human->CarriedPuck.Get()) { Held->ClearCarrier(); }
+	Human->CarriedPuck = nullptr;
+	Human->SubStatus = EUwhSubStatus::Bench;
+	bHumanSubLocked = true;
+	const FBox Box = GetSubBox(PlayerTeam);
+	if (USnorkelerMovementComponent* const MC = Human->GetSnorkelerMovement())
+	{
+		MC->SetConfineXY(true, FBox2D(FVector2D(Box.Min.X, Box.Min.Y), FVector2D(Box.Max.X, Box.Max.Y)));
+	}
+	if (UBreathComponent* const HumanBreath = Human->GetBreath())
+	{
+		HumanBreath->SetSubBoostCharging(true);
+	}
+
+	// On: the sub plays the human's position (the AI deals it the human's roster slot) from their wall spot.
+	ReleaseBenchSlot(Incoming);
+	Incoming->SubStatus = EUwhSubStatus::Active;
+	Incoming->SubStandInFor = Human;
+	Incoming->RestartWallY = DefaultWallY();
+	HumanStandIn = Incoming;
+	if (ASnorkelerAIController* const Brain = Cast<ASnorkelerAIController>(Incoming->GetController()))
+	{
+		Brain->ResetAiState();
+	}
+	RedealPositions();
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Subs] %s subbed off in the %s box; %s comes on in their position"),
+		*Human->GetName(), UwhTeamName(PlayerTeam), *Incoming->GetSkills().Name);
+}
+
+bool ASnorkelerGameMode::RequestSubReturn(ASnorkelerCharacter* Human)
+{
+	if (!IsValid(Human) || Human != GetHumanPawn() || Human->IsActivePlayer() || !bHumanSubLocked) { return false; }
+	ASnorkelerCharacter* const StandIn = HumanStandIn.Get();
+	if (!IsValid(StandIn) || StandIn->GetSubStatus() != EUwhSubStatus::Active) { return false; }
+
+	// The stand-in leaves the game at once (dropping the puck if it has it) and swims to its bench slot;
+	// UpdateSubstitutions frees the human when it reaches the box.
+	if (APuckActor* const Held = StandIn->CarriedPuck.Get()) { Held->ClearCarrier(); }
+	StandIn->CarriedPuck = nullptr;
+	StandIn->SubStatus = EUwhSubStatus::ToBench;
+	StandIn->SubStandInFor = nullptr;
+	AssignBenchSlot(StandIn);
+	RedealPositions();
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Subs] %s calls for their sub: %s leaves the game for the box"),
+		*Human->GetName(), *StandIn->GetSkills().Name);
+	return true;
+}
+
+void ASnorkelerGameMode::UnlockHuman(ASnorkelerCharacter* Human)
+{
+	bHumanSubLocked = false;
+	if (IsValid(Human))
+	{
+		if (USnorkelerMovementComponent* const MC = Human->GetSnorkelerMovement()) { MC->SetConfineXY(false); }
+		UE_LOG(LogSnorkeler, Log, TEXT("[Subs] %s may swim back in"), *Human->GetName());
+	}
+}
+
+void ASnorkelerGameMode::RejoinHuman(ASnorkelerCharacter* Human)
+{
+	if (!IsValid(Human)) { return; }
+	Human->SubStatus = EUwhSubStatus::Active;
+	bHumanSubLocked = false;
+	HumanStandIn = nullptr;
+	if (USnorkelerMovementComponent* const MC = Human->GetSnorkelerMovement()) { MC->SetConfineXY(false); }
+	float Boost = 0.f;
+	if (UBreathComponent* const HumanBreath = Human->GetBreath())
+	{
+		HumanBreath->SetSubBoostCharging(false);
+		Boost = HumanBreath->GetSubBoostFraction();
+	}
+	RedealPositions();
+
+	// Back in during a dead ball: straight to the wall like everybody else.
+	if (!IsPlayLive())
+	{
+		FVector Spot = GetTeamStartLocation(PlayerTeam);
+		Spot.Z = GetSurfaceCapsuleZ(Human);
+		Human->SetAutoPilot(true, Spot);
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("[Subs] %s rejoins the game with %.0f%% sub boost"), *Human->GetName(), Boost * 100.f);
+}
+
+void ASnorkelerGameMode::ResetSubstitutions()
+{
+	if (ASnorkelerCharacter* const Human = GetHumanPawn())
+	{
+		Human->SubStatus = EUwhSubStatus::Active;
+		if (USnorkelerMovementComponent* const MC = Human->GetSnorkelerMovement()) { MC->SetConfineXY(false); }
+		if (UBreathComponent* const HumanBreath = Human->GetBreath()) { HumanBreath->ClearSubBoost(); }
+	}
+	bHumanSubLocked = false;
+	HumanStandIn = nullptr;
+
+	PruneBots();
+	for (const TWeakObjectPtr<ASnorkelerCharacter>& Entry : Bots)
+	{
+		ASnorkelerCharacter* const Bot = Entry.Get();
+		if (!IsValid(Bot)) { continue; }
+		if (Bot->SubStandInFor.IsValid() || Bot->GetSubStatus() == EUwhSubStatus::ToBench)
+		{
+			Bot->SubStandInFor = nullptr;
+			Bot->SubStatus = EUwhSubStatus::Bench;
+			AssignBenchSlot(Bot);
+		}
+	}
 }
