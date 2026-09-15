@@ -91,6 +91,8 @@ enum class ESnorkelerText : uint16
 	HomeGameSettings,
 	/** {0} venue, {1} formation. */
 	HomeSettingsSummary,
+	/** {0} venue, {1} formation, {2} game speed ("x0.50"), when the speed is not normal. */
+	HomeSettingsSummarySpeed,
 	HomePlayer,
 	/** {0}, {1}, {2}: the list punctuation of the language. */
 	SummaryList,
@@ -101,6 +103,14 @@ enum class ESnorkelerText : uint16
 	SettingsFormation,
 	SettingsFormationDetail,
 	SettingsLanguage,
+	SettingsGameSpeed,
+	/** The word beside the GAME SPEED value, sentence case. */
+	GameSpeedNormal,
+	GameSpeedSlow,
+	GameSpeedFast,
+	/** The same in capitals, for the in-game score caption ("3 v 3   SLOW MOTION x0.50"). */
+	GameSpeedSlowCaption,
+	GameSpeedFastCaption,
 	VenueIndoor,
 	VenueOutdoor,
 	VenueBeach,

@@ -90,11 +90,11 @@ choice is saved.
 | Input | GAME SETTINGS | LANGUAGE |
 |---|---|---|
 | Touch / mouse | tap the LANGUAGE chip | tap a tile |
-| Keys | **5** opens LANGUAGE | **1-9** and **0** pick the ten in order (the keyboard's top row), **BackSpace** back |
+| Keys | **7** opens LANGUAGE (5 / 6 are GAME SPEED) | **1-9** and **0** pick the ten in order (the keyboard's top row), **BackSpace** back |
 | Console | `Language fr`, `Language japanese`, `Language español`, `Language auto` | same |
 
 `Language` takes a code (`zh`, `pt-BR`), an English or native name, or `auto` / `device` to forget the
-choice. Menu actions: 104 opens the page, 340 + `ESnorkelerLanguage` picks one.
+choice. Menu actions: 104 opens the page, 350 + `ESnorkelerLanguage` picks one (340 is the GAME SPEED slider).
 
 ## 5. Text that does not fit
 
