@@ -28,7 +28,10 @@ public class PoolSnorkeler : ModuleRules
 			"Slate",
 			"SlateCore",
 			// FDisplayMetrics::RebuildDisplayMetrics for the notch / home-indicator safe area.
-			"ApplicationCore"
+			"ApplicationCore",
+			// UDeveloperSettings base of USnorkelerSettings (the persisted underwater-signal choice,
+			// Source/PoolSnorkeler/SnorkelerSettings.*).
+			"DeveloperSettings"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

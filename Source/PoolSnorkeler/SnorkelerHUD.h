@@ -8,6 +8,7 @@
 class UBreathComponent;
 class UFont;
 struct FSnorkelerTouchState;
+struct FSnorkelerSettingsMenuState;
 
 /** Draws "WHITE n : n BLACK" at the top of the screen, the restart banners ("GOAL! WHITE -
 	returning to walls" while the referees restart the match, READY, then a PLAY! flash on the
@@ -128,7 +129,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchSprintColor = FLinearColor(1.f, 0.84f, 0.20f, 1.f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchLabelColor = FLinearColor(0.95f, 0.97f, 1.f, 0.9f);
 
+	// ---- signal caption + settings panel -------------------------------------
+	/** "UNDERWATER BUZZER  -  START PLAY" under the scoreboard while the chief referee sounds it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Signal") FLinearColor SignalCaptionColor = FLinearColor(1.f, 0.78f, 0.28f, 1.f);
+	/** The faint "[O]  SETTINGS" reminder, bottom-right, on a keyboard build. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor SettingsHintColor = FLinearColor(0.80f, 0.86f, 0.92f, 0.45f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor MenuDimColor = FLinearColor(0.f, 0.015f, 0.03f, 0.6f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor MenuPanelColor = FLinearColor(0.02f, 0.07f, 0.11f, 0.94f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor MenuAccentColor = FLinearColor(0.35f, 0.88f, 1.f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor MenuRowColor = FLinearColor(1.f, 1.f, 1.f, 0.05f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Settings") FLinearColor MenuRowSelectedColor = FLinearColor(0.35f, 0.88f, 1.f, 0.18f);
+
 protected:
+	/** The match HUD proper: scoreboard, skill caption, signal caption, FLICK marker, breath bar,
+	    touch overlay and the restart banners. Split out of DrawHUD so the settings panel can be drawn
+	    on top of it - the banner code returns early in the dead-ball phases. */
+	void DrawMatchHUD();
+
+	/** The settings panel: a dimmer over the match, the rows ASnorkelerPlayerController laid out, the
+	    current underwater-signal mode and the key hints. */
+	void DrawSettingsMenu(const FSnorkelerSettingsMenuState& State, UFont* InFont, float InUiScale);
+
 	/** Bottom-left breath bar + readouts, and the centred SURFACE! warning. Draws nothing at all if
 	    BreathComp is null, so a pawn without the component simply has no breath UI. */
 	void DrawBreathIndicator(const UBreathComponent* BreathComp, UFont* InFont, float InUiScale);

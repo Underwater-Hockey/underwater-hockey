@@ -159,6 +159,50 @@ FORCEINLINE const TCHAR* UwhMatchPhaseName(EUwhMatchPhase Phase)
 	}
 }
 
+/**
+ * How the chief (deck) referee makes the start / stop signal heard underwater (docs/signals.md).
+ * Chosen in the settings menu and persisted per user (USnorkelerSettings::SignalMode).
+ */
+UENUM(BlueprintType)
+enum class EUwhSignalMode : uint8
+{
+	/** An electronic buzzer: an underwater speaker on the wall, keyed from the referees' table. */
+	Buzzer	UMETA(DisplayName = "Electronic buzzer"),
+	/** The deck referee, seated by the table, strikes a 5 ft steel pipe standing half submerged
+	    against the wall with a 12 in pipe. */
+	Pipe	UMETA(DisplayName = "Pipe strike"),
+};
+
+/** What a signal means: play starts (the restart after READY) or play stops (a goal). */
+UENUM(BlueprintType)
+enum class EUwhSignalKind : uint8
+{
+	Start	UMETA(DisplayName = "Start play"),
+	Stop	UMETA(DisplayName = "Stop play"),
+};
+
+FORCEINLINE const TCHAR* UwhSignalModeName(EUwhSignalMode Mode)
+{
+	return (Mode == EUwhSignalMode::Pipe) ? TEXT("Pipe strike") : TEXT("Electronic buzzer");
+}
+
+/** "buzzer" / "b" / "electronic" / "pipe" / "p" / "0" / "1" -> the enum. False (Out untouched) otherwise. */
+FORCEINLINE bool UwhSignalModeFromString(const FString& In, EUwhSignalMode& Out)
+{
+	const FString S = In.TrimStartAndEnd();
+	if (S.StartsWith(TEXT("b"), ESearchCase::IgnoreCase) || S.StartsWith(TEXT("e"), ESearchCase::IgnoreCase) || S == TEXT("0"))
+	{
+		Out = EUwhSignalMode::Buzzer;
+		return true;
+	}
+	if (S.StartsWith(TEXT("p"), ESearchCase::IgnoreCase) || S == TEXT("1"))
+	{
+		Out = EUwhSignalMode::Pipe;
+		return true;
+	}
+	return false;
+}
+
 /** The team that scores when the puck lands in a goal defended by DefendingTeam. */
 FORCEINLINE EUwhTeam UwhOtherTeam(EUwhTeam Team)
 {

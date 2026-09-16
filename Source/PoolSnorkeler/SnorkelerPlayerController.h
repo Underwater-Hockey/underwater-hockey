@@ -29,7 +29,45 @@ enum class ESnorkelerTouchButton : uint8
 	Rise    UMETA(DisplayName = "RISE (hold to ascend)"),
 	Stick   UMETA(DisplayName = "STICK (tap = bump, hold = flick)"),
 	View    UMETA(DisplayName = "VIEW (first / third person)"),
+	Menu    UMETA(DisplayName = "MENU (settings)"),
 	Count   UMETA(Hidden),
+};
+
+/** The rows of the in-game settings panel, top to bottom. */
+enum class ESnorkelerMenuRow : uint8
+{
+	SignalMode,
+	TestStart,
+	TestStop,
+	Resume,
+	Count,
+};
+
+/** One row's hit box, in viewport pixels. Plain struct: the HUD draws it, nothing reflects it. */
+struct FSnorkelerMenuRowRect
+{
+	ESnorkelerMenuRow Row = ESnorkelerMenuRow::Resume;
+	FVector2D Min = FVector2D::ZeroVector;
+	FVector2D Max = FVector2D::ZeroVector;
+
+	bool Contains(const FVector2D& Point) const
+	{
+		return Point.X >= Min.X && Point.X <= Max.X && Point.Y >= Min.Y && Point.Y <= Max.Y;
+	}
+};
+
+/** Everything ASnorkelerHUD needs to draw the settings panel; the controller owns the layout, the
+    selection and the input, exactly as it owns the touch overlay. */
+struct FSnorkelerSettingsMenuState
+{
+	bool bOpen = false;
+	/** Index into Rows of the highlighted row. */
+	int32 Selected = 0;
+	FVector2D PanelMin = FVector2D::ZeroVector;
+	FVector2D PanelMax = FVector2D::ZeroVector;
+	/** Viewport pixels per 1280x720 reference pixel. */
+	float UiScale = 1.f;
+	TArray<FSnorkelerMenuRowRect> Rows;
 };
 
 /** One on-screen button, in viewport pixels, as the HUD needs to draw it. */
@@ -158,6 +196,22 @@ public:
 	const FSnorkelerTouchState& GetTouchState() const { return TouchState; }
 	UFUNCTION(BlueprintPure, Category = "Touch") bool AreTouchControlsEnabled() const { return bTouchControlsEnabled; }
 
+	// ---- settings menu ------------------------------------------------------
+	// A canvas panel drawn by ASnorkelerHUD (no UMG, like everything else here). Opening it pauses
+	// the game, shows the cursor and pushes an input component of its own, so the swimmer's own
+	// bindings are untouched: O / Escape / the gamepad menu button toggle it, arrows or WASD move,
+	// Enter or A choose, the mouse hovers and clicks, and a finger works on the phone (MENU button).
+	UFUNCTION(Exec, BlueprintCallable, Category = "Settings") void ToggleSettingsMenu();
+	UFUNCTION(BlueprintCallable, Category = "Settings") void OpenSettingsMenu();
+	UFUNCTION(BlueprintCallable, Category = "Settings") void CloseSettingsMenu();
+	UFUNCTION(BlueprintPure, Category = "Settings") bool IsSettingsMenuOpen() const { return SettingsMenu.bOpen; }
+
+	/** What the HUD draws. Like GetTouchState, deliberately not a UFUNCTION (reference return). */
+	const FSnorkelerSettingsMenuState& GetSettingsMenu() const { return SettingsMenu; }
+	/** Re-layout for the current viewport and update the mouse hover. Called from ASnorkelerHUD every
+	    frame, because a paused controller does not run PlayerTick at all - only its input. */
+	void TickSettingsMenu();
+
 	/** Safe-area insets for a viewport of this size, in viewport pixels: the platform's own title-safe
 	    padding (the Dynamic Island / home indicator on an iPhone) scaled from display pixels into
 	    viewport pixels, with FallbackFraction of each dimension as a floor so there is always a
@@ -189,7 +243,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonRadius = 46.f;
 	/** Radius of the big STICK button, reference px. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float StickButtonRadius = 62.f;
-	/** Radius of the small VIEW button, top-right, reference px. */
+	/** Radius of the small VIEW button, top-right, reference px. The MENU button beside it matches. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float ViewButtonRadius = 28.f;
 	/** Gap between stacked buttons, reference px. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonSpacing = 22.f;
@@ -229,6 +283,35 @@ protected:
 	void InjectVector(const UInputAction* Action, const FVector& Value);
 	/** A boolean action: injecting (1,0,0) for one frame is a press, not injecting is a release. */
 	void InjectButton(const UInputAction* Action) { InjectVector(Action, FVector(1.f, 0.f, 0.f)); }
+
+	// ---- settings menu -------------------------------------------------------
+	/** Rebuild the panel and row rectangles for a viewport of this size. */
+	void UpdateSettingsMenuLayout(int32 SizeX, int32 SizeY);
+	/** Key / button handlers, bound on SettingsMenuInput while the menu is open. */
+	void Menu_Up();
+	void Menu_Down();
+	void Menu_Left();
+	void Menu_Right();
+	void Menu_Accept();
+	void Menu_Back();
+	void Menu_Click();
+	/** Do what row RowIndex says (change the mode, test a signal, resume). */
+	void ActivateMenuRow(int32 RowIndex);
+	/** Buzzer <-> pipe, saved to the user settings straight away. */
+	void CycleSignalMode();
+	/** Ask the deck referee's station for a test signal; no-op without one. */
+	void PreviewSignal(bool bStopSignal);
+
+	FSnorkelerSettingsMenuState SettingsMenu;
+	/** Pushed on top of the input stack while the menu is open, so none of the swimmer's own bindings
+	    have to know about it. Built on the first open. */
+	UPROPERTY(Transient) TObjectPtr<UInputComponent> SettingsMenuInput;
+	/** True when opening the menu is what paused the game (so closing it unpauses). */
+	bool bMenuPausedGame = false;
+	/** Last mouse position, so a mouse that has not moved does not fight the keyboard selection. */
+	FVector2D LastMenuMouse = FVector2D::ZeroVector;
+	int32 MenuLayoutX = 0;
+	int32 MenuLayoutY = 0;
 
 	/** Drawn state, handed to the HUD. */
 	UPROPERTY(VisibleInstanceOnly, Category = "Touch") FSnorkelerTouchState TouchState;

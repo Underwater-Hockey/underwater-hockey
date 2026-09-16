@@ -8,6 +8,10 @@
 #include "SnorkelerMovementComponent.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
+#include "SnorkelerSettings.h"
+#include "UwhDeckRefereeStation.h"
+
+#include "Misc/App.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -76,6 +80,10 @@ void ASnorkelerGameMode::BeginPlay()
 		}
 	}
 
+	// The chief referee's station goes in before the first Ready phase, so the kickoff start signal
+	// can be scheduled for the buzzer moment.
+	SpawnSignalStation();
+
 	// A match start: the puck is on the spot in the level and everybody spawned at a wall, so no
 	// teleport - straight to Ready with the kickoff timer. Referees that spawn a tick late (the
 	// deferred line-up) pick the Ready phase up from their own controller's tick.
@@ -118,13 +126,9 @@ bool ASnorkelerGameMode::SpawnOpponent()
 
 	// "Level ready" = the pool exists, because the pawn registers its water bounds off it in
 	// BeginPlay and without them it would spawn into a fall instead of a float.
-	bool bHasPool = false;
-	for (TActorIterator<AOlympicPoolActor> It(World); It; ++It)
-	{
-		bHasPool = true;
-		break;
-	}
-	if (!bHasPool) { return false; }
+	// (An `if` on the iterator, not a loop that breaks at once: Clang on Mac builds with
+	// -Werror,-Wunreachable-code-loop-increment and rejects the loop form.)
+	if (!TActorIterator<AOlympicPoolActor>(World)) { return false; }
 
 	// Resolve the match seed once, whoever gets here first (BeginPlay deals the human before this
 	// runs), so the seed printed below really does reproduce every profile in the match.
@@ -625,6 +629,93 @@ void ASnorkelerGameMode::RemoveReferees()
 }
 
 // ---------------------------------------------------------------------------
+// Underwater signals (docs/signals.md)
+// ---------------------------------------------------------------------------
+void ASnorkelerGameMode::SpawnSignalStation()
+{
+	if (!bSpawnSignalStation || SignalStation.IsValid()) { return; }
+
+	// Presentation only: the headless sim process renders nothing and hears nothing, and spawning a
+	// hundred primitives per run there would only slow the batches down.
+	if (!FApp::CanEverRender()) { return; }
+
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+
+	// One already in the level (hand-placed) wins. An `if` on the iterator, not a loop that breaks:
+	// Clang on Mac rejects the loop form (-Wunreachable-code-loop-increment).
+	if (TActorIterator<AUwhDeckRefereeStation> It(World); It)
+	{
+		SignalStation = *It;
+		return;
+	}
+
+	// Otherwise: the middle of the pool's south side (Y 0 in the pool's own space), on the deck,
+	// facing the water - beside the referees' table, where the chief referee sits.
+	FTransform PoolTM = FTransform::Identity;
+	float PoolLen = PoolLengthX;
+	float WaterLocalZ = -10.f;
+	if (TActorIterator<AOlympicPoolActor> It(World); It)
+	{
+		PoolTM = It->GetActorTransform();
+		PoolLen = It->PoolLength;
+		WaterLocalZ = It->GetWaterSurfaceZ();
+	}
+	const FTransform SpawnTM(PoolTM.Rotator(), PoolTM.TransformPosition(FVector(PoolLen * 0.5f, 0.f, 0.f)));
+
+	AUwhDeckRefereeStation* Station = World->SpawnActorDeferred<AUwhDeckRefereeStation>(
+		AUwhDeckRefereeStation::StaticClass(), SpawnTM, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!Station)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("Could not spawn the deck referee's station; there will be no signal."));
+		return;
+	}
+	// Before FinishSpawning, so BeginPlay lays the pipe and the speaker out at the right depth.
+	Station->SetWaterSurfaceZ(WaterLocalZ);
+	Station->FinishSpawning(SpawnTM);
+	SignalStation = Station;
+}
+
+void ASnorkelerGameMode::SoundSignal(EUwhSignalKind Kind, float DelaySeconds, bool bPreview)
+{
+	if (AUwhDeckRefereeStation* Station = SignalStation.Get())
+	{
+		Station->RequestSignal(Kind, DelaySeconds, bPreview);
+	}
+}
+
+EUwhSignalMode ASnorkelerGameMode::GetSignalMode() const
+{
+	return USnorkelerSettings::GetSignalMode();
+}
+
+void ASnorkelerGameMode::SetSignalMode(const FString& ModeName)
+{
+	EUwhSignalMode Wanted = EUwhSignalMode::Buzzer;
+	if (!UwhSignalModeFromString(ModeName, Wanted))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("SetSignalMode: '%s' is not a mode - use buzzer or pipe."), *ModeName);
+		return;
+	}
+	USnorkelerSettings::SetSignalMode(Wanted);
+	UE_LOG(LogSnorkeler, Log, TEXT("Underwater signal: %s"), UwhSignalModeName(Wanted));
+}
+
+void ASnorkelerGameMode::TestSignal(const FString& KindName)
+{
+	const FString Wanted = KindName.TrimStartAndEnd();
+	// "stop" / "sto" is the only thing that is not a start ("start", "" and anything else).
+	const EUwhSignalKind Kind = Wanted.StartsWith(TEXT("sto"), ESearchCase::IgnoreCase)
+		? EUwhSignalKind::Stop : EUwhSignalKind::Start;
+	if (!SignalStation.IsValid())
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("TestSignal: no deck referee station in this level."));
+		return;
+	}
+	SoundSignal(Kind, 0.f, true);
+}
+
+// ---------------------------------------------------------------------------
 // Console
 // ---------------------------------------------------------------------------
 void ASnorkelerGameMode::AddBot(const FString& TeamName, float WallY)
@@ -832,6 +923,10 @@ void ASnorkelerGameMode::ScoreGoal(EUwhTeam ScoringTeam)
 
 	UE_LOG(LogSnorkeler, Log, TEXT("GOAL for %s (%d-%d)"), *LastGoalText, ScoreWhite, ScoreBlack);
 
+	// The water referee's STOP signal is a hand signal to the chief referee on the deck; the chief
+	// referee is the one who makes it audible under water, a moment later.
+	SoundSignal(EUwhSignalKind::Stop, StopSignalDelay);
+
 	EnterPhase(EUwhMatchPhase::GoalSignal);
 	BeginRestart();
 }
@@ -903,6 +998,11 @@ void ASnorkelerGameMode::EnterReady(float Seconds)
 	{
 		Ref->SetSignal(ESnorkelerSignal::Ready, ReadyDuration);
 	}
+	// The chief referee answers the water referees' READY signal on the buzzer at the end of this
+	// phase. Scheduling it here rather than in OnBuzzer is what gives the deck referee time to lift
+	// the striker (or bring a hand over the button) BEFORE the sound - OnBuzzer asks again and the
+	// station's dedupe window swallows the second request.
+	SoundSignal(EUwhSignalKind::Start, ReadyDuration);
 }
 
 void ASnorkelerGameMode::UpdateMatchPhase(float /*DeltaSeconds*/)
@@ -972,6 +1072,10 @@ void ASnorkelerGameMode::OnBuzzer()
 	GoalReferee = nullptr;
 	EnterPhase(EUwhMatchPhase::Playing);
 	UE_LOG(LogSnorkeler, Log, TEXT("[Match] BUZZER - play (%d-%d)"), ScoreWhite, ScoreBlack);
+
+	// Normally EnterReady already scheduled this for exactly now (and the station ignores the repeat);
+	// a caller that makes play live without a Ready phase - the sim harness - gets the sound here.
+	SoundSignal(EUwhSignalKind::Start, 0.f);
 
 	// Every player AI gets its kickoff reaction (the ResetAiState semantics without a teleport),
 	// the human gets the controls back, the referees go back to covering the play.
