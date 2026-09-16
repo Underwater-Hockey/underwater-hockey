@@ -11,6 +11,11 @@ class ASnorkelerCharacter;
 class ASnorkelerAIController;
 class ASnorkelerRefereeController;
 
+/** A goal has just been counted for `Scoring`, before the restart timer is armed. Plain (non-dynamic)
+    multicast: the only listener is C++, the coach-mode playbook runtime (UUwhPlaybookSubsystem),
+    which turns it into the play's event.goal / event.goal_against. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnUwhGoal, EUwhTeam /*Scoring*/);
+
 UCLASS()
 class POOLSNORKELER_API ASnorkelerGameMode : public AGameModeBase
 {
@@ -20,6 +25,9 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	/** Broadcast at the top of ScoreGoal (a goal that actually counted). */
+	FOnUwhGoal OnGoal;
 
 	// ---- score --------------------------------------------------------------
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Score") int32 ScoreWhite = 0;

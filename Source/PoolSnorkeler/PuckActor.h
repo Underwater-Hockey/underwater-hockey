@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "UwhTypes.h"
 #include "PuckActor.generated.h"
 
 class UStaticMeshComponent;
@@ -26,6 +27,14 @@ enum class EPuckMotion : uint8
 	Flying UMETA(DisplayName = "Flying")
 };
 
+/** The puck left a stick: a bump (bFlick false), a flick (true), or a carrier simply losing it by
+    leaving the bottom (false). `By` is whoever was holding it, captured before the carry is dropped. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPuckReleased, ASnorkelerCharacter* /*By*/, EUwhPuckRelease /*Kind*/);
+/** A swimmer picked the puck up off the tile (it had no carrier before). */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnPuckPickedUp, ASnorkelerCharacter* /*By*/);
+/** Possession changed hands through TransferTo (a steal). `From` may be null. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPuckTransferred, ASnorkelerCharacter* /*From*/, ASnorkelerCharacter* /*To*/);
+
 /**
  * A lead-cored underwater-hockey puck (~80 mm across, ~30 mm thick).
  *
@@ -44,6 +53,15 @@ public:
 	APuckActor();
 
 	virtual void Tick(float DeltaSeconds) override;
+
+	// ---- events ------------------------------------------------------------
+	// Plain (non-dynamic) multicast delegates: the listeners are C++ only (the coach-mode playbook
+	// runtime, UUwhPlaybookSubsystem, turns them into the play's pass_sent / pass_received / steal /
+	// turnover events), and a dynamic delegate would need the puck to know about them by name.
+	// A re-spot (ResetTo) deliberately raises nothing: it is the referee's doing, not a play.
+	FOnPuckReleased OnPuckReleased;
+	FOnPuckPickedUp OnPuckPickedUp;
+	FOnPuckTransferred OnPuckTransferred;
 
 	/** How quickly the puck chases the carrier's stick point (VInterpTo speed). */
 	UPROPERTY(EditAnywhere, Category = "Puck") float FollowInterpSpeed = 8.f;

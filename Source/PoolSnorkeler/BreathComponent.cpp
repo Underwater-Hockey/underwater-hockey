@@ -115,6 +115,29 @@ void UBreathComponent::SetBreathFraction(float NewFraction)
 	}
 }
 
+void UBreathComponent::SetBreathMode(uint8 Mode)
+{
+	BreathMode = Mode;
+
+	// "Off" means nobody is ever pushed up. Anything the model was already doing about an empty
+	// chest is therefore let go of here, the same way SetBreathFraction lets go of it.
+	if (BreathMode == 2)
+	{
+		// Off also refills: a swimmer already low when the mode is switched would otherwise stay low
+		// forever (nothing drains, nothing recovers past where it was) and an unscripted bot would
+		// surface on IsLow() every tick of the demo.
+		SetBreathFraction(1.f);
+		bOutOfBreath = false;
+		if (bForcingAscend)
+		{
+			bForcingAscend = false;
+			ForcedAscendAccum = 0.f;
+			ResolveReferences();
+			if (USnorkelerMovementComponent* Move = CachedMovement.Get()) { Move->SetAscendHeld(false); }
+		}
+	}
+}
+
 float UBreathComponent::GetSecondsRemaining() const
 {
 	if (!bSnorkelSubmerged || CurrentDrainPerSecond <= UE_KINDA_SMALL_NUMBER)
@@ -188,11 +211,15 @@ void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		{
 			Drain = FMath::Min(Drain, 1.f / MinHoldSecondsAtSprint);
 		}
+		// Coach mode's staging rule, applied here rather than to the tunables so Real is untouched:
+		// Generous doubles the lungful (half the drain, floor included), Off never spends any of it.
+		if (BreathMode == 1)      { Drain *= 0.5f; }
+		else if (BreathMode == 2) { Drain = 0.f; }
 		CurrentDrainPerSecond = Drain;
 
 		Breath = FMath::Clamp(Breath - Drain * DeltaTime, 0.f, 1.f);
 
-		if (Breath <= 0.f)
+		if (BreathMode != 2 && Breath <= 0.f)
 		{
 			if (!bOutOfBreath)
 			{
@@ -218,8 +245,10 @@ void UBreathComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		SubmergedSeconds = 0.f;
 		CurrentDrainPerSecond = 0.f;
 
-		Breath = (RecoverSeconds > UE_KINDA_SMALL_NUMBER)
-			? FMath::Clamp(Breath + DeltaTime / RecoverSeconds, 0.f, 1.f)
+		// Generous halves the recovery time as well; Real and Off leave it exactly as it is tuned.
+		const float Recover = (BreathMode == 1) ? (RecoverSeconds * 0.5f) : RecoverSeconds;
+		Breath = (Recover > UE_KINDA_SMALL_NUMBER)
+			? FMath::Clamp(Breath + DeltaTime / Recover, 0.f, 1.f)
 			: 1.f;
 
 		// Held until there is a real lungful back, so an empty swimmer cannot tap the surface and

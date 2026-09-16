@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
+#include "UwhPlaybookSubsystem.h"
 #include "SnorkelerHUD.generated.h"
 
 class UBreathComponent;
@@ -13,7 +14,9 @@ struct FSnorkelerTouchState;
 	returning to walls" while the referees restart the match, READY, then a PLAY! flash on the
 	buzzer), the FLICK marker under the crosshair while the local swimmer has a flick primed, the
 	breath-hold bar bottom-left, and - when ASnorkelerPlayerController says the touch controls are
-	on - the on-screen touch overlay (docs/touch_controls.md).
+	on - the on-screen touch overlay (docs/touch_controls.md), and - when a coach-mode play is loaded
+	in UUwhPlaybookSubsystem - the coach overlay (docs/coach_mode.md "Part 2": play name, phase
+	caption, clock, position labels, intent lines, expectations, ghost preview).
 
 	Everything is scaled by GetUiScale() (min(ClipX/1280, ClipY/720), the scale the breath bar always
 	used) and inset by the platform's safe area, so the whole HUD reads the same on a 1280x720 window
@@ -128,6 +131,67 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchSprintColor = FLinearColor(1.f, 0.84f, 0.20f, 1.f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") FLinearColor TouchLabelColor = FLinearColor(0.95f, 0.97f, 1.f, 0.9f);
 
+	// ---- coach overlay ------------------------------------------------------
+	// docs/coach_mode.md "Part 2 of the runtime: showing it to a group". Everything here is
+	// presentation of UUwhPlaybookSubsystem state; the overlay never changes anything. Sizes are
+	// reference pixels at 1280x720 (multiplied by GetUiScale()), distances in cm where they are
+	// world-space. Console: snorkeler.CoachOverlay / .CoachLabels / .CoachGhost.
+	/** Gap between the bottom of the score / skill caption block and the play title, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachTopGap = 10.f;
+	/** Text scale of the play name. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachTitleScale = 1.35f;
+	/** Text scale of the phase caption (the line the coach talks to). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachCaptionScale = 1.05f;
+	/** Text scale of the "t 7.3 s   PAUSED   x0.25   DEMO" status line. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachClockScale = 0.8f;
+	/** Text scale of the human's own cue ("LW: hold"). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachCueScale = 1.f;
+	/** Text scale of the position label floating over each swimmer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachLabelScale = 0.72f;
+	/** How far above the skull joint the label is anchored, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachLabelRise = 25.f;
+	/** Padding around the label text inside its backing, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachLabelPadding = 4.f;
+	/** Line weight of a scripted bot's intent line, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachIntentThickness = 1.5f;
+	/** Line weight of the human's own cue line, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachCueThickness = 2.5f;
+	/** Radius of the disc / ring drawn at an intent target, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachTargetRadius = 5.f;
+	/** Text scale of the verb written at the midpoint of an intent line. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachVerbScale = 0.6f;
+	/** Text scale of an expectation row (floored at 0.8 so it stays legible on a phone). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachExpectScale = 0.72f;
+	/** Vertical gap between expectation rows, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachExpectRowGap = 5.f;
+	/** Gap from the bottom-right corner (inside the safe area) to the expectation list, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachExpectMargin = 28.f;
+	/** Radius of the tick / cross / pending glyph on an expectation row, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachExpectIconRadius = 7.f;
+	/** Ghost preview: length of one dash and of the gap after it, reference px. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachGhostDash = 9.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachGhostGap = 6.f;
+	/** Opacity of the whole ghost preview (it sits under the live overlay, not instead of it). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") float CoachGhostOpacity = 0.8f;
+
+	/** White team ink: label text, intent lines and target discs. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachWhiteTeamColor = FLinearColor(0.80f, 1.f, 0.90f, 1.f);
+	/** Black team ink. Dark, so it is drawn ON the pale backing below rather than on the water. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachBlackTeamColor = FLinearColor(0.05f, 0.07f, 0.11f, 1.f);
+	/** The pale plate a Black label is written on, and the colour Black's lines are drawn in - a
+	    line in CoachBlackTeamColor would vanish against the pool floor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachBlackOutlineColor = FLinearColor(0.62f, 0.72f, 0.92f, 1.f);
+	/** Backing behind a White label (the dark plate that makes white text readable on bright water). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachLabelBackingColor = FLinearColor(0.015f, 0.04f, 0.06f, 0.72f);
+	/** The human's own cue: line, target ring and the rule text under the caption. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachHumanCueColor = FLinearColor(1.f, 0.72f, 0.22f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachTitleColor = FLinearColor(0.95f, 0.97f, 1.f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachCaptionColor = FLinearColor(0.85f, 0.93f, 1.f, 0.95f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachClockColor = FLinearColor(0.72f, 0.82f, 0.92f, 0.85f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachExpectPassColor = FLinearColor(0.30f, 0.95f, 0.45f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachExpectFailColor = FLinearColor(1.f, 0.30f, 0.26f, 1.f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Coach") FLinearColor CoachExpectPendingColor = FLinearColor(0.62f, 0.68f, 0.76f, 0.85f);
+
 protected:
 	/** Bottom-left breath bar + readouts, and the centred SURFACE! warning. Draws nothing at all if
 	    BreathComp is null, so a pawn without the component simply has no breath UI. */
@@ -137,6 +201,14 @@ protected:
 	    with their labels, and the filling arc on STICK that shows the flick threshold approaching.
 	    Called from DrawHUD only when the player controller reports the touch controls are on. */
 	void DrawTouchControls(const FSnorkelerTouchState& State, UFont* InFont, float InUiScale);
+
+	/** The coach-mode overlay (docs/coach_mode.md "Part 2"): play name + phase caption + play clock
+	    top-centre, a position label over every swimmer, an intent line from each scripted bot to the
+	    point its rule steers to, the human's own cue, the expectation list bottom-right, and - before
+	    Coach.Run - the dashed ghost preview of the first phase. Draws nothing at all when there is no
+	    UUwhPlaybookSubsystem in this world, or no play loaded and snorkeler.CoachOverlay is on auto,
+	    so an ordinary match is untouched. */
+	void DrawCoachOverlay(UFont* InFont, float InUiScale);
 
 	// ---- canvas primitives --------------------------------------------------
 	// AHUD gives us rectangles, lines and text and nothing else, so the discs and rings are built
@@ -158,4 +230,11 @@ protected:
 	float SafeAreaTop = 0.f;
 	float SafeAreaRight = 0.f;
 	float SafeAreaBottom = 0.f;
+
+	// ---- coach ghost preview cache -------------------------------------------
+	// GetGhostPreview rebuilds a whole tick context; the staged picture cannot change between
+	// frames, so it is asked at most four times a second per team while a play is staged.
+	TArray<FUwhGhostLine> CachedGhost[2];
+	double CachedGhostTime[2] = { -1.0, -1.0 };
+	bool bCachedGhostValid[2] = { false, false };
 };

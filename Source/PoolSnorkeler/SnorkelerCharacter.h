@@ -186,6 +186,10 @@ public:
 	/** Release the carried puck with a bump (false) or a flick (true) along the stick's push
 	    direction. This is exactly what the stick button does on release; the AI calls it too. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStick(bool bFlickIt);
+	/** The same release, but the puck travels `Range` cm (clamped to 30 cm .. the skill's distance
+	    for that kind) instead of the skill's full distance: an aimed pass stops AT the receiver
+	    rather than three metres past them. Used by ASnorkelerAIController::PassToReceiver. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickRange(bool bFlickIt, float Range);
 
 protected:
 	// ---- components ---------------------------------------------------------

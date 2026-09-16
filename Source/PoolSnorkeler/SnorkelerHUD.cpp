@@ -1,16 +1,48 @@
 #include "SnorkelerHUD.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerAIController.h"
 #include "SnorkelerPlayerController.h"
 #include "BreathComponent.h"
+#include "UwhPlaybook.h"
+#include "UwhPlaybookSubsystem.h"
 
 #include "GameFramework/PlayerController.h"
 
+#include "Components/SceneComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+
+// ---------------------------------------------------------------------------
+// Coach overlay switches (docs/coach_mode.md "Part 2"). File scope and distinctively named: UBT
+// unity-builds the module into one translation unit, so a short name here would collide with
+// another .cpp's. Polled on every draw, so they take effect live from the PIE console.
+// ---------------------------------------------------------------------------
+static TAutoConsoleVariable<int32> CVarSnorkelerCoachOverlay(
+	TEXT("snorkeler.CoachOverlay"),
+	-1,
+	TEXT("Coach-mode HUD overlay (play name, caption, clock, labels, intent lines, expectations).\n")
+	TEXT("  -1: automatic - on whenever a play is loaded for either team (default)\n")
+	TEXT("   0: off\n")
+	TEXT("   1: on whenever the playbook subsystem exists, play or no play"),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarSnorkelerCoachLabels(
+	TEXT("snorkeler.CoachLabels"),
+	1,
+	TEXT("Position label floating over every swimmer while the coach overlay is up. 0 = off."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarSnorkelerCoachGhost(
+	TEXT("snorkeler.CoachGhost"),
+	1,
+	TEXT("Dashed whiteboard preview of the first phase, drawn while a play is loaded but not yet\n")
+	TEXT("started (before Coach.Run). 0 = off."),
+	ECVF_Default);
 
 namespace
 {
@@ -38,6 +70,82 @@ namespace
 		case ESnorkelerTouchButton::View:  return TEXT("VIEW");
 		default:                           return TEXT("");
 		}
+	}
+
+	/** The skull joint a coach label is anchored to. ASnorkelerCharacter::HeadGear is protected and
+	    this class is not a friend, so it is found by name instead of by a getter - it is a
+	    CreateDefaultSubobject, so the name is exact and never uniquified, and iterating the
+	    component set allocates nothing. Null for a pawn whose body failed to build (the engine shape
+	    assets are soft-referenced), which the caller falls back from. */
+	const USceneComponent* SnorkelerHudFindSkull(const ASnorkelerCharacter* Swimmer)
+	{
+		if (!Swimmer) { return nullptr; }
+		static const FName SkullName(TEXT("HeadGear"));
+		for (UActorComponent* Component : Swimmer->GetComponents())
+		{
+			if (Component && Component->GetFName() == SkullName)
+			{
+				return Cast<USceneComponent>(Component);
+			}
+		}
+		return nullptr;
+	}
+
+	/** Which breath rule the play put in force, for the status line. docs/coach_mode.md calls this
+	    out explicitly: "the HUD always shows which is on", because `generous` silently doubles the
+	    lungs and a coach watching a pattern work needs to know that is why. */
+	const TCHAR* SnorkelerHudBreathModeName(EUwhBreathMode Mode)
+	{
+		switch (Mode)
+		{
+		case EUwhBreathMode::Generous: return TEXT("breath generous");
+		case EUwhBreathMode::Off:      return TEXT("breath off");
+		case EUwhBreathMode::Real:
+		default:                       return TEXT("");
+		}
+	}
+
+	/** The other side's behaviour when it is a set of cones rather than a team. */
+	const TCHAR* SnorkelerHudTeamModeName(EUwhOpponentMode Mode)
+	{
+		switch (Mode)
+		{
+		case EUwhOpponentMode::Static:   return TEXT("them: static");
+		case EUwhOpponentMode::Passive:  return TEXT("them: passive");
+		case EUwhOpponentMode::Scripted: return TEXT("them: scripted");
+		case EUwhOpponentMode::Default:
+		default:                         return TEXT("");
+		}
+	}
+
+	/** The position a resolved rule belongs to, read out of its id. FALLBACK ONLY: the subsystem
+	    fills FUwhResolvedAction::Position, and that is what the caller prefers. This exists for an
+	    action that arrives without it. The loader's default id is "<phase>/<POS>#<n>"
+	    (UwhPlaybook.cpp), so the segment after the last '/' and before '#' is the position key -
+	    unless the rule is under the "*" catch-all or names itself with "id", in which case nothing
+	    matches a position name and the caller falls back to "YOU". */
+	FString SnorkelerHudPositionFromRuleId(const FString& RuleId)
+	{
+		FString Tail = RuleId;
+		int32 Slash = INDEX_NONE;
+		if (Tail.FindLastChar(TEXT('/'), Slash)) { Tail = Tail.Mid(Slash + 1); }
+		int32 Hash = INDEX_NONE;
+		if (Tail.FindChar(TEXT('#'), Hash)) { Tail = Tail.Left(Hash); }
+
+		EUwhPosition Parsed = EUwhPosition::LF;
+		return UwhPositionFromName(Tail, Parsed) ? Tail : FString();
+	}
+
+	/** A rule that named itself ("id": "hold_off_the_far_wall") is the coach's own words, so it is
+	    worth putting on screen next to the verb; a generated "<phase>/<POS>#2" is not. Returns the
+	    prettified custom name, or an empty string for a generated id. */
+	FString SnorkelerHudRuleLabel(const FString& RuleId)
+	{
+		FString Tail = RuleId;
+		int32 Slash = INDEX_NONE;
+		if (Tail.FindLastChar(TEXT('/'), Slash)) { Tail = Tail.Mid(Slash + 1); }
+		if (Tail.IsEmpty() || Tail.Contains(TEXT("#"))) { return FString(); }
+		return Tail.Replace(TEXT("_"), TEXT(" "));
 	}
 }
 
@@ -106,6 +214,11 @@ void ASnorkelerHUD::DrawHUD()
 	DrawText(MidText, NeutralColor, DrawX, DrawY, Font, TextScale);
 	DrawX += MidW;
 	DrawText(RightText, bPlayerIsWhite ? NeutralColor : PlayerTeamColor, DrawX, DrawY, Font, TextScale);
+
+	// --- coach overlay, under the player's own readouts: these are annotations on the world (labels
+	// over swimmers, lines on the floor), so the breath bar and the touch buttons must stay on top
+	// of them. Returns immediately when no play is loaded, i.e. in an ordinary match.
+	DrawCoachOverlay(Font, UiScale);
 
 	// --- everything below is read off the pawn the player is actually possessing.
 	if (PlayerOwner)
@@ -450,5 +563,525 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State, UFont* 
 		DrawCentredText(FString(SnorkelerHudTouchButtonLabel(Button.Button)), Button.Centre, InFont,
 			(Button.Button == ESnorkelerTouchButton::View) ? LabelScale * 0.8f : LabelScale,
 			Tint(TouchLabelColor, bLit ? 1.f : FMath::Max(BaseAlpha * 2.2f, 0.55f)));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Coach overlay
+// ---------------------------------------------------------------------------
+// docs/coach_mode.md "Part 2 of the runtime: showing it to a group". A play is a thing a coach
+// shows to people standing round a screen, so the picture has to carry the whole story without the
+// JSON: WHAT play is running, WHICH phase it is in, WHO is who, WHERE each of them is being sent,
+// and WHETHER the thing the coach said would happen actually happened.
+//
+// Five layers, drawn back to front so the annotations never hide each other:
+//   1. the ghost preview (dashed, only before Coach.Run)   - the whiteboard picture
+//   2. intent lines from each scripted swimmer to its target
+//   3. a position label over every swimmer, the carrier's boxed
+//   4. the play name / caption / clock block, top centre
+//   5. the expectation list, bottom right
+//
+// It reads UUwhPlaybookSubsystem and nothing else, and it never writes: the only subsystem call
+// with a side effect is GetActiveRule(), which lazily advances the play at most once per frame
+// whoever asks first (see the subsystem's class comment), so asking here is free and cannot
+// double-step it.
+//
+// Everything is canvas primitives - DrawRect / DrawLine / DrawText and the DrawDisc / DrawRing /
+// DrawCentredText built on them - at the same GetUiScale() and inside the same safe area as the
+// score and the breath bar, because the coach's screen is as likely to be a phone as a monitor.
+void ASnorkelerHUD::DrawCoachOverlay(UFont* InFont, float InUiScale)
+{
+	if (!Canvas || !InFont) { return; }
+
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World);
+	if (!Book) { return; }
+
+	// --- enablement, polled every draw so the console takes effect live (as the touch overlay does).
+	const int32 OverlayMode = CVarSnorkelerCoachOverlay.GetValueOnGameThread();
+	if (OverlayMode == 0) { return; }
+	const bool bWhitePlay = Book->HasPlay(EUwhTeam::White);
+	const bool bBlackPlay = Book->HasPlay(EUwhTeam::Black);
+	if (OverlayMode < 0 && !bWhitePlay && !bBlackPlay) { return; }
+
+	const float UiScale = FMath::Max(0.01f, InUiScale);
+	const float CentreX = Canvas->ClipX * 0.5f;
+	ASnorkelerGameMode* GM = Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(World));
+
+	// --- whose play is this? The side the human is actually swimming for when it is on the pitch
+	// (with human: "play"), else the side the game mode calls the player's - and if that side has no
+	// play but the other one does, the coach is plainly watching the other one.
+	const ASnorkelerCharacter* HumanSwimmer = PlayerOwner ? Cast<ASnorkelerCharacter>(PlayerOwner->GetPawn()) : nullptr;
+	if (HumanSwimmer && (HumanSwimmer->bSpectator || HumanSwimmer->bReferee))
+	{
+		// Parked as a spectator behind the coach camera: still the human, but not a player.
+		HumanSwimmer = nullptr;
+	}
+	EUwhTeam CoachTeam = HumanSwimmer ? HumanSwimmer->GetTeam() : (GM ? GM->PlayerTeam : EUwhTeam::White);
+	if (!Book->HasPlay(CoachTeam) && Book->HasPlay(UwhOtherTeam(CoachTeam)))
+	{
+		CoachTeam = UwhOtherTeam(CoachTeam);
+	}
+
+	// ---- shared helpers -----------------------------------------------------
+	// Project once per point and reject anything behind the eye: UCanvas::Project clamps Z to 0 for
+	// a point with a non-positive view depth, so "Z > 0" is the in-front test, and it is also what
+	// happens when there is no SceneView at all (a thumbnail capture), which is the safe answer.
+	auto ProjectPoint = [this](const FVector& WorldLoc, FVector2D& OutScreen) -> bool
+	{
+		const FVector Projected = Canvas->Project(WorldLoc);
+		if (Projected.Z <= 0.0) { return false; }
+		OutScreen.X = Projected.X;
+		OutScreen.Y = Projected.Y;
+		return true;
+	};
+
+	auto IsOnScreen = [this](const FVector2D& Point, float Margin) -> bool
+	{
+		return Point.X > -Margin && Point.Y > -Margin
+			&& Point.X < Canvas->ClipX + Margin && Point.Y < Canvas->ClipY + Margin;
+	};
+
+	// The ink a team's lines and discs are drawn in. Black's own colour is deliberately near-black so
+	// its LABEL reads on a pale plate; a near-black line on the pool floor would be invisible, so
+	// lines take the pale plate colour instead.
+	auto TeamInk = [this](EUwhTeam Team) -> FLinearColor
+	{
+		return (Team == EUwhTeam::White) ? CoachWhiteTeamColor : CoachBlackOutlineColor;
+	};
+
+	auto Tint = [](FLinearColor InColor, float Alpha)
+	{
+		InColor.A *= FMath::Clamp(Alpha, 0.f, 1.f);
+		return InColor;
+	};
+
+	// A dashed screen-space line: the run of short segments the ghost preview is drawn with. The
+	// segment count is bounded so a line that happens to run the length of a 4K screen cannot turn
+	// into thousands of DrawLine calls.
+	auto DrawDashedLine = [this, UiScale](const FVector2D& From, const FVector2D& To, float Thickness, const FLinearColor& DashColor)
+	{
+		const float FromX = static_cast<float>(From.X);
+		const float FromY = static_cast<float>(From.Y);
+		const float DeltaX = static_cast<float>(To.X) - FromX;
+		const float DeltaY = static_cast<float>(To.Y) - FromY;
+		const float Length = FMath::Sqrt(DeltaX * DeltaX + DeltaY * DeltaY);
+		if (Length < 2.f) { return; }
+
+		const float Dash = FMath::Max(2.f, CoachGhostDash * UiScale);
+		const float Step = Dash + FMath::Max(1.f, CoachGhostGap * UiScale);
+		const float InvLength = 1.f / Length;
+		const int32 Count = FMath::Clamp(FMath::CeilToInt(Length / Step), 1, 256);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const float Start = Index * Step;
+			const float End = FMath::Min(Start + Dash, Length);
+			DrawLine(FromX + DeltaX * InvLength * Start, FromY + DeltaY * InvLength * Start,
+				FromX + DeltaX * InvLength * End, FromY + DeltaY * InvLength * End, DashColor, Thickness);
+		}
+	};
+
+	// A text label on a plate, centred on a point. Returns the plate so the carrier's can be boxed.
+	auto DrawPlatedText = [this, InFont](const FString& Text, const FVector2D& Centre, float Scale,
+		const FLinearColor& Ink, const FLinearColor& Plate, float Padding, FVector2D& OutMin, FVector2D& OutMax)
+	{
+		const float Width = static_cast<float>(InFont->GetStringSize(*Text)) * Scale;
+		const float Height = InFont->GetMaxCharHeight() * Scale;
+		const float MinX = static_cast<float>(Centre.X) - Width * 0.5f - Padding;
+		const float MinY = static_cast<float>(Centre.Y) - Height * 0.5f - Padding;
+		const float PlateW = Width + Padding * 2.f;
+		const float PlateH = Height + Padding * 2.f;
+		DrawRect(Plate, MinX, MinY, PlateW, PlateH);
+		DrawText(Text, Ink, MinX + Padding, MinY + Padding, InFont, Scale);
+		OutMin = FVector2D(MinX, MinY);
+		OutMax = FVector2D(MinX + PlateW, MinY + PlateH);
+	};
+
+	auto DrawBox = [this](const FVector2D& Min, const FVector2D& Max, float Thickness, const FLinearColor& BoxColor)
+	{
+		const float MinX = static_cast<float>(Min.X);
+		const float MinY = static_cast<float>(Min.Y);
+		const float MaxX = static_cast<float>(Max.X);
+		const float MaxY = static_cast<float>(Max.Y);
+		DrawLine(MinX, MinY, MaxX, MinY, BoxColor, Thickness);
+		DrawLine(MaxX, MinY, MaxX, MaxY, BoxColor, Thickness);
+		DrawLine(MaxX, MaxY, MinX, MaxY, BoxColor, Thickness);
+		DrawLine(MinX, MaxY, MinX, MinY, BoxColor, Thickness);
+	};
+
+	// --- the swimmers the overlay talks about. GetTeamPlayers already skips referees and spectators
+	// (docs/referees.md), which is exactly the set that gets no label.
+	TArray<ASnorkelerCharacter*> Swimmers;
+	if (GM)
+	{
+		Swimmers = GM->GetTeamPlayers(EUwhTeam::White);
+		Swimmers.Append(GM->GetTeamPlayers(EUwhTeam::Black));
+	}
+
+	// --- the human's own cue, needed both as a line on the pitch and as text under the caption.
+	const FUwhResolvedAction* HumanAction = HumanSwimmer ? Book->GetActiveRule(HumanSwimmer) : nullptr;
+	if (HumanAction && HumanAction->IsDefault()) { HumanAction = nullptr; }
+
+	// The resolved action names the position whose rule list it came from, and that is the
+	// authoritative answer; the rule-id parse is kept only as a fallback for an action that does not
+	// carry it. Neither can name a position for a "*" catch-all rule, where the label is just "YOU".
+	FString HumanPosition;
+	if (HumanAction)
+	{
+		HumanPosition = HumanAction->Position.IsEmpty()
+			? SnorkelerHudPositionFromRuleId(HumanAction->RuleId)
+			: HumanAction->Position;
+	}
+	if (HumanPosition.IsEmpty()) { HumanPosition = TEXT("YOU"); }
+
+	// =========================================================================
+	// 1. Ghost preview - the whiteboard picture, before Coach.Run
+	// =========================================================================
+	// Staged but not started: this is the only moment the coach can point at the plan rather than at
+	// what the bots are doing, so it is drawn for BOTH teams that have a play, dashed and dimmed.
+	if (!Book->IsStarted() && CVarSnorkelerCoachGhost.GetValueOnGameThread() != 0)
+	{
+		const float GhostAlpha = FMath::Clamp(CoachGhostOpacity, 0.f, 1.f);
+		const float GhostThickness = FMath::Max(1.f, CoachIntentThickness * UiScale);
+		const float GhostRadius = FMath::Max(2.f, CoachTargetRadius * UiScale);
+		const float GhostLabelScale = FMath::Max(0.1f, CoachVerbScale) * UiScale;
+
+		const double NowSeconds = FPlatformTime::Seconds();
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const EUwhTeam Team = (Side == 0) ? EUwhTeam::White : EUwhTeam::Black;
+			if (!bCachedGhostValid[Side] || NowSeconds - CachedGhostTime[Side] > 0.25)
+			{
+				CachedGhost[Side].Reset();
+				bCachedGhostValid[Side] = Book->GetGhostPreview(Team, CachedGhost[Side]);
+				CachedGhostTime[Side] = NowSeconds;
+			}
+			if (!bCachedGhostValid[Side]) { continue; }
+			const TArray<FUwhGhostLine>& Ghost = CachedGhost[Side];
+
+			const FLinearColor Ink = Tint(TeamInk(Team), GhostAlpha);
+			for (const FUwhGhostLine& Line : Ghost)
+			{
+				FVector2D FromScreen;
+				if (!ProjectPoint(Line.From, FromScreen)) { continue; }
+
+				// Hollow at the start (where the swimmer stands now), filled at the end (where the
+				// play wants them) - the same read as an arrow without needing an arrowhead.
+				DrawRing(FromScreen, GhostRadius, GhostThickness, Ink);
+
+				FVector2D ToScreen;
+				if (Line.bHasTo && ProjectPoint(Line.To, ToScreen))
+				{
+					DrawDashedLine(FromScreen, ToScreen, GhostThickness, Ink);
+					DrawDisc(ToScreen, GhostRadius, Ink);
+				}
+
+				const FString GhostText = Line.Label.IsEmpty()
+					? FString::Printf(TEXT("%s  %s"), *Line.Position, UwhPlayVerbName(Line.Verb))
+					: FString::Printf(TEXT("%s  %s"), *Line.Position, *Line.Label);
+				DrawCentredText(GhostText,
+					FVector2D(FromScreen.X, FromScreen.Y - GhostRadius - 9.f * UiScale),
+					InFont, GhostLabelScale, Ink);
+			}
+		}
+	}
+
+	// =========================================================================
+	// 2. Intent lines - where each scripted swimmer is being sent, right now
+	// =========================================================================
+	{
+		const float IntentThickness = FMath::Max(1.f, CoachIntentThickness * UiScale);
+		const float CueThickness = FMath::Max(1.f, CoachCueThickness * UiScale);
+		const float TargetRadius = FMath::Max(2.f, CoachTargetRadius * UiScale);
+		const float VerbScale = FMath::Max(0.1f, CoachVerbScale) * UiScale;
+
+		// One line per swimmer, drawn on the floor plane: the target is always resolved to the floor
+		// (FUwhPlayFrame::FloorZ), so flattening the swimmer's end to the same Z makes the line lie on
+		// the tile instead of diving through it, which is what reads from the overhead camera.
+		auto DrawIntent = [&](const ASnorkelerCharacter* Swimmer, const FUwhResolvedAction& Action, bool bIsHumanCue)
+		{
+			if (!Action.bHasTarget) { return; }
+
+			const FVector Body = Swimmer->GetActorLocation();
+			FVector2D FromScreen;
+			FVector2D ToScreen;
+			if (!ProjectPoint(FVector(Body.X, Body.Y, Action.Target.Z), FromScreen)) { return; }
+			if (!ProjectPoint(Action.Target, ToScreen)) { return; }
+
+			const FLinearColor Ink = bIsHumanCue ? CoachHumanCueColor : Tint(TeamInk(Swimmer->GetTeam()), 0.85f);
+			const float Thickness = bIsHumanCue ? CueThickness : IntentThickness;
+			DrawLine(static_cast<float>(FromScreen.X), static_cast<float>(FromScreen.Y),
+				static_cast<float>(ToScreen.X), static_cast<float>(ToScreen.Y), Ink, Thickness);
+
+			// The human's own target is a ring, not a disc: it is a place to swim to, not a place
+			// something has been sent, and it has to stay tellable apart from the bots' at a glance.
+			if (bIsHumanCue)
+			{
+				DrawRing(ToScreen, TargetRadius * 1.6f, Thickness, Ink);
+			}
+			else
+			{
+				DrawDisc(ToScreen, TargetRadius, Ink);
+			}
+
+			DrawCentredText(FString(UwhPlayVerbName(Action.Verb)),
+				FVector2D((FromScreen.X + ToScreen.X) * 0.5f, (FromScreen.Y + ToScreen.Y) * 0.5f - 8.f * UiScale),
+				InFont, VerbScale, Ink);
+		};
+
+		for (const ASnorkelerCharacter* Swimmer : Swimmers)
+		{
+			if (!Swimmer || Swimmer == HumanSwimmer) { continue; }
+			const FUwhResolvedAction* Action = Book->GetActiveRule(Swimmer);
+			if (!Action || Action->IsDefault()) { continue; }
+			DrawIntent(Swimmer, *Action, false);
+		}
+		if (HumanSwimmer && HumanAction)
+		{
+			DrawIntent(HumanSwimmer, *HumanAction, true);
+		}
+	}
+
+	// =========================================================================
+	// 3. Position labels - who is who
+	// =========================================================================
+	// Six bodies in identical kit on the bottom of a pool are unreadable to somebody who has not
+	// watched them line up. The label is anchored to the skull joint so it tracks the animated head
+	// rather than the capsule, which matters most in exactly the pose it is needed in: face down on
+	// the tile, where the capsule centre is 40 cm behind the head.
+	if (CVarSnorkelerCoachLabels.GetValueOnGameThread() != 0)
+	{
+		const float LabelScale = FMath::Max(0.1f, CoachLabelScale) * UiScale;
+		const float Padding = FMath::Max(0.f, CoachLabelPadding * UiScale);
+		const float BoxThickness = FMath::Max(1.f, CoachIntentThickness * UiScale);
+
+		for (const ASnorkelerCharacter* Swimmer : Swimmers)
+		{
+			if (!Swimmer) { continue; }
+
+			// Belt and braces: GetTeamPlayers already drops these, but the rule is the rule.
+			if (Swimmer->bReferee || Swimmer->bSpectator) { continue; }
+
+			const USceneComponent* Skull = SnorkelerHudFindSkull(Swimmer);
+			const FVector Anchor = (Skull ? Skull->GetComponentLocation() : Swimmer->GetActorLocation())
+				+ FVector(0.f, 0.f, CoachLabelRise);
+
+			FVector2D Screen;
+			if (!ProjectPoint(Anchor, Screen)) { continue; }
+			if (!IsOnScreen(Screen, 0.f)) { continue; }
+
+			// Bots know their own position; the human's comes off the rule the play resolved for it,
+			// and is "YOU" when there is no play or the rule is a "*" catch-all.
+			FString LabelText;
+			if (const ASnorkelerAIController* Bot = Cast<ASnorkelerAIController>(Swimmer->GetController()))
+			{
+				LabelText = Bot->GetPositionName();
+			}
+			else if (Swimmer == HumanSwimmer)
+			{
+				LabelText = HumanPosition;
+			}
+			else
+			{
+				LabelText = TEXT("?");
+			}
+			if (LabelText.IsEmpty()) { continue; }
+
+			const bool bWhite = (Swimmer->GetTeam() == EUwhTeam::White);
+			const FLinearColor Ink = bWhite ? CoachWhiteTeamColor : CoachBlackTeamColor;
+			const FLinearColor Plate = bWhite ? CoachLabelBackingColor : CoachBlackOutlineColor;
+
+			FVector2D PlateMin;
+			FVector2D PlateMax;
+			DrawPlatedText(LabelText, Screen, LabelScale, Ink, Plate, Padding, PlateMin, PlateMax);
+
+			// The carrier is boxed: possession is the single most important fact on the screen and
+			// it changes several times a play, so it gets an outline rather than another colour.
+			if (Swimmer->CarriedPuck.IsValid())
+			{
+				DrawBox(PlateMin, PlateMax, BoxThickness, TeamInk(Swimmer->GetTeam()));
+			}
+		}
+	}
+
+	// =========================================================================
+	// 4. Title block - play, phase caption, clock
+	// =========================================================================
+	// Placed under the score and the skill caption by measuring them rather than by a magic offset,
+	// so it stays put if either of those changes scale.
+	{
+		const float ScoreTextScale = FMath::Max(0.1f, ScoreScale) * UiScale;
+		float BlockY = SafeAreaTop + ScoreTopMargin * UiScale
+			+ InFont->GetMaxCharHeight() * ScoreTextScale            // the scoreboard line
+			+ InFont->GetMaxCharHeight() * ScoreTextScale * 0.55f    // the skill caption under it
+			+ CoachTopGap * UiScale;
+
+		auto DrawCentredLine = [&](const FString& Text, float Scale, const FLinearColor& LineColor)
+		{
+			if (Text.IsEmpty()) { return; }
+			const float Width = static_cast<float>(InFont->GetStringSize(*Text)) * Scale;
+			DrawText(Text, LineColor, CentreX - Width * 0.5f, BlockY, InFont, Scale);
+			BlockY += InFont->GetMaxCharHeight() * Scale + 2.f * UiScale;
+		};
+
+		const bool bHasCoachPlay = Book->HasPlay(CoachTeam);
+		const FUwhPlay* Play = Book->GetPlay(CoachTeam);
+		const bool bEnded = bHasCoachPlay && Book->IsStarted() && !Book->IsActive(CoachTeam);
+
+		if (bHasCoachPlay && Play)
+		{
+			const FString Title = Play->Name.IsEmpty() ? FString(TEXT("PLAY")) : Play->Name.ToUpper();
+			DrawCentredLine(FString::Printf(TEXT("%s  -  %s"), *Title, UwhTeamName(CoachTeam)),
+				FMath::Max(0.1f, CoachTitleScale) * UiScale, CoachTitleColor);
+
+			// The caption is the sentence the coach reads out; the phase id is the fallback, because
+			// a phase with no caption still has to be identifiable while it is on screen.
+			FString Caption = Book->GetCaption(CoachTeam);
+			if (Caption.IsEmpty()) { Caption = Book->GetPhaseId(CoachTeam); }
+			if (Caption.IsEmpty() && !Play->Description.IsEmpty()) { Caption = Play->Description; }
+			DrawCentredLine(Caption, FMath::Max(0.1f, CoachCaptionScale) * UiScale,
+				Tint(CoachCaptionColor, bEnded ? 0.6f : 1.f));
+		}
+
+		// --- "t 7.3 s   PAUSED   x0.25   DEMO   breath generous   them: passive"
+		{
+			TArray<FString> Parts;
+			if (bHasCoachPlay)
+			{
+				Parts.Add(FString::Printf(TEXT("t %.1f s"), Book->GetPlayTime(CoachTeam)));
+				if (!Book->IsStarted()) { Parts.Add(TEXT("STAGED")); }
+			}
+			if (Book->IsPaused()) { Parts.Add(TEXT("PAUSED")); }
+
+			const float Speed = Book->GetPlaySpeed();
+			if (!FMath::IsNearlyEqual(Speed, 1.f, 0.005f))
+			{
+				Parts.Add(FString::Printf(TEXT("x%.2f"), Speed));
+			}
+			if (Book->IsDemoMode()) { Parts.Add(TEXT("DEMO")); }
+
+			// docs/coach_mode.md: the breath rule and a cone-mode opposition change what the coach is
+			// looking at, so they are never silent.
+			const FString BreathText(SnorkelerHudBreathModeName(Book->GetBreathMode()));
+			if (!BreathText.IsEmpty()) { Parts.Add(BreathText); }
+			const FString ModeText(SnorkelerHudTeamModeName(Book->GetTeamMode(UwhOtherTeam(CoachTeam))));
+			if (!ModeText.IsEmpty()) { Parts.Add(ModeText); }
+
+			DrawCentredLine(FString::Join(Parts, TEXT("   ")),
+				FMath::Max(0.1f, CoachClockScale) * UiScale, CoachClockColor);
+		}
+
+		// --- the verdict, once the play has run out of phases or out of time.
+		if (bEnded)
+		{
+			const TArray<FUwhExpectResult> Results = Book->GetExpectResults(CoachTeam);
+			int32 Met = 0;
+			for (const FUwhExpectResult& Result : Results)
+			{
+				if (Result.State == 1) { ++Met; }
+			}
+			const bool bAllMet = (Results.Num() > 0 && Met == Results.Num());
+			DrawCentredLine(FString::Printf(TEXT("PLAY OVER:  %d of %d expectations met"), Met, Results.Num()),
+				FMath::Max(0.1f, CoachCaptionScale) * UiScale,
+				bAllMet ? CoachExpectPassColor : CoachExpectFailColor);
+		}
+
+		// --- the human's own cue, in the coach's amber: "LW:  hold  off the far wall".
+		if (HumanAction)
+		{
+			const FString RuleLabel = SnorkelerHudRuleLabel(HumanAction->RuleId);
+			const FString CueText = RuleLabel.IsEmpty()
+				? FString::Printf(TEXT("%s:  %s"), *HumanPosition, UwhPlayVerbName(HumanAction->Verb))
+				: FString::Printf(TEXT("%s:  %s  %s"), *HumanPosition, UwhPlayVerbName(HumanAction->Verb), *RuleLabel);
+			DrawCentredLine(CueText, FMath::Max(0.1f, CoachCueScale) * UiScale, CoachHumanCueColor);
+		}
+	}
+
+	// =========================================================================
+	// 5. Expectations - did the thing the coach said would happen, happen?
+	// =========================================================================
+	// Bottom right, opposite the breath bar. One row per expectation of the coach's team, a glyph
+	// rather than a word for the verdict so the row is mostly the coach's own sentence, and the time
+	// it was decided at once it has been - which is what turns "it worked" into "it worked at 2.3 s".
+	if (Book->HasPlay(CoachTeam))
+	{
+		const TArray<FUwhExpectResult> Results = Book->GetExpectResults(CoachTeam);
+		if (Results.Num() > 0)
+		{
+			// Floored at 0.8 so the list is still readable on a phone, where UiScale is well under 1.
+			const float RowScale = FMath::Max(0.8f, FMath::Max(0.1f, CoachExpectScale) * UiScale);
+			const float RowHeight = InFont->GetMaxCharHeight() * RowScale;
+			const float RowGap = FMath::Max(0.f, CoachExpectRowGap * UiScale);
+			const float IconRadius = FMath::Max(3.f, CoachExpectIconRadius * UiScale);
+			const float IconGap = 8.f * UiScale;
+			const float Padding = FMath::Max(2.f, CoachLabelPadding * UiScale) * 1.5f;
+
+			// Measure first so the block can be right-aligned as a block and the rows left-aligned
+			// inside it - a ragged left edge on a list of sentences is much harder to read.
+			TArray<FString> Rows;
+			Rows.Reserve(Results.Num());
+			float TextWidth = 0.f;
+			for (const FUwhExpectResult& Result : Results)
+			{
+				FString Row = Result.Text.IsEmpty() ? Result.Id : FString::Printf(TEXT("%s  %s"), *Result.Id, *Result.Text);
+				if (Result.At >= 0.f) { Row += FString::Printf(TEXT("   at %.1f s"), Result.At); }
+				TextWidth = FMath::Max(TextWidth, static_cast<float>(InFont->GetStringSize(*Row)) * RowScale);
+				Rows.Add(MoveTemp(Row));
+			}
+
+			const FString Header = FString::Printf(TEXT("EXPECT  -  %s"), UwhTeamName(CoachTeam));
+			const float HeaderScale = RowScale * 0.9f;
+			const float HeaderHeight = InFont->GetMaxCharHeight() * HeaderScale;
+			TextWidth = FMath::Max(TextWidth, static_cast<float>(InFont->GetStringSize(*Header)) * HeaderScale);
+
+			const float BlockWidth = IconRadius * 2.f + IconGap + TextWidth + Padding * 2.f;
+			const float BlockHeight = HeaderHeight + RowGap
+				+ Rows.Num() * (RowHeight + RowGap) - RowGap + Padding * 2.f;
+			const float BlockX = Canvas->ClipX - SafeAreaRight - CoachExpectMargin * UiScale - BlockWidth;
+			const float BlockY = Canvas->ClipY - SafeAreaBottom - CoachExpectMargin * UiScale - BlockHeight;
+
+			DrawRect(CoachLabelBackingColor, BlockX, BlockY, BlockWidth, BlockHeight);
+
+			const float TextX = BlockX + Padding + IconRadius * 2.f + IconGap;
+			DrawText(Header, CoachClockColor, TextX, BlockY + Padding, InFont, HeaderScale);
+
+			// The three verdict glyphs, all built from DrawLine / DrawRing: a tick, a cross, and an
+			// empty ring for "not decided yet". No font glyph, because the large engine font has no
+			// dependable tick and a "-" would read as "failed".
+			auto DrawVerdict = [this](float CX, float CY, float Radius, int32 State,
+				const FLinearColor& PassColor, const FLinearColor& FailColor, const FLinearColor& PendingColor)
+			{
+				const float Weight = FMath::Max(1.f, Radius * 0.34f);
+				if (State == 1)
+				{
+					DrawLine(CX - Radius * 0.65f, CY + Radius * 0.05f, CX - Radius * 0.15f, CY + Radius * 0.58f, PassColor, Weight);
+					DrawLine(CX - Radius * 0.15f, CY + Radius * 0.58f, CX + Radius * 0.70f, CY - Radius * 0.62f, PassColor, Weight);
+				}
+				else if (State == 0)
+				{
+					DrawLine(CX - Radius * 0.6f, CY - Radius * 0.6f, CX + Radius * 0.6f, CY + Radius * 0.6f, FailColor, Weight);
+					DrawLine(CX + Radius * 0.6f, CY - Radius * 0.6f, CX - Radius * 0.6f, CY + Radius * 0.6f, FailColor, Weight);
+				}
+				else
+				{
+					DrawRing(FVector2D(CX, CY), Radius * 0.75f, FMath::Max(1.f, Weight * 0.7f), PendingColor);
+				}
+			};
+
+			float RowY = BlockY + Padding + HeaderHeight + RowGap;
+			for (int32 Index = 0; Index < Rows.Num(); ++Index)
+			{
+				const int32 State = Results[Index].State;
+				const FLinearColor RowInk = (State == 1) ? CoachExpectPassColor
+					: (State == 0) ? CoachExpectFailColor : CoachExpectPendingColor;
+
+				DrawVerdict(BlockX + Padding + IconRadius, RowY + RowHeight * 0.5f, IconRadius, State,
+					CoachExpectPassColor, CoachExpectFailColor, CoachExpectPendingColor);
+				DrawText(Rows[Index], RowInk, TextX, RowY, InFont, RowScale);
+				RowY += RowHeight + RowGap;
+			}
+		}
 	}
 }

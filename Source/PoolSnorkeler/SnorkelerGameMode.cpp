@@ -118,12 +118,11 @@ bool ASnorkelerGameMode::SpawnOpponent()
 
 	// "Level ready" = the pool exists, because the pawn registers its water bounds off it in
 	// BeginPlay and without them it would spawn into a fall instead of a float.
-	bool bHasPool = false;
-	for (TActorIterator<AOlympicPoolActor> It(World); It; ++It)
-	{
-		bHasPool = true;
-		break;
-	}
+	// Asked of the iterator directly rather than with a for-loop-and-break: Apple clang promotes
+	// -Wunreachable-code-loop-increment to an error, and a loop whose body always breaks never
+	// reaches its ++It.
+	TActorIterator<AOlympicPoolActor> PoolIt(World);
+	const bool bHasPool = static_cast<bool>(PoolIt);
 	if (!bHasPool) { return false; }
 
 	// Resolve the match seed once, whoever gets here first (BeginPlay deals the human before this
@@ -831,6 +830,10 @@ void ASnorkelerGameMode::ScoreGoal(EUwhTeam ScoringTeam)
 	bPuckPlaced = false;
 
 	UE_LOG(LogSnorkeler, Log, TEXT("GOAL for %s (%d-%d)"), *LastGoalText, ScoreWhite, ScoreBlack);
+
+	// Before the restart: a coach-mode play watching for event.goal has to see it while the match is
+	// still in Playing, which is also when its own clock is still running.
+	OnGoal.Broadcast(ScoringTeam);
 
 	EnterPhase(EUwhMatchPhase::GoalSignal);
 	BeginRestart();

@@ -1,6 +1,10 @@
 #include "SnorkelerPlayerController.h"
 #include "PoolSnorkeler.h"
+#include "CoachCameraPawn.h"
+#include "UwhPlaybookSubsystem.h"
+#include "GameFramework/GameModeBase.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerGameMode.h"
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -348,6 +352,16 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		TouchState.bLookActive = true;
 		TouchState.LookPoint = Screen;
 		Touches.Add(Point);
+		return;
+	}
+
+	// Coach camera only: a SECOND finger on the right half is the zoom (its vertical drag). A
+	// swimmer has no use for one, so this is the only place the scheme differs, and it is gated on
+	// the coach camera being the possessed pawn.
+	if (IsCoachCameraActive())
+	{
+		Point.Role = ESnorkelerTouchRole::CoachZoom;
+		Touches.Add(Point);
 	}
 }
 
@@ -592,6 +606,196 @@ void ASnorkelerPlayerController::InjectTouchInput()
 }
 
 // ---------------------------------------------------------------------------
+// Coach camera (docs/coach_mode.md "Part 2 of the runtime: showing it to a group")
+// ---------------------------------------------------------------------------
+bool ASnorkelerPlayerController::IsCoachCameraActive() const
+{
+	return CoachCamera != nullptr && GetPawn() == CoachCamera;
+}
+
+void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
+{
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+
+	// ---- Off: give the swimmer back ----------------------------------------
+	if (Mode == ECoachCameraMode::Off)
+	{
+		if (CoachCamera)
+		{
+			// Puts the water plane back and drops the eye view target before we stop looking.
+			CoachCamera->SetMode(ECoachCameraMode::Off);
+			CoachCamera->SetActorHiddenInGame(true);
+		}
+
+		if (ASnorkelerCharacter* Swimmer = ParkedPawn)
+		{
+			// While a play is loaded the staging parked the human on purpose (a spectator is not on
+			// the roster the positions are dealt from); un-parking it mid-demo would shift every
+			// bot's position. The flags are put back by Coach.Unload / ResetMatch instead.
+			const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World);
+			const bool bPlayLoaded = Book && (Book->HasPlay(EUwhTeam::White) || Book->HasPlay(EUwhTeam::Black));
+			if (!bPlayLoaded)
+			{
+				Swimmer->bSpectator = bParkedWasSpectator;
+				Swimmer->SetActorHiddenInGame(bParkedWasHidden);
+				Swimmer->SetActorEnableCollision(bParkedHadCollision);
+			}
+			Possess(Swimmer);
+			SetViewTargetWithBlend(Swimmer, 0.f);
+			UE_LOG(LogSnorkeler, Log, TEXT("[Coach] camera off - back on the swimmer%s."),
+				bPlayLoaded ? TEXT(" (still parked as a spectator while a play is loaded)") : TEXT(""));
+		}
+		else
+		{
+			// Nothing to go back to (never parked, or the pawn was destroyed): a hidden camera pawn
+			// would be a black screen, so ask the game mode for a fresh swimmer.
+			UnPossess();
+			if (AGameModeBase* GM = World->GetAuthGameMode<AGameModeBase>()) { GM->RestartPlayer(this); }
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] camera off with no parked swimmer - restarted the player."));
+		}
+		ParkedPawn = nullptr;
+		// Fingers that were panning the camera must not carry over into the swimmer's scheme.
+		ReleaseAllTouches();
+		return;
+	}
+
+	// ---- spawn the camera pawn once ----------------------------------------
+	if (!CoachCamera)
+	{
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// Start it where the current view is, so the first frame is not a jump from the origin.
+		FVector Where(2500.0, 1250.0, 900.0);
+		FRotator Facing = FRotator::ZeroRotator;
+		GetPlayerViewPoint(Where, Facing);
+		CoachCamera = World->SpawnActor<ACoachCameraPawn>(ACoachCameraPawn::StaticClass(), Where, Facing, Params);
+		if (!CoachCamera)
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] the camera pawn could not be spawned."));
+			return;
+		}
+	}
+	CoachCamera->SetActorHiddenInGame(false);
+
+	// ---- park the human, once ----------------------------------------------
+	if (!ParkedPawn)
+	{
+		if (ASnorkelerCharacter* Swimmer = Cast<ASnorkelerCharacter>(GetPawn()))
+		{
+			ParkedPawn = Swimmer;
+			bParkedWasSpectator = Swimmer->bSpectator;
+			bParkedWasHidden = Swimmer->IsHidden();
+			bParkedHadCollision = Swimmer->GetActorEnableCollision();
+
+			// Same parking the harness does: out of every roster, out of sight, out of the way.
+			Swimmer->SetAutoPilot(false);
+			Swimmer->bSpectator = true;
+			Swimmer->SetActorHiddenInGame(true);
+			Swimmer->SetActorEnableCollision(false);
+		}
+	}
+
+	if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+	{
+		CoachCamera->SetCoachTeam(GM->PlayerTeam);
+	}
+
+	if (GetPawn() != CoachCamera)
+	{
+		Possess(CoachCamera);
+		SetViewTargetWithBlend(CoachCamera, 0.f);
+		ReleaseAllTouches();
+	}
+	CoachCamera->SetMode(Mode);
+}
+
+// The coach camera is driven directly rather than through InjectInputVectorForAction: there is no
+// press / release chain to preserve here (nothing in the camera cares how long a finger was down),
+// and the camera pawn's own Enhanced Input actions are the KEYBOARD path, which a touch device has
+// no keys for anyway.
+void ASnorkelerPlayerController::InjectCoachTouchInput(ACoachCameraPawn* Cam, float DeltaTime)
+{
+	if (!Cam) { return; }
+
+	const float UiScale = FMath::Max(0.01f, TouchState.UiScale);
+	const float RadiusPx = FMath::Max(1.f, TouchState.StickRadius);
+
+	// None of the swimming buttons mean anything to a camera; leave them untinted.
+	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
+	{
+		Button.bPressed = false;
+	}
+	TouchState.StickHoldFraction = 0.f;
+	TouchState.bAutoPilot = false;
+	TouchState.bSprinting = false;
+	bSprintLatched = false;
+	bStickButtonHeld = false;
+
+	for (FSnorkelerTouchPoint& Point : Touches)
+	{
+		switch (Point.Role)
+		{
+		case ESnorkelerTouchRole::MoveStick:
+		{
+			FVector2D Offset = Point.Current - Point.Anchor;
+			const float Length = static_cast<float>(Offset.Size());
+			if (Length > RadiusPx)
+			{
+				Offset *= RadiusPx / Length;
+			}
+			TouchState.StickAnchor = Point.Anchor;
+			TouchState.StickThumb = Point.Anchor + Offset;
+
+			float Magnitude = FMath::Clamp(static_cast<float>(Offset.Size()) / RadiusPx, 0.f, 1.f);
+			const float DeadZone = FMath::Clamp(StickDeadZone, 0.f, 0.9f);
+			if (Magnitude <= DeadZone)
+			{
+				TouchState.StickValue = FVector2D::ZeroVector;
+				break;
+			}
+			Magnitude = (Magnitude - DeadZone) / (1.f - DeadZone);
+
+			const FVector2D Direction = Offset.GetSafeNormal();
+			// Screen Y grows downward, so "up the screen" is -Y, exactly as the swimmer's stick.
+			TouchState.StickValue = FVector2D(Direction.X * Magnitude, -Direction.Y * Magnitude);
+			Cam->Pan(TouchState.StickValue * CoachPanSpeed * DeltaTime);
+			break;
+		}
+
+		case ESnorkelerTouchRole::Look:
+		{
+			const FVector2D Delta = (Point.Current - Point.Previous) / UiScale;
+			TouchState.LookPoint = Point.Current;
+			if (!Delta.IsNearlyZero())
+			{
+				Cam->Orbit(FVector2D(static_cast<float>(Delta.X) * CoachLookSensitivity,
+					static_cast<float>(Delta.Y) * CoachLookSensitivity));
+			}
+			break;
+		}
+
+		case ESnorkelerTouchRole::CoachZoom:
+		{
+			// Drag the second finger UP to zoom in, which is the pinch-out direction one-handed.
+			const float Delta = static_cast<float>(Point.Current.Y - Point.Previous.Y) / UiScale;
+			if (!FMath::IsNearlyZero(Delta))
+			{
+				Cam->Zoom(-Delta * CoachZoomPerPixel);
+			}
+			break;
+		}
+
+		default:
+			break;
+		}
+
+		Point.Previous = Point.Current;
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Tick
 // ---------------------------------------------------------------------------
 void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
@@ -608,9 +812,16 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		{
 			UpdateLayout();
 		}
-		// Injected *before* Super, so ProcessInputStack (which Super::PlayerTick drives) consumes it
-		// on this frame instead of the next one.
-		InjectTouchInput();
+		if (IsCoachCameraActive())
+		{
+			InjectCoachTouchInput(CoachCamera, DeltaTime);
+		}
+		else
+		{
+			// Injected *before* Super, so ProcessInputStack (which Super::PlayerTick drives) consumes
+			// it on this frame instead of the next one.
+			InjectTouchInput();
+		}
 	}
 
 	Super::PlayerTick(DeltaTime);
