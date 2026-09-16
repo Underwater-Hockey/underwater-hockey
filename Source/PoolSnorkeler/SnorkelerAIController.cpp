@@ -365,6 +365,7 @@ FString ASnorkelerAIController::StateToString(EUwhAiState S)
 	case EUwhAiState::Recover:    return TEXT("Recover");
 	case EUwhAiState::Position:   return TEXT("Position");
 	case EUwhAiState::ReturnToWall: return TEXT("ReturnToWall");
+	case EUwhAiState::Bench:      return TEXT("Bench");
 	case EUwhAiState::Idle:
 	default:                      return TEXT("Idle");
 	}
@@ -1432,7 +1433,9 @@ int32 ASnorkelerAIController::GetPositionRoster(const ASnorkelerCharacter* C, TA
 		FEntry E;
 		E.Who = Who;
 		E.Name = NameOf(Who);
-		E.bBot = (Cast<ASnorkelerAIController>(Who->GetController()) != nullptr);
+		// A bot standing in for the subbed-off human sorts where the human would, so it takes the human's
+		// slot and every other position on the team stays put (docs/substitutions.md).
+		E.bBot = (Cast<ASnorkelerAIController>(Who->GetController()) != nullptr) && !Who->SubStandInFor.IsValid();
 		Entries.Add(E);
 	}
 	Entries.Sort([](const FEntry& L, const FEntry& R)
@@ -1450,6 +1453,38 @@ int32 ASnorkelerAIController::GetPositionRoster(const ASnorkelerCharacter* C, TA
 	return MyIndex;
 }
 
+EUwhPosition ASnorkelerAIController::ResolvePreferredPosition(EUwhFormation Formation, EUwhPreferredPosition Preference)
+{
+	// Ordered fallbacks per preference (docs/player_profile.md has the table per formation). Each list
+	// ends on a position every formation fields (LF, or RF / LB via 3-3 / 2-2-2), so it always resolves.
+	//   Forward: CF, LF, RF          -> CF in 3-3 / 3-2-1 / 3-1-2, LF in 2-3-1 / 2-2-2
+	//   Wing:    LW, RW, LF, RF      -> LW where there are wings, else LF (3-3's weak-side forward is the
+	//                                   swing receiver, which is the wing's job)
+	//   Centre:  C, CB, FB, RW, LF   -> C in 2-3-1 / 3-1-2, CB in 3-3, FB in 3-2-1, RW in 2-2-2
+	//   Back:    CB, FB, RB, LB, LF  -> CB in 3-3, FB in 2-3-1 / 3-2-1, RB in 3-1-2 / 2-2-2
+	using P = EUwhPosition;
+	static const P Forward[] = { P::CF, P::LF, P::RF };
+	static const P Wing[]    = { P::LW, P::RW, P::LF, P::RF };
+	static const P Centre[]  = { P::C, P::CB, P::FB, P::RW, P::LF };
+	static const P Back[]    = { P::CB, P::FB, P::RB, P::LB, P::LF };
+
+	const FSnorkelerAiFormationDef& Def = SnorkelerAiGetFormation(Formation);
+	TArrayView<const P> Order;
+	switch (Preference)
+	{
+	case EUwhPreferredPosition::Forward: Order = MakeArrayView(Forward, UE_ARRAY_COUNT(Forward)); break;
+	case EUwhPreferredPosition::Wing:    Order = MakeArrayView(Wing, UE_ARRAY_COUNT(Wing)); break;
+	case EUwhPreferredPosition::Centre:  Order = MakeArrayView(Centre, UE_ARRAY_COUNT(Centre)); break;
+	case EUwhPreferredPosition::Back:    Order = MakeArrayView(Back, UE_ARRAY_COUNT(Back)); break;
+	default: break;
+	}
+	for (const P Candidate : Order)
+	{
+		if (SnorkelerAiFindPosition(Def.Formation, Candidate)) { return Candidate; }
+	}
+	return Def.Positions[0].Position;
+}
+
 EUwhPosition ASnorkelerAIController::ComputePositionFor(const ASnorkelerCharacter* C) const
 {
 	if (!C) { return EUwhPosition::LF; }
@@ -1463,8 +1498,31 @@ EUwhPosition ASnorkelerAIController::ComputePositionFor(const ASnorkelerCharacte
 		// Not on the roster yet (mid-spawn): still deterministic, still different per bot.
 		Index = static_cast<int32>(GetTypeHash(NameOf(C)) % static_cast<uint32>(Count));
 	}
+
+	// The dealing order is the formation's table order, except that a human at the head of the roster
+	// with a preferred position takes that position and the table closes up behind it. Every bot sorts
+	// the same roster and reads the same pawn property, so the whole team still agrees on the line-up;
+	// with no human on the side (or no preference) the order is exactly the table, as it always was.
+	EUwhPosition Order[6];
+	for (int32 Slot = 0; Slot < Count; ++Slot) { Order[Slot] = Def.Positions[Slot].Position; }
+	const ASnorkelerCharacter* const Head = (Roster.Num() > 0) ? Roster[0] : nullptr;
+	// A stand-in at the head plays the subbed-off human's preference, not its own.
+	const ASnorkelerCharacter* const HeadHuman = (Head && Head->SubStandInFor.IsValid()) ? Head->SubStandInFor.Get() : Head;
+	if (Head && HeadHuman
+		&& (Cast<ASnorkelerAIController>(Head->GetController()) == nullptr || Head->SubStandInFor.IsValid())
+		&& HeadHuman->PreferredPosition != EUwhPreferredPosition::Any)
+	{
+		const EUwhPosition Preferred = ResolvePreferredPosition(Def.Formation, HeadHuman->PreferredPosition);
+		int32 From = 0;
+		while (From < Count && Order[From] != Preferred) { ++From; }
+		if (From < Count)
+		{
+			for (int32 Slot = From; Slot > 0; --Slot) { Order[Slot] = Order[Slot - 1]; }
+			Order[0] = Preferred;
+		}
+	}
 	// More swimmers than the formation has positions: wrap, so an 8-a-side scratch game still works.
-	return Def.Positions[Index % Count].Position;
+	return Order[Index % Count];
 }
 
 EUwhPosition ASnorkelerAIController::PositionOf(const ASnorkelerCharacter* C) const
@@ -2416,6 +2474,57 @@ void ASnorkelerAIController::TickReturnToWall(ASnorkelerCharacter* Me, USnorkele
 	}
 }
 
+void ASnorkelerAIController::TickBench(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
+	const ASnorkelerGameMode* GM)
+{
+	if (!Me) { return; }
+	EnterState(EUwhAiState::Bench);
+	ReactionTimer = 0.f;
+	bHasHeldSteer = false;
+	bHeldSprint = false;
+
+	// At the surface the whole way, like the swim back to the wall.
+	SetVertical(MC, false, true);
+	if (!GM)
+	{
+		if (MC) { MC->bSprinting = false; }
+		SetSubState(TEXT("box"));
+		return;
+	}
+
+	const FVector MyLoc = Me->GetActorLocation();
+	const FVector Spot = GM->GetBenchSpot(Me);
+	const float D = Dist2Df(MyLoc, Spot);
+	const bool bCalledOff = (Me->GetSubStatus() == EUwhSubStatus::ToBench);
+
+	if (D > 30.f)
+	{
+		// Not SteerToward: it clamps every target inside the arena kerb, and the box is outside it.
+		FVector Dir = Spot - MyLoc;
+		Dir.Z = 0.0;
+		Dir = Dir.GetSafeNormal();
+		if (!Dir.IsNearlyZero())
+		{
+			SetControlRotation(FRotator(0.f, static_cast<float>(Dir.Rotation().Yaw), 0.f));
+			Me->AddMovementInput(Dir, FMath::Clamp(D / 250.f, 0.3f, 1.f));
+		}
+		if (MC) { MC->bSprinting = bCalledOff && (D > SprintDistance); }
+		SetSubState(bCalledOff ? TEXT("to-box") : TEXT("to-spot"));
+		return;
+	}
+
+	// On the spot: face the pitch and wait.
+	const FBox Arena = GM->GetArena();
+	FVector Aim = FVector((Arena.Min.X + Arena.Max.X) * 0.5, (Arena.Min.Y + Arena.Max.Y) * 0.5, MyLoc.Z) - MyLoc;
+	Aim.Z = 0.0;
+	if (!Aim.IsNearlyZero())
+	{
+		SetControlRotation(FRotator(0.f, static_cast<float>(Aim.Rotation().Yaw), 0.f));
+	}
+	if (MC) { MC->bSprinting = false; }
+	SetSubState(TEXT("box"));
+}
+
 void ASnorkelerAIController::SwimToPuck(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const FVector& PuckLoc)
 {
 	SwimToPoint(Me, MC, PuckLoc, /*bChaseOrPress=*/true);
@@ -2463,6 +2572,16 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 		return;
 	}
 	if (!bRngSeeded) { SeedRandom(Me); }
+
+	// ---- substitutions --------------------------------------------------------
+	// Not in the game (on the bench, or called off and swimming to the box): nothing else applies, not
+	// even the dead-ball swim back to the wall.
+	if (!Me->IsActivePlayer())
+	{
+		const UWorld* World = GetWorld();
+		TickBench(Me, MC, World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr);
+		return;
+	}
 
 	// ---- dead ball --------------------------------------------------------------
 	// Between a goal and the buzzer the whole tree is bypassed: nobody chases, steals, positions or
@@ -3139,6 +3258,8 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 		if (StealTimer <= 0.f && (BladeDist <= StealRadius || Me->CanStealNow()))
 		{
 			StealTimer = StealCooldownSeconds;
+			// Same visible reach a human press gets, so a bot's steal attempts read on screen too.
+			Me->StartStickReach();
 			if (Me->TryStealPuck())
 			{
 				UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s stole the puck at %s"), *NameOf(Me), *PuckLoc.ToCompactString());

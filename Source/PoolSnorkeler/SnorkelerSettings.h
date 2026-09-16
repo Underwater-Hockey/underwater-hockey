@@ -1,34 +1,35 @@
-// PoolSnorkeler - per-user game settings (the in-game SETTINGS menu, and Project Settings > Game >
-// Pool Snorkeler in the editor). Stored in the user's GameUserSettings.ini, so a choice survives
-// restarts and never touches the checked-in Config/Default*.ini files.
+// PoolSnorkeler - the underwater-signal setting (docs/signals.md): whether play is started and
+// stopped by the electronic underwater buzzer or by the deck referee striking the pipe.
+//
+// Persistence follows the same idiom as the venue and the language (SnorkelerVenue.h,
+// SnorkelerLocalization.h): a static getter / setter over GConfig in GameUserSettings.ini, section
+// /Script/PoolSnorkeler.SnorkelerSettings, key SignalMode, flushed on every change. On an iPhone
+// that file lives in the app's own container and survives relaunches and app updates.
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Engine/DeveloperSettings.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 #include "UwhTypes.h"
 #include "SnorkelerSettings.generated.h"
 
-UCLASS(Config = GameUserSettings, meta = (DisplayName = "Pool Snorkeler"))
-class POOLSNORKELER_API USnorkelerSettings : public UDeveloperSettings
+UCLASS()
+class POOLSNORKELER_API USnorkelerSettings : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 
 public:
-	/** How play is started and stopped underwater (docs/signals.md): an electronic underwater buzzer,
-	    or the deck referee striking a half-submerged 5 ft pipe with a 12 in pipe. Read when each
-	    signal sounds, so a change applies from the next signal on. */
-	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Match")
-	EUwhSignalMode SignalMode = EUwhSignalMode::Buzzer;
-
-	virtual FName GetCategoryName() const override { return TEXT("Game"); }
-
-	/** The settings object (the class default object - there is only ever one). */
-	static USnorkelerSettings* Get() { return GetMutableDefault<USnorkelerSettings>(); }
-
+	/** The chosen mode, read from the ini the first time and cached. Buzzer when nothing is saved. */
 	UFUNCTION(BlueprintPure, Category = "Settings")
 	static EUwhSignalMode GetSignalMode();
 
-	/** Set and save to GameUserSettings.ini. */
+	/** Change it now; bSaveChoice writes GameUserSettings.ini. */
 	UFUNCTION(BlueprintCallable, Category = "Settings")
-	static void SetSignalMode(EUwhSignalMode NewMode);
+	static void SetSignalMode(EUwhSignalMode NewMode, bool bSaveChoice = true);
+
+	/** "ELECTRONIC BUZZER" / "PIPE", in the current language, for the settings page. */
+	static const TCHAR* GetSignalModeLabel(EUwhSignalMode ForMode);
+	/** One short line under the label, in the current language. */
+	static const TCHAR* GetSignalModeDetail(EUwhSignalMode ForMode);
+	/** The token written to the ini ("Buzzer" / "Pipe"). */
+	static const TCHAR* GetSignalModeToken(EUwhSignalMode ForMode);
 };

@@ -11,6 +11,7 @@
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
 #include "SnorkelerAIController.h"
+#include "SnorkelerCameraRig.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerMovementComponent.h"
@@ -322,9 +323,8 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	// ---- 2. formations -----------------------------------------------------------
 	// Missing sides go back to the 3-3 default, so nothing leaks from the previous run of a batch.
 	{
-		// Not `White` / `Black`: the module is unity-built, so a file-scope name anywhere in the
-		// chunk is in scope here (OlympicPoolActor.cpp has a `White` colour), and the module builds
-		// with ShadowVariableWarningLevel = Error.
+		// Not "White" / "Black": the unity build puts this next to OlympicPoolActor.cpp's colour
+		// constants of those names, and Xcode's clang rejects the shadowing (-Werror,-Wshadow).
 		EUwhFormation WhiteShape = EUwhFormation::F_3_3;
 		EUwhFormation BlackShape = EUwhFormation::F_3_3;
 		const TSharedPtr<FJsonObject>* Formations = nullptr;
@@ -367,6 +367,9 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 		const FString HumanMode = SimHarnessString(SpecPtr, TEXT("human"), TEXT("spectator")).TrimStartAndEnd().ToLower();
 		if (HumanMode == TEXT("spectator"))
 		{
+			// A camera run earlier in the batch left the rig holding the controller: hand the swimmer back
+			// first (a no-op otherwise), so the parking below finds the swimmer, not the rig.
+			GM->LeaveCameraRig();
 			ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(UGameplayStatics::GetPlayerPawn(World, 0));
 			if (Human)
 			{
@@ -386,9 +389,22 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 				}
 			}
 		}
+		else if (HumanMode == TEXT("camera"))
+		{
+			// The CAMERA RIG setup's own parking (docs/camera_rig.md): the swimmer becomes the same hidden
+			// spectator, the belt rig pawn is spawned and possessed, and once the line-up is in (ResetMatch
+			// below resets the rig too) step 13 switches AUTO on, so the run measures the tracker against a
+			// real bot match. Rows then carry a "rig" block.
+			GM->EnterCameraRig();
+			if (!GM->IsCameraRigActive())
+			{
+				OutError = TEXT("SetupScenario: human 'camera' asked for the rig but none was possessed");
+				return false;
+			}
+		}
 		else if (HumanMode != TEXT("keep"))
 		{
-			OutError = FString::Printf(TEXT("SetupScenario: human '%s' is not 'spectator' or 'keep'"), *HumanMode);
+			OutError = FString::Printf(TEXT("SetupScenario: human '%s' is not 'spectator', 'camera' or 'keep'"), *HumanMode);
 			return false;
 		}
 	}
@@ -634,6 +650,12 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 		if (IsValid(*It)) { It->ResetAiState(); }
 	}
 
+	// ---- 11b. the camera rig, if "human": "camera", follows the puck from the first sample ----------
+	if (ASnorkelerCameraRigPawn* Rig = GM->GetCameraRig())
+	{
+		Rig->SetAutoTracking(true);
+	}
+
 	// ---- 12. kickoff or live play --------------------------------------------------
 	// ResetMatch left the match in the Ready phase (referees signalling, players held on their walls
 	// for KickoffReadySeconds, then the buzzer). That is the real kickoff and the default for a plain
@@ -687,6 +709,34 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 
 	// Match phase (docs/referees.md): "Playing" / "GoalSignal" / "PuckReturn" / "Ready".
 	Writer->WriteValue(TEXT("phase"), FString(GM ? UwhMatchPhaseName(GM->GetMatchPhase()) : TEXT("Playing")));
+
+	// The belt camera rig, only while the CAMERA RIG setup runs ("human": "camera", docs/camera_rig.md):
+	// where the carriage is, where the lens points, and the tracker's state, so a run can score how well
+	// AUTO keeps the puck in frame.
+	if (const ASnorkelerCameraRigPawn* Rig = GM ? GM->GetCameraRig() : nullptr)
+	{
+		const FSnorkelerRigStatus S = Rig->GetStatus();
+		Writer->WriteObjectStart(TEXT("rig"));
+		Writer->WriteRawJSONValue(TEXT("x"), SimHarnessFixed(static_cast<double>(S.BeltX), 1));
+		Writer->WriteRawJSONValue(TEXT("vx"), SimHarnessFixed(static_cast<double>(S.BeltVelocity), 1));
+		Writer->WriteRawJSONValue(TEXT("pan"), SimHarnessFixed(static_cast<double>(S.PanDegrees), 2));
+		Writer->WriteRawJSONValue(TEXT("tilt"), SimHarnessFixed(static_cast<double>(S.TiltDegrees), 2));
+		Writer->WriteRawJSONValue(TEXT("zoom"), SimHarnessFixed(static_cast<double>(S.Zoom), 3));
+		Writer->WriteRawJSONValue(TEXT("fov"), SimHarnessFixed(static_cast<double>(S.FieldOfView), 2));
+		Writer->WriteValue(TEXT("auto"), S.bAutoTracking);
+		Writer->WriteValue(TEXT("tracked"), S.bPuckTracked);
+		Writer->WriteArrayStart(TEXT("loc"));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.Location.X, 1));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.Location.Y, 1));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.Location.Z, 1));
+		Writer->WriteArrayEnd();
+		Writer->WriteArrayStart(TEXT("aim"));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.AimDirection.X, 4));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.AimDirection.Y, 4));
+		Writer->WriteRawJSONValue(SimHarnessFixed(S.AimDirection.Z, 4));
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
 
 	Writer->WriteArrayStart(TEXT("pawns"));
 	for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
