@@ -70,8 +70,8 @@ off by a unit. The water gets its original material back, not a MID.
 
 | Part | Geometry | Material |
 |---|---|---|
-| Sand | replaces the grass footprint at Z -20 out to ~200 m, plus a shore ramp down to Z -80 between Y -2400 and -3200 | sand tint, rough 1.0 |
-| Sea | opaque, glossy plane at Z -60 to the south, emerging at about Y -2930 | deep blue, rough 0.06 |
+| Sand | replaces the grass footprint at Z -20 out to ~200 m, plus a shore ramp down to Z -80 between Y -2400 and -3200, then a coarse ring on to 10 km north, west and east | sand tint, rough 1.0 |
+| Sea | opaque, glossy plane at Z -60 to the south, emerging at about Y -2930, out to 10 km | deep blue, rough 0.06 |
 | White | foam line at the waterline, parasol poles, 10 loungers, lifeguard tower | white tint |
 | Palms | 12 palms, each a curved 5-segment cube trunk plus 8 drooping fronds; none in front of the referees' table | trunk / frond tints |
 | Canopies | 5 parasols plus the tower roof (flattened engine cylinders) | red tint |
@@ -82,6 +82,11 @@ horizon.
   the pool water, which is already the biggest GPU risk (`ios_testflight.md` 7.1).
 * **Tiled large planes:** sand and sea are cut into 50 m tiles. Mobile computes fog per vertex, and
   a single 200 m triangle fogs as if all of it were as far away as its corners.
+* **To the horizon:** past ~200 m the sand (north, west, east) and the sea (south, plus west / east
+  of the near beach) carry on to 10 km in 2.5 km tiles (`HorizonFar`, `HorizonTile`). Wherever the
+  ground stops above the horizon, the sky atmosphere draws its own dark planet ground in the gap,
+  which read as a dark wall standing on the horizon. The ring's coarse tiles over-fog on iOS, but
+  it is only ever a sliver at the horizon, where haze is what it should look like.
 
 Lighting (under `Venue|Beach`):
 * Sun x1.15, warm.
@@ -152,11 +157,16 @@ chosen, and at no other time.
 | Venue | Added parts (draws) | Instances | Triangles | Hidden level draws | **Net draws** |
 |---|---:|---:|---:|---:|---:|
 | Outdoor | 0 | 0 | 0 | 0 | **0** |
-| Indoor | 7: floor, wall, tile band, glass, steel, fittings, stand | 241 cubes | ~2,900 | 4 grass planes | **+3** |
-| Beach | 6: sand, sea, white, trunks, fronds, canopies | 471 cubes + 6 cylinders | ~5,650 + ~1,150 = **~6,800** | 4 grass planes | **+2** |
+| Indoor | 7: floor, wall, tile band, glass, steel, fittings, stand | 241 cubes | ~2,900 | 8 grass planes | **-1** |
+| Beach | 6: sand, sea, white, trunks, fronds, canopies | 451 cubes + 6 cylinders | ~5,400 + ~1,150 = **~6,550** | 8 grass planes | **-2** |
+
+The level itself has 8 grass planes: 4 strips reaching 200 m past the deck and 4 coarse ones on to
+10 km (`build_horizon_ground` in `Scripts/build_level.py`), so the outdoor view pays 4 draws more than
+it did when the grass stopped at 200 m. Those 4 draws are what keep the edge of the world below the
+horizon (section 8).
 
 Indoor breakdown, by instance count: floor 14, wall 52, tile band 16, glass 26, steel 94,
-fittings 21, stand 18. Beach: sand 62, sea 204, white 49, trunks 60, fronds 96, canopies 6. The
+fittings 21, stand 18. Beach: sand 106 (62 near + 44 in the 10 km ring), sea 148 (108 near + 40 ring), white 41, trunks 60, fronds 96, canopies 6. The
 engine Cylinder's ~190 triangles is the same unverified figure `ios_rendering.md` uses.
 
 Against the budget in `ios_rendering.md` section 4 (world ~110 draws, <= 700 per view): a few
@@ -195,5 +205,6 @@ Not seen yet (no editor or device view was available when this was written):
 * whether the water MID's reflection colours sit well against the new surroundings;
 * whether the parasol backrests tilt the intended way (`FQuat` about X, -55 deg);
 * the capture log line on device: `[Venue] captured level: sun yes, sky light yes, fog yes,
-  1 cloud(s), 4 ground plane(s), water yes`. A `NO` or a `0` there means that part of the look will
+  1 cloud(s), 8 ground plane(s), water yes` (4 near grass strips plus the 4 `Ground_Far_*` strips to
+  10 km). A `NO` or a `0` there means that part of the look will
   not switch.

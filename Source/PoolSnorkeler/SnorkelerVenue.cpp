@@ -613,10 +613,19 @@ void ASnorkelerVenue::BuildIndoor()
 // to Z -80 between Y -2400 and -3200 and the (opaque, glossy) sea plane at Z -60 takes over at
 // about Y -2930, where a strip of foam marks the waterline. Opaque on purpose: a translucent sea
 // would be a second full-screen overdraw layer on top of the pool's.
+// Past ~200 m a coarse ring of sand and sea runs on to 10 km (HorizonFar), the same as the grass ring
+// in build_level.py: wherever the ground stops above the horizon, the sky atmosphere's own dark
+// planet ground shows through as a dark band standing on the horizon.
 void ASnorkelerVenue::BuildBeach()
 {
 	constexpr double SandFar = 20000.0;
 	constexpr double SandTile = 5000.0;
+	/** 10 km: below the horizon from any eye height the game uses (the edge must be further than
+	    height / sqrt(2 height / planet radius), ~2.5 km at 3 m and ~10 km at 30 m). */
+	constexpr double HorizonFar = 1000000.0;
+	/** Big tiles: the ring is only ever a sliver at the horizon, so a few instances do. With vertex fog
+	    on iOS its fog is interpolated from corners kilometres away, which reads as haze out there. */
+	constexpr double HorizonTile = 250000.0;
 	constexpr double ShoreTopY = -2400.0;
 	constexpr double ShoreBottomY = -3200.0;
 	constexpr double SeaZ = -60.0;
@@ -639,6 +648,12 @@ void ASnorkelerVenue::BuildBeach()
 	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY1, GroundBottom), FVector(SandFar + 5000.0, SandFar, GroundTop), SandTile);
 	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY0, GroundBottom), FVector(SnorkelerVenueDeckX0, SnorkelerVenueDeckY1, GroundTop), SandTile);
 	AddTiledSpan(Sand, FVector(SnorkelerVenueDeckX1, SnorkelerVenueDeckY0, GroundBottom), FVector(SandFar + 5000.0, SnorkelerVenueDeckY1, GroundTop), SandTile);
+	// Outer ring to the horizon: north past the near sand, and west / east from the waterline north. It
+	// starts at WaterlineY rather than at the top of the shore ramp, so the coast runs straight on past
+	// the near beach instead of stepping ~5 m inland there (a notch, visible from the air).
+	AddTiledSpan(Sand, FVector(-SandFar, SandFar, GroundBottom), FVector(SandFar + 5000.0, HorizonFar, GroundTop), HorizonTile);
+	AddTiledSpan(Sand, FVector(-HorizonFar, WaterlineY, GroundBottom), FVector(-SandFar, HorizonFar, GroundTop), HorizonTile);
+	AddTiledSpan(Sand, FVector(SandFar + 5000.0, WaterlineY, GroundBottom), FVector(HorizonFar, HorizonFar, GroundTop), HorizonTile);
 
 	// --- shore ramp: tilted about X so its top face runs from (ShoreTopY, -20) down to (ShoreBottomY, -80).
 	{
@@ -657,9 +672,14 @@ void ASnorkelerVenue::BuildBeach()
 		}
 	}
 
-	// --- sea and the foam line at the water's edge.
-	AddTiledSpan(Sea, FVector(-40000.0, -60000.0, SeaZ - 20.0), FVector(45000.0, -2700.0, SeaZ), SandTile);
-	AddTiledSpan(White, FVector(-40000.0, WaterlineY - 60.0, SeaZ - 1.0), FVector(45000.0, WaterlineY + 60.0, SeaZ + 2.0), SandTile);
+	// --- sea and the foam line at the water's edge, then the sea's outer ring: south to the horizon, and
+	// west / east of the near beach up to the shore line, where the outer sand takes over.
+	constexpr double SeaNearY = -60000.0;
+	AddTiledSpan(Sea, FVector(-SandFar, SeaNearY, SeaZ - 20.0), FVector(SandFar + 5000.0, -2700.0, SeaZ), SandTile);
+	AddTiledSpan(Sea, FVector(-HorizonFar, -HorizonFar, SeaZ - 20.0), FVector(HorizonFar, SeaNearY, SeaZ), HorizonTile);
+	AddTiledSpan(Sea, FVector(-HorizonFar, SeaNearY, SeaZ - 20.0), FVector(-SandFar, ShoreTopY, SeaZ), HorizonTile);
+	AddTiledSpan(Sea, FVector(SandFar + 5000.0, SeaNearY, SeaZ - 20.0), FVector(HorizonFar, ShoreTopY, SeaZ), HorizonTile);
+	AddTiledSpan(White, FVector(-SandFar, WaterlineY - 60.0, SeaZ - 1.0), FVector(SandFar + 5000.0, WaterlineY + 60.0, SeaZ + 2.0), SandTile);
 
 	// --- palms: a few on the beach side (none in front of the referees' table), more along the
 	// north and at the ends. (base X, base Y, height, lean toward yaw, lean degrees)
