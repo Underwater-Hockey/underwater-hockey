@@ -2,6 +2,7 @@
 #include "SnorkelerCharacter.h"
 #include "SnorkelerMovementComponent.h"
 #include "SnorkelerGameMode.h"
+#include "UwhPlaybookSubsystem.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -108,6 +109,9 @@ void APuckActor::ApplyPuckMaterial()
 
 void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 {
+	// Who had it BEFORE, so a pick-up off the tile can be told from a hand-over: TransferTo comes
+	// through here too, and raises OnPuckTransferred of its own.
+	ASnorkelerCharacter* const Previous = Carrier.Get();
 	Carrier = NewCarrier;
 	if (NewCarrier)
 	{
@@ -116,15 +120,34 @@ void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 		FlightTime = 0.f;
 		FlightDuration = 0.f;
 		EdgeBlend = 0.f;
+
+		if (!Previous)
+		{
+			OnPuckPickedUp.Broadcast(NewCarrier);
+		}
 	}
 }
 
 void APuckActor::ClearCarrier()
 {
+	ASnorkelerCharacter* const Previous = Carrier.Get();
 	Carrier = nullptr;
 	if (Motion == EPuckMotion::Carried)
 	{
 		Motion = EPuckMotion::Resting;
+	}
+
+	// A carrier losing it (leaving the bottom, surfacing, being reset) is a release with no push
+	// behind it, so the play sees the puck come loose. Bump and Flick never come through here -
+	// BeginLaunch detaches by hand and raises the event itself - and neither does a re-spot
+	// (ResetTo clears the carrier directly, because a referee putting the puck back is not a play).
+	if (Previous)
+	{
+		// The character's own back-pointer is cleared here as well, before anybody hears about the
+		// release: every caller clears it on the line after this call, and a listener that looked at
+		// Previous->CarriedPuck during the broadcast would otherwise see the stale puck.
+		Previous->CarriedPuck = nullptr;
+		OnPuckReleased.Broadcast(Previous, EUwhPuckRelease::Drop);
 	}
 }
 
@@ -141,6 +164,20 @@ bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 	// Match phase (docs/referees.md): while play is live only a PLAYER may pick the puck up - a
 	// water referee never does; during the dead ball after a goal nobody may, except the referee
 	// bringing it back to the centre spot, and only in the PuckReturn phase.
+	// Coach mode (docs/coach_mode.md): a bot on a Static or Passive side is a cone in the picture,
+	// so it never takes a puck that slides into its stick - otherwise every pass across a "passive"
+	// defence ended on the first defender in the lane. Humans and Default-mode bots are untouched.
+	if (Who && World && Who->bAiPawn)
+	{
+		if (const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World))
+		{
+			if (Playbook->GetTeamMode(Who->GetTeam()) != EUwhOpponentMode::Default) { return false; }
+			// A pass to a named receiver is theirs to take: the passer may not scoop it back while
+			// it is still on its way.
+			if (Playbook->IsPendingPasser(Who)) { return false; }
+		}
+	}
+
 	if (Who && World)
 	{
 		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
@@ -199,6 +236,8 @@ bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
 
 	SetCarrier(NewCarrier);                 // Motion -> Carried
 	NewCarrier->CarriedPuck = this;
+	// Possession changed hands: the thief's team counts a steal, the victim's a turnover.
+	OnPuckTransferred.Broadcast(Old, NewCarrier);
 	// Keep the basin cached off the new carrier; Tick then follows their stick point exactly as it
 	// does after a normal pick-up (no snap - the thief is within StealRadius already).
 	RefreshWaterBounds();
@@ -217,7 +256,9 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	{
 		if (C->CarriedPuck.Get() == this) { C->CarriedPuck = nullptr; }
 	}
-	ClearCarrier();
+	// Cleared directly rather than through ClearCarrier(): a re-spot is the referee putting the puck
+	// back on the centre spot, not a player releasing it, so it raises no OnPuckReleased.
+	Carrier = nullptr;
 
 	// A re-spot also cancels any bump / flick in flight, and is immediately pickable again.
 	Motion = EPuckMotion::Resting;
@@ -337,12 +378,16 @@ void APuckActor::Bump(const FVector& Direction, float Distance)
 	const float Dist = (Distance > 0.f) ? Distance : BumpDistance;
 	const float Decel = FMath::Max(1.f, SlideDeceleration);
 
+	// Captured before BeginLaunch drops the carry, so the play knows whose bump this was.
+	ASnorkelerCharacter* const By = Carrier.Get();
+
 	MotionDir = BeginLaunch(Direction);
 	// v0 = sqrt(2 a d) makes the constant-deceleration skid stop exactly Dist cm away.
 	SlideSpeed = FMath::Sqrt(2.f * Decel * FMath::Max(0.f, Dist));
 	EdgeBlend = 0.f;
 	Motion = EPuckMotion::Sliding;
 	PickupLock = PickupCooldown;
+	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Bump);
 
 	UE_LOG(LogPuck, Log, TEXT("Bump %.0f cm from %s along %s (v0 %.0f cm/s, %.2f s)"),
 		Dist, *GetActorLocation().ToCompactString(), *MotionDir.ToCompactString(), SlideSpeed, SlideSpeed / Decel);
@@ -354,6 +399,9 @@ void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeigh
 	const float Peak = (PeakHeight > 0.f) ? PeakHeight : FlickPeakHeight;
 	const float Grav = FMath::Max(1.f, PuckGravity);
 
+	// Captured before BeginLaunch drops the carry, as the bump does.
+	ASnorkelerCharacter* const By = Carrier.Get();
+
 	MotionDir = BeginLaunch(Direction);
 	FlightOrigin = GetActorLocation();
 	// Apex Peak -> vz = sqrt(2 g h); flight time t = 2 vz / g; horizontal speed = Range / t.
@@ -363,6 +411,7 @@ void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeigh
 	FlightTime = 0.f;
 	Motion = EPuckMotion::Flying;
 	PickupLock = PickupCooldown;
+	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Flick);
 
 	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm from %s along %s (peak %.0f cm, %.2f s, vxy %.0f cm/s, vz %.0f cm/s)"),
 		Range, *FlightOrigin.ToCompactString(), *MotionDir.ToCompactString(), Peak, FlightDuration, FlightSpeedXY, FlightSpeedZ);

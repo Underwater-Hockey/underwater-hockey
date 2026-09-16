@@ -15,6 +15,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+// ECoachCameraMode is a UENUM parameter of SetCoachCamera, so UHT needs the whole type.
+#include "CoachCameraPawn.h"
 #include "SnorkelerPlayerController.generated.h"
 
 class ASnorkelerCharacter;
@@ -109,6 +111,9 @@ enum class ESnorkelerTouchRole : uint8
 	MoveStick,
 	Look,
 	Button,
+	/** Coach camera only: a SECOND finger on the right half, whose vertical drag is the zoom. It is
+	    never handed out while an ordinary swimmer is possessed, so the swimming scheme is unchanged. */
+	CoachZoom,
 };
 
 /** One tracked finger. Plain struct, file scope rather than nested in the UCLASS so UHT never has
@@ -165,6 +170,24 @@ public:
 	    can call it for the scoreboard without going through a controller cast. */
 	static FSnorkelerSafeArea GetSafeAreaPadding(int32 ViewportX, int32 ViewportY, float FallbackFraction);
 
+	// ---- coach mode (docs/coach_mode.md "Part 2") ----------------------------
+	/**
+	 * Hand the view to the coach camera, or (Off) give it back.
+	 *
+	 * The human's pawn is PARKED exactly the way the headless harness parks it (SimHarness.cpp
+	 * "4. the human"): bSpectator on, hidden, collision off, auto-pilot cleared - so no roster, no
+	 * formation and no threat scan sees it while the demo runs - and the controller possesses an
+	 * ACoachCameraPawn spawned lazily on the first call. Off restores every flag it changed, then
+	 * re-possesses the swimmer; the camera pawn stays around (hidden and in Off) for the next call.
+	 *
+	 * Nothing here runs unless it is called: an ordinary match never touches any of it.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Coach|Camera") void SetCoachCamera(ECoachCameraMode Mode);
+	/** The camera pawn, or null if SetCoachCamera has never been called. */
+	UFUNCTION(BlueprintPure, Category = "Coach|Camera") ACoachCameraPawn* GetCoachCamera() const { return CoachCamera; }
+	/** The coach camera is the possessed pawn right now (so the HUD can swap its overlay). */
+	UFUNCTION(BlueprintPure, Category = "Coach|Camera") bool IsCoachCameraActive() const;
+
 	// ---- tunables -----------------------------------------------------------
 	// Every pixel size below is quoted at the same 1280x720 reference the breath bar uses and is
 	// multiplied by min(ViewportX / 1280, ViewportY / 720) before it is drawn or hit-tested.
@@ -205,6 +228,14 @@ public:
 	/** How many fingers are tracked at once. Stick + look + two buttons is the realistic worst case. */
 	UPROPERTY(EditAnywhere, Category = "Touch") int32 MaxTouchPoints = 5;
 
+	// ---- coach-camera touch tunables (only read while the coach camera is possessed) ----------
+	/** Centimetres of pan per second at full thumbstick deflection, at the default overhead height. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachPanSpeed = 900.f;
+	/** Orbit / drag units per reference pixel; the same scale the swimmer's look drag uses. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachLookSensitivity = 0.15f;
+	/** Centimetres of zoom per reference pixel of the second finger's vertical drag. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachZoomPerPixel = 3.f;
+
 protected:
 	// ---- touch plumbing ------------------------------------------------------
 	void OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location);
@@ -220,6 +251,11 @@ protected:
 	/** Turns the tracked fingers into injected input. Called before Super::PlayerTick so the
 	    injection is consumed by the same frame's ProcessInputStack. */
 	void InjectTouchInput();
+	/** The coach-camera half of the same job: the floating stick pans, the look drag orbits (which
+	    in Overhead drags the picture) and a second right-side finger's vertical drag zooms. Nothing
+	    is injected into Enhanced Input here - the camera pawn is driven directly, because there is
+	    no per-frame press / release chain to preserve as there is for the stick button. */
+	void InjectCoachTouchInput(ACoachCameraPawn* Cam, float DeltaTime);
 	/** Drops every finger and stops injecting (cvar turned off, possession lost, level ended). */
 	void ReleaseAllTouches();
 
@@ -252,4 +288,14 @@ protected:
 	    setting we found so it can be put back. */
 	bool bRestoreUseMouseForTouch = false;
 	bool bTouchEmulationApplied = false;
+
+	// ---- coach camera --------------------------------------------------------
+	/** Spawned on the first SetCoachCamera and kept for the session. */
+	UPROPERTY(Transient) TObjectPtr<ACoachCameraPawn> CoachCamera;
+	/** The swimmer that was possessed when the coach camera took over, and the three flags parking
+	    it changed, so Off can put every one of them back exactly as it found them. */
+	UPROPERTY(Transient) TObjectPtr<ASnorkelerCharacter> ParkedPawn;
+	bool bParkedWasSpectator = false;
+	bool bParkedWasHidden = false;
+	bool bParkedHadCollision = true;
 };

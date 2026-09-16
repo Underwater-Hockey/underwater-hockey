@@ -245,6 +245,21 @@ def handoff(seed, seconds=30, referees=REFEREES, **overrides):
     return s
 
 
+def play(seed, path_or_dict, team='White', **overrides):
+    """Coach-mode play (docs/coach_mode.md): stage a play's own `setup` and load it for `team`.
+    `path_or_dict` is a name under Content/Playbook, a path or a play dict; overrides go on top of
+    the run spec claude_playbook.run_spec_from_play builds."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import claude_playbook
+    s = claude_playbook.run_spec_from_play(path_or_dict, team=team, seed=seed,
+                                           name=overrides.pop('name', None),
+                                           opponent_play=overrides.pop('opponent_play', None))
+    s.update(overrides)
+    return s
+
+
 def custom(**kw):
     """Passthrough: any run-spec keys; missing name/seed/seconds/formations/bots/human/referees get defaults."""
     s = _spec(kw.pop('name', 'custom'), kw.pop('seed', 1), kw.pop('seconds', 60),
@@ -254,7 +269,8 @@ def custom(**kw):
     return s
 
 
-PRESETS = dict(kickoff=kickoff, corner=corner, wall=wall, goal_restart=goal_restart, press=press, handoff=handoff, custom=custom)
+PRESETS = dict(kickoff=kickoff, corner=corner, wall=wall, goal_restart=goal_restart, press=press, handoff=handoff,
+               play=play, custom=custom)
 
 
 # ---- validation (pure) ----------------------------------------------------------------------
@@ -316,9 +332,11 @@ def validate_run_spec(spec):
                     continue
                 if not isinstance(p.get('bot'), int) or not (0 <= p['bot'] < len(bots)):
                     e.append('place[%d].bot %r is not a bot index' % (i, p.get('bot')))
+                # x / y are optional per docs/sim_harness.md (a missing one keeps the bot's current
+                # value, i.e. its wall spot), so only a present-but-wrong one is an error.
                 for k in ('x', 'y'):
-                    if not _num(p.get(k)):
-                        e.append('place[%d].%s missing' % (i, k))
+                    if k in p and not _num(p[k]):
+                        e.append('place[%d].%s is not a number' % (i, k))
                 if _num(p.get('x')) and _num(p.get('y')) and not (ARENA_X0 <= p['x'] <= ARENA_X1 and ARENA_Y0 <= p['y'] <= ARENA_Y1):
                     e.append('place[%d] (%s, %s) outside the arena' % (i, p.get('x'), p.get('y')))
                 if 'z' in p and not _num(p['z']):
@@ -335,6 +353,28 @@ def validate_run_spec(spec):
         e.append('referees must be an int 0..3')
     if spec.get('human', 'spectator') not in ('spectator', 'keep'):
         e.append('human %r not spectator|keep' % (spec.get('human'),))
+    # ---- coach mode (docs/coach_mode.md); every key optional ----
+    plays = spec.get('plays')
+    if plays is not None:
+        if not isinstance(plays, dict) or not plays:
+            e.append('plays must be a non-empty {team: play} dict')
+        else:
+            for team, p in plays.items():
+                if team not in ('White', 'Black'):
+                    e.append('plays[%r]: team must be White or Black' % team)
+                if isinstance(p, str):
+                    if not p.startswith('file:'):
+                        e.append('plays[%s]: a string must be "file:<path>"' % team)
+                elif not isinstance(p, dict):
+                    e.append('plays[%s] must be a play object or a "file:<path>" string' % team)
+    if 'opponents' in spec and spec['opponents'] not in ('default', 'static', 'passive', 'scripted'):
+        e.append('opponents %r not default|static|passive|scripted' % (spec.get('opponents'),))
+    if 'breath' in spec and spec['breath'] not in ('real', 'generous', 'off'):
+        e.append('breath %r not real|generous|off' % (spec.get('breath'),))
+    if 'opponent_start' in spec and spec['opponent_start'] not in ('', 'mirror_surface', 'advantage_line', 'advantage_taker'):
+        e.append('opponent_start %r not mirror_surface|advantage_line|advantage_taker' % (spec.get('opponent_start'),))
+    if 'kickoff' in spec and not isinstance(spec['kickoff'], bool):
+        e.append('kickoff must be a bool')
     return e
 
 
@@ -513,6 +553,68 @@ _do_build = build      # `batch()` has parameters named build/launch; these alia
 _do_launch = launch
 
 
+# ---- serve mode (a warm process; docs/coach_mode.md "The sim harness") ------------------------
+def serve_dir():
+    return sim_root() + '/serve'
+
+
+def serve(directory=None, config='DebugGame'):
+    """Start ONE headless process that stays up and runs any `<name>.spec.json` dropped into
+    `directory` (default Saved/Experiments/sim/serve), writing each batch to its own `out`. The
+    ~55 s process boot is then paid once instead of per check, which is what makes the converter's
+    convert -> run -> score loop usable. `serve_submit` drops the specs; `serve_stop` ends it."""
+    directory = _fwd(directory or serve_dir())
+    os.makedirs(directory, exist_ok=True)
+    if P.get('sim') is not None and P['sim'].poll() is None:
+        return 'sim already running (pid %d)' % P['sim'].pid
+    exe = sim_exe(config)
+    cmd = [exe, uproject_path(), LEVEL] + SIM_ARGS + ['-log=Sim_serve.log', '-SimServe=' + directory]
+    kw = {}
+    if os.name == 'nt':
+        kw['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    P['sim'] = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    P['sim_cmd'] = cmd
+    P['sim_t0'] = time.time()
+    P['serve'] = directory
+    P['log'] = project_dir() + '/Saved/Logs/Sim_serve.log'
+    return 'serving pid %d from %s' % (P['sim'].pid, directory)
+
+
+def serve_submit(spec, directory=None):
+    """Write a batch spec (from make_batch, or claude_playbook.play_batch's) into the serve directory
+    as `<batch>.spec.json`. The warm process picks it up within 0.5 s and renames it `.spec.done`."""
+    directory = _fwd(directory or P.get('serve') or serve_dir())
+    os.makedirs(directory, exist_ok=True)
+    for r in spec.get('runs', []):
+        errs = validate_run_spec(r)
+        if errs:
+            raise ValueError('run %s: %s' % (r.get('name'), '; '.join(errs)))
+    name = spec.get('batch') or 'batch'
+    spec = dict(spec, out=spec.get('out') or out_dir(name))
+    os.makedirs(spec['out'], exist_ok=True)
+    for stale in ('progress.json', 'done.json'):
+        try:
+            os.remove(spec['out'] + '/' + stale)
+        except OSError:
+            pass
+    path = directory + '/' + name + '.spec.json'
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(spec, f, indent=1)
+    P['name'] = name
+    P['out'] = spec['out']
+    P['spec_path'] = path
+    return 'submitted %s -> %s' % (path, spec['out'])
+
+
+def serve_stop(directory=None):
+    """Drop the `stop` file the served process polls for (a clean exit, unlike stop())."""
+    directory = _fwd(directory or P.get('serve') or serve_dir())
+    os.makedirs(directory, exist_ok=True)
+    with open(directory + '/stop', 'w', encoding='utf-8') as f:
+        f.write('stop\n')
+    return 'stop written to ' + directory
+
+
 def _read_json(path):
     try:
         with open(path, 'r', encoding='utf-8') as f:
@@ -675,7 +777,9 @@ def help():
     return (
         'claude_sim: headless bot-vs-bot batches (docs/sim_harness.md)\n'
         '  presets: kickoff(seed, white, black, n, seconds) corner(seed, defending) wall(seed) goal_restart(seed, seconds)\n'
-        '           press(seed) handoff(seed) custom(**kw); every preset takes referees=0..3 (default 3)\n'
+        '           press(seed) handoff(seed) play(seed, <play>, team) custom(**kw); every preset takes referees=0..3 (default 3)\n'
+        '  coach mode: play(...) stages a Content/Playbook play (see claude_playbook); serve(dir) / serve_submit(spec) /\n'
+        '           serve_stop() keep ONE warm headless process that runs specs dropped into a directory\n'
         '  make_batch(name, [(group, preset|spec)...], repeats, seed, hz, sample_hz) -> spec dict; validate_run_spec(spec) -> [errors]\n'
         '  batch(name, runs, repeats=3, seed=1, hz=30, sample_hz=10, build=False, launch=True, config=DebugGame)\n'
         '      writes Saved/Experiments/sim/<name>/spec.json, optional UBT build (DebugGame editor DLL), launches the -nullrhi process\n'

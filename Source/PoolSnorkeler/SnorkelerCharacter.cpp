@@ -1479,7 +1479,11 @@ void ASnorkelerCharacter::ResolveBodyAssets()
 void ASnorkelerCharacter::FindPoolAndRegisterWater()
 {
 	if (!SnorkelerMovement) { return; }
-	for (TActorIterator<AOlympicPoolActor> It(GetWorld()); It; ++It)
+	// The level has one pool, so only the first hit matters. Written as an if rather than a for
+	// that always returns, because Apple clang promotes -Wunreachable-code-loop-increment to an
+	// error under the engine's -Werror and refuses the loop form.
+	TActorIterator<AOlympicPoolActor> It(GetWorld());
+	if (It)
 	{
 		SnorkelerMovement->SetWaterBounds(It->GetWaterBounds());
 		UE_LOG(LogSnorkeler, Log, TEXT("Registered pool water bounds: %s"), *It->GetWaterBounds().ToString());
@@ -1767,6 +1771,11 @@ void ASnorkelerCharacter::Input_StickCompleted()
 
 void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt)
 {
+	ReleasePuckWithStickRange(bFlickIt, -1.f);
+}
+
+void ASnorkelerCharacter::ReleasePuckWithStickRange(bool bFlickIt, float WantedRange)
+{
 	APuckActor* Held = CarriedPuck.Get();
 	if (!Held || !IsAtPoolBottom())
 	{
@@ -1776,9 +1785,11 @@ void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt)
 	const FVector Dir = GetStickPushDirection();
 	// The puck is a shared actor, so its own BumpDistance / FlickDistance are only fallbacks: how
 	// far this shot goes belongs to whoever is holding the stick, and is passed explicitly here.
+	// A WantedRange >= 0 (an aimed pass) shortens it, never lengthens it.
 	if (bFlickIt)
 	{
-		const float Range = (Skills.FlickDistance > 0.f) ? Skills.FlickDistance : Held->FlickDistance;
+		float Range = (Skills.FlickDistance > 0.f) ? Skills.FlickDistance : Held->FlickDistance;
+		if (WantedRange >= 0.f) { Range = FMath::Clamp(WantedRange, 30.f, Range); }
 		// The apex scales with the range off the shipped pair (25 cm at 122 cm), so a longer flick
 		// arcs higher instead of turning into a flat skimmer.
 		const float Peak = 25.f * Range / 122.f;
@@ -1788,7 +1799,8 @@ void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt)
 	}
 	else
 	{
-		const float Range = (Skills.BumpDistance > 0.f) ? Skills.BumpDistance : Held->BumpDistance;
+		float Range = (Skills.BumpDistance > 0.f) ? Skills.BumpDistance : Held->BumpDistance;
+		if (WantedRange >= 0.f) { Range = FMath::Clamp(WantedRange, 30.f, Range); }
 		Held->Bump(Dir, Range);
 		UE_LOG(LogSnorkeler, Log, TEXT("Bump %.0f cm along %s [%s]"),
 			Range, *Dir.ToCompactString(), *Skills.Name);

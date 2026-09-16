@@ -1,0 +1,3097 @@
+{
+  "$schema_note": "Coach-mode eval test bed. One entry per documented UWH play or scenario, written the way a coach would say it (coach_instruction) plus a staged starting picture (setup) and machine-checkable expectations (expect) in the docs/coach_mode.md vocabulary. Positions use the project's EUwhPosition names: LF CF RF LW C RW LB CB RB FB. Frame: u 0 = own goal line, 1 = the goal we attack; v 0 = attacker's LEFT wall, 1 = RIGHT wall (the top of the wiki diagrams is the left wall). Sources are listed in README.md.",
+  "version": 1,
+  "scenarios": [
+    {
+      "id": "strike-33-flick-right",
+      "name": "3-3 strike: striker flicks forward-right, right side drives",
+      "category": "strike",
+      "sources": [
+        "uwh-wiki-33-diagrams",
+        "uwh-wiki-reaching-the-puck"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Kick-off in the 3-3. CF is the striker and goes straight at the puck. As soon as CF has it, flick it forward and to the right into RF's path. RF and RB both drive diagonally up the right side to take it on. LF holds level on the left as the other option. CB sits on the bottom in the middle behind the puck. LB stays on the surface and breathes.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "cf-first",
+          "by": 4,
+          "when": "player(CF).carrying",
+          "text": "CF wins the strike"
+        },
+        {
+          "id": "flick-right",
+          "by": 7,
+          "when": "event.pass_received(RF)",
+          "text": "the flick reaches RF"
+        },
+        {
+          "id": "right-side",
+          "by": 9,
+          "when": "puck.v > 0.62",
+          "text": "the puck is on the right side of the pool"
+        },
+        {
+          "id": "lb-up",
+          "never": true,
+          "when": "player(LB).down",
+          "until": "t_in_play > 8",
+          "text": "LB stays on the surface through the strike"
+        }
+      ],
+      "notes": "Diagram: FC swims-and-flicks to the right; FR and BR solid arrows diagonally up-right; BC on the bottom on the centre line; BL midwater."
+    },
+    {
+      "id": "strike-231-flick-left",
+      "name": "2-3-1 strike: forward pair, flick forward-left",
+      "category": "strike",
+      "sources": [
+        "uwh-wiki-231-diagrams",
+        "uwh-wiki-231"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "2-3-1 strike. RF and LF go together, RF on the centre line takes the puck and flicks it forward-left for LF to run on to. The two forwards stay within arm's reach of each other and drive as a pair. C follows three metres behind the puck as the safe pass. FB stays deep in the middle. LW and RW stay on the surface until the puck settles, then drop on their own sides behind the puck.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "rf-first",
+          "by": 4,
+          "when": "player(RF).carrying"
+        },
+        {
+          "id": "pair",
+          "by": 8,
+          "when": "player(LF).carrying"
+        },
+        {
+          "id": "pair-close",
+          "never": true,
+          "when": "player(RF).dist_to(LF) > 300",
+          "until": "t_in_play > 10",
+          "text": "the forwards stay within 3 m of each other"
+        },
+        {
+          "id": "fb-deep",
+          "never": true,
+          "when": "player(FB).u > 0.45",
+          "until": "t_in_play > 10"
+        }
+      ]
+    },
+    {
+      "id": "strike-slide-back",
+      "name": "Strike: slide the puck under the body to the trailer",
+      "category": "strike",
+      "sources": [
+        "uwh-wiki-reaching-the-puck",
+        "grissom-strategy"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "On the strike, whoever gets there first does not fight for it. Slide the puck straight back under your body to CB who is right behind you. CB curls to protect it and passes diagonally back-and-out to RB. RB carries it to the right wall.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "first-touch",
+          "by": 4,
+          "when": "puck.carrier is teammate or puck.carrier is me"
+        },
+        {
+          "id": "back-pass",
+          "by": 7,
+          "when": "event.pass_received(CB)"
+        },
+        {
+          "id": "out-pass",
+          "by": 10,
+          "when": "event.pass_received(RB)"
+        },
+        {
+          "id": "wall",
+          "by": 14,
+          "when": "puck.v > 0.85"
+        }
+      ],
+      "notes": "Three carriers in a row; the puck goes backward first (u falls) then outward. Good test of pass_to chaining and of the converter not making the striker 'drive'."
+    },
+    {
+      "id": "strike-lost-block-middle",
+      "name": "Strike lost: block the middle and pinch",
+      "category": "strike",
+      "sources": [
+        "uwh-wiki-reaching-the-puck"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Their striker is faster and will win the puck. CF: get flat on the bottom right in front of him and block the path up the middle, then work for the steal. LF and RF drop in on either side of him for the pinch. Backs hold their line behind. Nobody lets him through the middle.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "opponent_skills": {
+          "CF": {
+            "SwimSpeed": 190,
+            "SprintMultiplier": 1.8
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "they-win",
+          "by": 4,
+          "when": "puck.carrier is opponent"
+        },
+        {
+          "id": "no-middle",
+          "never": true,
+          "when": "puck.carrier is opponent and puck.u < 0.35 and puck.v > 0.3 and puck.v < 0.7",
+          "until": "t_in_play > 12",
+          "text": "their carrier never gets through the middle into our third"
+        },
+        {
+          "id": "steal",
+          "by": 12,
+          "when": "event.steal or puck.carrier is teammate"
+        }
+      ]
+    },
+    {
+      "id": "strike-pair-drive",
+      "name": "Strike: pass to the other forward and drive as a pair",
+      "category": "strike",
+      "sources": [
+        "uwh-wiki-reaching-the-puck"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "CF and RF sprint level with each other. CF takes the puck and immediately passes sideways to RF, then stays with him and swims alongside as support. There is nobody ahead, so those two drive it together and pass between them whenever a defender commits.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "pass",
+          "by": 6,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "together",
+          "never": true,
+          "when": "player(CF).dist_to(RF) > 300",
+          "until": "t_in_play > 12"
+        },
+        {
+          "id": "progress",
+          "by": 14,
+          "when": "puck.u > 0.65"
+        }
+      ]
+    },
+    {
+      "id": "strike-seconn-left",
+      "name": "3-3 strike (SECONN): CF goes left, LB follows on the bottom",
+      "category": "strike",
+      "sources": [
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Line up with CF directly over the puck and LF and RF as close to the middle as they can be. On the tone all three forwards and both outside backs are on the bottom. CF takes the puck and goes to his left. LF and RF get ahead of him for a pass. LB follows the puck on the bottom so CF has a back-pass. RB drops back into support and takes some air.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "five-down",
+          "by": 3,
+          "when": "teammates_down >= 4"
+        },
+        {
+          "id": "cf-left",
+          "by": 7,
+          "when": "player(CF).carrying and puck.v < 0.4"
+        },
+        {
+          "id": "lb-trail",
+          "by": 8,
+          "when": "player(LB).down and player(LB).dist_to(puck) < 350"
+        },
+        {
+          "id": "rb-air",
+          "by": 8,
+          "when": "player(RB).surfaced"
+        }
+      ]
+    },
+    {
+      "id": "equal-puck",
+      "name": "Equal puck: everybody on the surface, CF duck-dives on the signal",
+      "category": "restart",
+      "sources": [
+        "cmas-rules-17.5",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Equal puck at the centre. Everybody starts on the surface on our side of the puck. CF right over the puck, LF and RF a body length behind him either side. Backs closer together than usual, not a full seven, because RB is going to charge. On the signal CF duck-dives straight down onto it; RB drives forward on the bottom to support; CB and LB slide across to re-form the seven behind.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.5
+        },
+        "players": {
+          "CF": {
+            "u": 0.47,
+            "v": 0.5,
+            "down": false
+          },
+          "LF": {
+            "u": 0.44,
+            "v": 0.42,
+            "down": false
+          },
+          "RF": {
+            "u": 0.44,
+            "v": 0.58,
+            "down": false
+          },
+          "RB": {
+            "u": 0.38,
+            "v": 0.58,
+            "down": false
+          },
+          "CB": {
+            "u": 0.35,
+            "v": 0.5,
+            "down": false
+          },
+          "LB": {
+            "u": 0.34,
+            "v": 0.44,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_start": "mirror_surface",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "cf-dive",
+          "by": 2,
+          "when": "player(CF).down"
+        },
+        {
+          "id": "cf-wins",
+          "by": 4,
+          "when": "player(CF).carrying"
+        },
+        {
+          "id": "rb-support",
+          "by": 5,
+          "when": "player(RB).down and player(RB).dist_to(puck) < 300"
+        }
+      ],
+      "notes": "CMAS 17.5: both teams on the surface either side of the referees' line; any player may submerge on the signal. Setup must place everybody at the surface, so this exercises `down: false` placement and a scripted duck-dive."
+    },
+    {
+      "id": "wall-drive-right-33",
+      "name": "3-3 right wall play: drive the wall, pull them on, then switch",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-33",
+        "uwh-wiki-33-diagrams"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Puck is on the right wall in the middle third and RF has it. RF drives it up the wall with his shoulder on the wall. RB is right behind him on the wall and cycles with CB: one engages while the other recovers. CF sits a lane inside, just ahead of the puck, as the off-wall option. LF stays on the surface on the far side ready for the switch. LB stays deep on the surface. Keep it on the wall until the defence is sucked onto it.",
+      "setup": {
+        "puck": {
+          "u": 0.55,
+          "v": 0.95
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.53,
+            "v": 0.95,
+            "down": true
+          },
+          "RB": {
+            "u": 0.45,
+            "v": 0.95,
+            "down": true
+          },
+          "CB": {
+            "u": 0.36,
+            "v": 0.8,
+            "down": true
+          },
+          "CF": {
+            "u": 0.56,
+            "v": 0.82,
+            "down": true
+          },
+          "LF": {
+            "u": 0.58,
+            "v": 0.6,
+            "down": false
+          },
+          "LB": {
+            "u": 0.25,
+            "v": 0.6,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "RB": {
+            "u": 0.62,
+            "v": 0.95,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "on-wall",
+          "by": 8,
+          "when": "puck.u > 0.65 and puck.v > 0.88",
+          "text": "the puck advances along the wall"
+        },
+        {
+          "id": "cf-inside",
+          "never": true,
+          "when": "player(CF).dist_to(puck) > 350",
+          "until": "t_in_play > 8"
+        },
+        {
+          "id": "lf-far",
+          "never": true,
+          "when": "player(LF).v > 0.75",
+          "until": "t_in_play > 8",
+          "text": "LF stays off the wall side"
+        },
+        {
+          "id": "rb-behind",
+          "never": true,
+          "when": "player(RB).u > player(RF).u",
+          "until": "t_in_play > 8"
+        }
+      ]
+    },
+    {
+      "id": "wall-switch-left-33",
+      "name": "3-3 left wall play: contained on the wall, switch play to the right",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-33",
+        "uwh-wiki-33-diagrams"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "LF is driving the left wall and a defender has stopped him. LB is behind on the wall. When LF is stalled: LB curls off the wall into the middle; LF passes back-inside to CF; CF flicks it across to RF, who has dropped in the open water on the right; RF curls and carries up the right side; RB swims up diagonally to support him on the right. Draw them onto the left wall, then play the open side.",
+      "setup": {
+        "puck": {
+          "u": 0.6,
+          "v": 0.04
+        },
+        "carrier": "LF",
+        "players": {
+          "LF": {
+            "u": 0.58,
+            "v": 0.04,
+            "down": true
+          },
+          "LB": {
+            "u": 0.5,
+            "v": 0.04,
+            "down": true
+          },
+          "CB": {
+            "u": 0.44,
+            "v": 0.12,
+            "down": false
+          },
+          "CF": {
+            "u": 0.62,
+            "v": 0.2,
+            "down": true
+          },
+          "RF": {
+            "u": 0.66,
+            "v": 0.4,
+            "down": false
+          },
+          "RB": {
+            "u": 0.32,
+            "v": 0.4,
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "CB": {
+            "u": 0.68,
+            "v": 0.04,
+            "down": true
+          },
+          "RB": {
+            "u": 0.66,
+            "v": 0.12,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "back-inside",
+          "by": 6,
+          "when": "event.pass_received(CF)"
+        },
+        {
+          "id": "across",
+          "by": 10,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "switched",
+          "by": 12,
+          "when": "puck.v > 0.5"
+        },
+        {
+          "id": "no-loss",
+          "never": true,
+          "when": "puck.carrier is opponent",
+          "until": "phase == end"
+        }
+      ]
+    },
+    {
+      "id": "wall-protect-curl",
+      "name": "Protect the puck on the wall until help arrives",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-playing-at-the-wall",
+        "uwh-wiki-standard-curl"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "RF has the puck on the right wall and nobody is with him. Do not push it up the wall on your own. Curl into the wall so your body is between the puck and the middle of the pool and hold it there. When CF arrives a lane inside, pass it to him and go for air.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.96
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.48,
+            "v": 0.96,
+            "down": true
+          },
+          "CF": {
+            "u": 0.35,
+            "v": 0.7,
+            "down": false,
+            "breath": 1.0
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "LB": {
+            "u": 0.56,
+            "v": 0.9,
+            "down": true
+          },
+          "CB": {
+            "u": 0.5,
+            "v": 0.85,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "hold",
+          "never": true,
+          "when": "puck.carrier is opponent",
+          "until": "t_in_play > 6",
+          "text": "possession kept for the first 6 s under a two-man press"
+        },
+        {
+          "id": "no-drive",
+          "never": true,
+          "when": "puck.u > 0.6",
+          "until": "event.pass_received(CF)"
+        },
+        {
+          "id": "handoff",
+          "by": 12,
+          "when": "event.pass_received(CF)"
+        },
+        {
+          "id": "air",
+          "by": 16,
+          "when": "player(RF).surfaced"
+        }
+      ],
+      "sim_gaps": "The curl itself is a body-shape technique; the sim expresses it as carry_to style shield with a hold, i.e. the threat-aware heading scorer with the wall shadow."
+    },
+    {
+      "id": "wall-flick-between",
+      "name": "Advance along the wall: flick between the defender and the wall",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-playing-at-the-wall"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "RB has the puck on the right wall with a defender in front of him and RF is already past the defender further up the wall. RB flicks it along the wall between the defender and the wall to RF. RF takes it on up the wall.",
+      "setup": {
+        "puck": {
+          "u": 0.45,
+          "v": 0.96
+        },
+        "carrier": "RB",
+        "players": {
+          "RB": {
+            "u": 0.43,
+            "v": 0.96,
+            "down": true
+          },
+          "RF": {
+            "u": 0.58,
+            "v": 0.95,
+            "down": true
+          },
+          "CF": {
+            "u": 0.55,
+            "v": 0.8,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "LB": {
+            "u": 0.5,
+            "v": 0.9,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "flick",
+          "by": 4,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "stays-on-wall",
+          "never": true,
+          "when": "puck.v < 0.85",
+          "until": "event.pass_received(RF)"
+        },
+        {
+          "id": "advance",
+          "by": 10,
+          "when": "puck.u > 0.7"
+        }
+      ],
+      "sim_gaps": "A flick over a defender's stick is geometric here: the puck's arc is 25 cm high and nothing blocks it, so the lane-clear check should be off for this play."
+    },
+    {
+      "id": "wall-swim-big-pass",
+      "name": "Swim up the wall a metre off it, big pass into the middle",
+      "category": "wall",
+      "sources": [
+        "wuha-manual-wall-skills"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "RW has the puck near the right wall. Swim it up the wall staying about a metre off it, and when C shows in the middle level with you, big pass into the middle to C. C carries on up the middle.",
+      "setup": {
+        "puck": {
+          "u": 0.4,
+          "v": 0.9
+        },
+        "carrier": "RW",
+        "players": {
+          "RW": {
+            "u": 0.38,
+            "v": 0.9,
+            "down": true
+          },
+          "C": {
+            "u": 0.4,
+            "v": 0.55,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "passive",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "off-wall",
+          "never": true,
+          "when": "puck.v > 0.96",
+          "until": "t_in_play > 6"
+        },
+        {
+          "id": "pass",
+          "by": 8,
+          "when": "event.pass_received(C)"
+        },
+        {
+          "id": "middle",
+          "by": 10,
+          "when": "puck.v > 0.35 and puck.v < 0.65"
+        }
+      ]
+    },
+    {
+      "id": "wall-231-left",
+      "name": "2-3-1 left wall play: wing drives, forward sets the back-pick",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-231-diagrams",
+        "uwh-wiki-231",
+        "uwh-wiki-back-picks"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "Left wall, LW has the puck with a defender in front of him. LW drives the wall. LF gets past the defender and sets up directly behind him facing back toward us, ready to back-pick when the defender curls. C sits inside off the wall as the safe pass. RF drops mid-pool. RW stays wide right for the swing if it stalls. FB behind.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.04
+        },
+        "carrier": "LW",
+        "players": {
+          "LW": {
+            "u": 0.47,
+            "v": 0.04,
+            "down": true
+          },
+          "LF": {
+            "u": 0.62,
+            "v": 0.06,
+            "down": true
+          },
+          "C": {
+            "u": 0.45,
+            "v": 0.15,
+            "down": true
+          },
+          "RF": {
+            "u": 0.55,
+            "v": 0.2,
+            "down": true
+          },
+          "RW": {
+            "u": 0.3,
+            "v": 0.35,
+            "down": false
+          },
+          "FB": {
+            "u": 0.25,
+            "v": 0.2,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "RB": {
+            "u": 0.55,
+            "v": 0.04,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "lf-behind",
+          "by": 4,
+          "when": "player(LF).u > opponent(RB).u and player(LF).dist_to(opponent(RB)) < 200"
+        },
+        {
+          "id": "c-inside",
+          "never": true,
+          "when": "player(C).v < 0.1",
+          "until": "t_in_play > 8"
+        },
+        {
+          "id": "keep-or-win",
+          "by": 12,
+          "when": "puck.u > 0.62 and puck.carrier is teammate or puck.carrier is me"
+        }
+      ]
+    },
+    {
+      "id": "wall-231-right",
+      "name": "2-3-1 right wall play: FR drives, RW trails, C a lane inside",
+      "category": "wall",
+      "sources": [
+        "uwh-wiki-231-diagrams"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "Right wall. FR has the puck against a defender. RW trails him on the wall as the back-pass. C holds a lane inside in the middle. LF gets past the defender and faces back for the back-pick. FB behind on the surface. LW on the surface on the far side.",
+      "setup": {
+        "puck": {
+          "u": 0.55,
+          "v": 0.96
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.53,
+            "v": 0.96,
+            "down": true
+          },
+          "RW": {
+            "u": 0.45,
+            "v": 0.96,
+            "down": true
+          },
+          "C": {
+            "u": 0.5,
+            "v": 0.82,
+            "down": true
+          },
+          "LF": {
+            "u": 0.62,
+            "v": 0.9,
+            "down": true
+          },
+          "FB": {
+            "u": 0.3,
+            "v": 0.9,
+            "down": false
+          },
+          "LW": {
+            "u": 0.35,
+            "v": 0.65,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "LB": {
+            "u": 0.6,
+            "v": 0.96,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "rw-trail",
+          "never": true,
+          "when": "player(RW).u > player(RF).u",
+          "until": "t_in_play > 8"
+        },
+        {
+          "id": "c-lane",
+          "never": true,
+          "when": "player(C).v > 0.9 or player(C).v < 0.6",
+          "until": "t_in_play > 8"
+        },
+        {
+          "id": "progress",
+          "by": 12,
+          "when": "puck.u > 0.68"
+        }
+      ]
+    },
+    {
+      "id": "swing-lateral",
+      "name": "Lateral swing off the wall to the waiting wing",
+      "category": "swing",
+      "sources": [
+        "uwh-wiki-swings"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "The puck is on the right wall with RW and two defenders are on him. LW waits on the bottom in the open water on the left, just outside the play. RW passes it straight across to LW. As soon as LW has it he cuts up the pool hard, no hesitation, because they have not had time to shift across.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.94
+        },
+        "carrier": "RW",
+        "players": {
+          "RW": {
+            "u": 0.48,
+            "v": 0.94,
+            "down": true
+          },
+          "LW": {
+            "u": 0.5,
+            "v": 0.3,
+            "down": true
+          },
+          "C": {
+            "u": 0.42,
+            "v": 0.65,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "LB": {
+            "u": 0.55,
+            "v": 0.94,
+            "down": true
+          },
+          "CB": {
+            "u": 0.5,
+            "v": 0.85,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "swing",
+          "by": 5,
+          "when": "event.pass_received(LW)"
+        },
+        {
+          "id": "cut-up",
+          "by": 10,
+          "when": "player(LW).carrying and player(LW).u > 0.68"
+        },
+        {
+          "id": "no-loss",
+          "never": true,
+          "when": "puck.carrier is opponent",
+          "until": "phase == end"
+        }
+      ]
+    },
+    {
+      "id": "swing-deep",
+      "name": "Deep swing through three players",
+      "category": "swing",
+      "sources": [
+        "uwh-wiki-swings",
+        "uwh-wiki-231"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "Deep swing. RW has it on the right wall and is contained. RW takes two kicks back toward our goal and passes back-and-out to C. C passes straight across, or back-and-across, to FB who is deep in the middle. FB swims it across to the left and up the left side. LW cuts up the left ahead of him. RF stays back near the middle so we are not empty if a forward intercepts.",
+      "setup": {
+        "puck": {
+          "u": 0.55,
+          "v": 0.94
+        },
+        "carrier": "RW",
+        "players": {
+          "RW": {
+            "u": 0.53,
+            "v": 0.94,
+            "down": true
+          },
+          "C": {
+            "u": 0.42,
+            "v": 0.7,
+            "down": true
+          },
+          "FB": {
+            "u": 0.3,
+            "v": 0.45,
+            "down": true
+          },
+          "LW": {
+            "u": 0.45,
+            "v": 0.2,
+            "down": true
+          },
+          "RF": {
+            "u": 0.6,
+            "v": 0.7,
+            "down": true
+          },
+          "LF": {
+            "u": 0.65,
+            "v": 0.4,
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "LB": {
+            "u": 0.6,
+            "v": 0.94,
+            "down": true
+          },
+          "CB": {
+            "u": 0.57,
+            "v": 0.85,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "kick-back",
+          "by": 4,
+          "when": "puck.u < 0.5"
+        },
+        {
+          "id": "first",
+          "by": 6,
+          "when": "event.pass_received(C)"
+        },
+        {
+          "id": "second",
+          "by": 10,
+          "when": "event.pass_received(FB)"
+        },
+        {
+          "id": "left-side",
+          "by": 16,
+          "when": "puck.v < 0.3"
+        },
+        {
+          "id": "cover",
+          "never": true,
+          "when": "player(RF).u > puck.u + 0.15",
+          "until": "t_in_play > 14",
+          "text": "one player stays back to defend"
+        }
+      ]
+    },
+    {
+      "id": "swing-curl-lateral-pinch",
+      "name": "Curl, lateral pass, swim across, pinch on the far side",
+      "category": "swing",
+      "sources": [
+        "uwh-wiki-swings"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "RB has it on the right wall under pressure. RB curls and passes laterally to CB. CB swims the puck across the pool toward the left wall. LF is already on the left and sets up on the far side of their defender so that when CB arrives we pinch him between LF and CB and come out with the puck up the left wall.",
+      "setup": {
+        "puck": {
+          "u": 0.45,
+          "v": 0.94
+        },
+        "carrier": "RB",
+        "players": {
+          "RB": {
+            "u": 0.43,
+            "v": 0.94,
+            "down": true
+          },
+          "CB": {
+            "u": 0.4,
+            "v": 0.7,
+            "down": true
+          },
+          "LF": {
+            "u": 0.55,
+            "v": 0.08,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "LB": {
+            "u": 0.5,
+            "v": 0.92,
+            "down": true
+          },
+          "RF": {
+            "u": 0.5,
+            "v": 0.15,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "lateral",
+          "by": 5,
+          "when": "event.pass_received(CB)"
+        },
+        {
+          "id": "across",
+          "by": 14,
+          "when": "player(CB).carrying and puck.v < 0.25"
+        },
+        {
+          "id": "pinch",
+          "by": 16,
+          "when": "teammates_within(opponent(RF), 200) >= 2"
+        }
+      ]
+    },
+    {
+      "id": "swing-when-stacked",
+      "name": "Drive the wall until it is stacked, then swing",
+      "category": "swing",
+      "sources": [
+        "uwh-wiki-swings",
+        "uwh-wiki-33"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "RF drives the right wall and keeps driving it as long as there is only one defender on him. The moment there are two or more of them on the wall side of the puck, RF passes back to RB and RB swings it across to LF in the open water. If they never stack, just keep going up the wall.",
+      "setup": {
+        "puck": {
+          "u": 0.45,
+          "v": 0.95
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.43,
+            "v": 0.95,
+            "down": true
+          },
+          "RB": {
+            "u": 0.35,
+            "v": 0.9,
+            "down": true
+          },
+          "LF": {
+            "u": 0.5,
+            "v": 0.25,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "scripted",
+        "opponent_players": {
+          "LB": {
+            "u": 0.5,
+            "v": 0.93,
+            "down": true
+          },
+          "CB": {
+            "u": 0.7,
+            "v": 0.6,
+            "down": true,
+            "script": "at t 4 go_to the puck"
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "drive-first",
+          "never": true,
+          "when": "event.pass_sent",
+          "until": "opponents_within(puck, 250) >= 2",
+          "text": "no swing while only one defender is on the wall"
+        },
+        {
+          "id": "swing",
+          "by": 12,
+          "when": "event.pass_received(LF)"
+        }
+      ],
+      "notes": "A condition-triggered phase change: the converter must express the stacked-wall test, not a timer. The second defender arrives at 4 s by script."
+    },
+    {
+      "id": "pinch-2v1",
+      "name": "Pinch: two players either side of their carrier",
+      "category": "tackle",
+      "sources": [
+        "uwh-wiki-pinches",
+        "uwh-wiki-coordinating-tackles"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Their carrier is coming up the middle. CF and RF close on him from either side and get tight, one each side, so he has nowhere to turn. Stay close even if he gets a stick on it. Nobody else joins in: the backs hold their line behind and LF holds his spot.",
+      "setup": {
+        "puck": {
+          "u": 0.55,
+          "v": 0.5
+        },
+        "players": {
+          "CF": {
+            "u": 0.62,
+            "v": 0.42,
+            "down": true
+          },
+          "RF": {
+            "u": 0.62,
+            "v": 0.6,
+            "down": true
+          },
+          "LF": {
+            "u": 0.7,
+            "v": 0.2,
+            "down": true
+          },
+          "CB": {
+            "u": 0.4,
+            "v": 0.5,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_carrier": "CF",
+        "opponent_players": {
+          "CF": {
+            "u": 0.57,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "both-close",
+          "when": "player(CF).dist_to(puck) > 400 or player(RF).dist_to(puck) > 400",
+          "never": true,
+          "until": "event.steal",
+          "after": "t_in_play > 1.5",
+          "text": "CF and RF both stay on their carrier until the puck is won"
+        },
+        {
+          "id": "only-two",
+          "never": true,
+          "when": "teammates_within(puck, 250) > 2",
+          "until": "event.steal",
+          "text": "nobody else piles on"
+        },
+        {
+          "id": "steal",
+          "by": 10,
+          "when": "event.steal"
+        }
+      ]
+    },
+    {
+      "id": "backpick-via-back",
+      "name": "Back forces the curl, forward back-picks",
+      "category": "tackle",
+      "sources": [
+        "uwh-wiki-back-picks",
+        "uwh-wiki-coordinating-tackles"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Their forward is driving the puck straight at CB. CB meets him head-on and makes him curl. RF swims round and sets up directly behind the carrier, facing back toward our goal, and the moment he curls RF takes the puck off his stick and curls away with it.",
+      "setup": {
+        "puck": {
+          "u": 0.4,
+          "v": 0.5
+        },
+        "players": {
+          "CB": {
+            "u": 0.32,
+            "v": 0.5,
+            "down": true
+          },
+          "RF": {
+            "u": 0.5,
+            "v": 0.6,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_carrier": "CF",
+        "opponent_players": {
+          "CF": {
+            "u": 0.42,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "cb-front",
+          "by": 3,
+          "when": "player(CB).dist_to(puck) < 200"
+        },
+        {
+          "id": "rf-behind",
+          "by": 5,
+          "when": "player(RF).dist_to(opponent(CF)) < 200 and player(RF).u > opponent(CF).u",
+          "text": "RF is on the far side of the carrier"
+        },
+        {
+          "id": "steal-by-rf",
+          "by": 10,
+          "when": "player(RF).carrying"
+        }
+      ],
+      "sim_gaps": "The sim has no curl animation for the victim; the back-pick is a steal from behind while the AI carrier turns away from the presser (its shield180 heading). The expectation is only that RF wins it from the far side."
+    },
+    {
+      "id": "two-on-one-attack",
+      "name": "Two on one: commit the defender, pass late",
+      "category": "tackle",
+      "sources": [
+        "wuha-manual-2on1",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Two on one against their last back. CF has the puck and swims straight at the defender to commit him. RF runs level with CF about two metres to his right. CF passes only when the defender is on him, never early. RF accelerates on to the pass and takes it to the goal. Nobody else joins.",
+      "setup": {
+        "puck": {
+          "u": 0.62,
+          "v": 0.45
+        },
+        "carrier": "CF",
+        "players": {
+          "CF": {
+            "u": 0.6,
+            "v": 0.45,
+            "down": true
+          },
+          "RF": {
+            "u": 0.6,
+            "v": 0.6,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "FB": {
+            "u": 0.78,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "opponent_count": 1,
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "not-early",
+          "never": true,
+          "when": "event.pass_sent and threat > 200",
+          "until": "phase == end",
+          "text": "the pass goes when the defender is within 2 m of the puck"
+        },
+        {
+          "id": "pass",
+          "by": 8,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "goal",
+          "by": 16,
+          "when": "event.goal"
+        }
+      ]
+    },
+    {
+      "id": "one-on-two-defence",
+      "name": "One on two: the lone defender",
+      "category": "defence",
+      "sources": [
+        "wuha-manual-2on1"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "CB is our only back and two of them are coming at him. Do not dive at the carrier. Shade toward the receiver so the pass lane is covered, let the carrier come to you, and go for the puck only when he is within a stick length. Success is the puck cleared out behind both attackers or held up for fifteen seconds.",
+      "setup": {
+        "puck": {
+          "u": 0.35,
+          "v": 0.5
+        },
+        "players": {
+          "CB": {
+            "u": 0.2,
+            "v": 0.5,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_carrier": "CF",
+        "opponent_players": {
+          "CF": {
+            "u": 0.62,
+            "v": 0.5,
+            "down": true
+          },
+          "RF": {
+            "u": 0.62,
+            "v": 0.65,
+            "down": true
+          }
+        },
+        "opponent_count": 2,
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "no-goal",
+          "never": true,
+          "when": "event.goal",
+          "until": "t_in_play > 15"
+        },
+        {
+          "id": "lane",
+          "never": true,
+          "when": "player(CB).dist_to(puck) > 400",
+          "until": "t_in_play > 15"
+        },
+        {
+          "id": "outcome",
+          "by": 15,
+          "when": "event.steal or puck.u > 0.5"
+        }
+      ],
+      "notes": "Here 'puck.u > 0.5' is measured in OUR frame, so it means the puck has been pushed back toward their end."
+    },
+    {
+      "id": "attack-goal-seal",
+      "name": "Attacking the goal: three forwards down, seal the exits",
+      "category": "goal-attack",
+      "sources": [
+        "uwh-wiki-attacking-the-goal",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "We have the puck in front of their goal. All three forwards on the bottom until it is in or they clear it. LF and RF camp the two ends of the trough and stop anything being cleared out of the corners; anything that comes their way goes straight back into the middle. CF just muscles it in. RB and CB slide in behind the forwards to clean up. LB stays back as the safety so a clearance is not a breakaway.",
+      "setup": {
+        "puck": {
+          "u": 0.85,
+          "v": 0.5
+        },
+        "carrier": "CF",
+        "players": {
+          "CF": {
+            "u": 0.83,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.88,
+            "v": 0.38,
+            "down": true
+          },
+          "RF": {
+            "u": 0.88,
+            "v": 0.62,
+            "down": true
+          },
+          "CB": {
+            "u": 0.72,
+            "v": 0.45,
+            "down": true
+          },
+          "RB": {
+            "u": 0.72,
+            "v": 0.58,
+            "down": true
+          },
+          "LB": {
+            "u": 0.45,
+            "v": 0.5,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "LB": {
+            "u": 0.9,
+            "v": 0.45,
+            "down": true
+          },
+          "RB": {
+            "u": 0.9,
+            "v": 0.55,
+            "down": true
+          },
+          "CB": {
+            "u": 0.82,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "five-in",
+          "by": 4,
+          "when": "teammates_within(their_goal, 450) >= 4"
+        },
+        {
+          "id": "safety",
+          "never": true,
+          "when": "player(LB).u > 0.6",
+          "until": "event.goal"
+        },
+        {
+          "id": "no-clear",
+          "never": true,
+          "when": "puck.carrier is opponent and puck.u < 0.7",
+          "until": "t_in_play > 15",
+          "text": "they never clear it out of the goal area"
+        },
+        {
+          "id": "goal",
+          "by": 20,
+          "when": "event.goal"
+        }
+      ]
+    },
+    {
+      "id": "advantage-puck-33",
+      "name": "3-3 advantage puck: CB carries then flicks over the line to RF",
+      "category": "restart",
+      "sources": [
+        "uwh-wiki-33-diagrams",
+        "seconn-guide",
+        "cmas-rules-17.6"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Advantage puck in our half. Their two nearest players have to stay three metres back behind the referees' line. CB takes the puck; we have five seconds. CB swims it forward until he meets resistance and only then flicks it over the defenders to RF, who is lined up just ahead of the line with LF and CF beside him. RB trails behind the play. LB stays on the surface near our goal.",
+      "setup": {
+        "puck": {
+          "u": 0.4,
+          "v": 0.55
+        },
+        "players": {
+          "CB": {
+            "u": 0.37,
+            "v": 0.55,
+            "down": true
+          },
+          "LF": {
+            "u": 0.5,
+            "v": 0.45,
+            "down": true
+          },
+          "CF": {
+            "u": 0.5,
+            "v": 0.55,
+            "down": true
+          },
+          "RF": {
+            "u": 0.5,
+            "v": 0.65,
+            "down": true
+          },
+          "RB": {
+            "u": 0.35,
+            "v": 0.7,
+            "down": true
+          },
+          "LB": {
+            "u": 0.2,
+            "v": 0.5,
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_start": "advantage_line",
+        "opponent_players": {
+          "LB": {
+            "u": 0.56,
+            "v": 0.5,
+            "down": true
+          },
+          "CB": {
+            "u": 0.56,
+            "v": 0.6,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "five-seconds",
+          "by": 5,
+          "when": "player(CB).carrying",
+          "text": "possession inside the five-second rule"
+        },
+        {
+          "id": "carry-first",
+          "never": true,
+          "when": "event.pass_sent and threat > 200",
+          "until": "phase == end"
+        },
+        {
+          "id": "over-to-rf",
+          "by": 9,
+          "when": "event.pass_received(RF)"
+        }
+      ]
+    },
+    {
+      "id": "advantage-puck-goal-33",
+      "name": "3-3 advantage puck in front of goal: LB flicks to CF on the goal",
+      "category": "restart",
+      "sources": [
+        "uwh-wiki-33-diagrams"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Advantage puck on the edge of their three-metre arc. LB takes it. LF, CF and RF are already on the goal: LF near post, CF in the middle, RF far post, all on the bottom. LB flicks it straight to CF and CF puts it in. CB backs up LB. RB stays out on the surface as the safety.",
+      "setup": {
+        "puck": {
+          "u": 0.8,
+          "v": 0.45
+        },
+        "players": {
+          "LB": {
+            "u": 0.78,
+            "v": 0.44,
+            "down": true
+          },
+          "CB": {
+            "u": 0.74,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.92,
+            "v": 0.42,
+            "down": true
+          },
+          "CF": {
+            "u": 0.93,
+            "v": 0.5,
+            "down": true
+          },
+          "RF": {
+            "u": 0.92,
+            "v": 0.58,
+            "down": true
+          },
+          "RB": {
+            "u": 0.6,
+            "v": 0.5,
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "CB": {
+            "u": 0.95,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "possession",
+          "by": 5,
+          "when": "player(LB).carrying"
+        },
+        {
+          "id": "flick",
+          "by": 8,
+          "when": "event.pass_received(CF)"
+        },
+        {
+          "id": "goal",
+          "by": 14,
+          "when": "event.goal"
+        }
+      ]
+    },
+    {
+      "id": "advantage-puck-231",
+      "name": "2-3-1 advantage puck: C carries and flicks to LF",
+      "category": "restart",
+      "sources": [
+        "uwh-wiki-231-diagrams"
+      ],
+      "formation": "2-3-1",
+      "tier": "scripted",
+      "coach_instruction": "Advantage puck for us in the middle third. C takes it. LF and RF are on the bottom ahead of the line, LF slightly further up. C carries forward and flicks it up to LF. RW is on the bottom to C's right; LW stays on the surface on the left; FB deep in the middle.",
+      "setup": {
+        "puck": {
+          "u": 0.45,
+          "v": 0.55
+        },
+        "players": {
+          "C": {
+            "u": 0.42,
+            "v": 0.55,
+            "down": true
+          },
+          "LF": {
+            "u": 0.55,
+            "v": 0.5,
+            "down": true
+          },
+          "RF": {
+            "u": 0.52,
+            "v": 0.62,
+            "down": true
+          },
+          "RW": {
+            "u": 0.4,
+            "v": 0.65,
+            "down": true
+          },
+          "LW": {
+            "u": 0.4,
+            "v": 0.4,
+            "down": false
+          },
+          "FB": {
+            "u": 0.25,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "opponents": "static",
+        "opponent_start": "advantage_line",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "possession",
+          "by": 5,
+          "when": "player(C).carrying"
+        },
+        {
+          "id": "flick",
+          "by": 9,
+          "when": "event.pass_received(LF)"
+        },
+        {
+          "id": "lw-up",
+          "never": true,
+          "when": "player(LW).down",
+          "until": "event.pass_received(LF)"
+        }
+      ]
+    },
+    {
+      "id": "disadvantage-puck-33",
+      "name": "3-3 disadvantage puck: forwards line up three metres back and press on possession",
+      "category": "restart",
+      "sources": [
+        "uwh-wiki-33-diagrams"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "They have an advantage puck. Our three forwards line up on the bottom right on the three-metre line, spread across the puck. The instant their player takes possession all three go: CF straight at the carrier, LF and RF at the passing lanes either side. CB and RB form a second line on the bottom behind the forwards. LB stays on the surface.",
+      "setup": {
+        "puck": {
+          "u": 0.55,
+          "v": 0.6
+        },
+        "players": {
+          "LF": {
+            "u": 0.43,
+            "v": 0.5,
+            "down": true
+          },
+          "CF": {
+            "u": 0.43,
+            "v": 0.58,
+            "down": true
+          },
+          "RF": {
+            "u": 0.43,
+            "v": 0.66,
+            "down": true
+          },
+          "CB": {
+            "u": 0.3,
+            "v": 0.5,
+            "down": true
+          },
+          "RB": {
+            "u": 0.33,
+            "v": 0.6,
+            "down": true
+          },
+          "LB": {
+            "u": 0.35,
+            "v": 0.45,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_start": "advantage_taker",
+        "opponent_players": {
+          "CF": {
+            "u": 0.58,
+            "v": 0.62,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "hold-line",
+          "never": true,
+          "when": "player(CF).u > 0.45",
+          "until": "puck.carrier is opponent",
+          "text": "the forwards do not cross the line before possession"
+        },
+        {
+          "id": "press",
+          "by": 3,
+          "when": "puck.carrier is opponent and player(CF).dist_to(puck) < 250",
+          "text": "press within 3 s of their possession"
+        },
+        {
+          "id": "contain",
+          "never": true,
+          "when": "puck.carrier is opponent and puck.u < 0.3",
+          "until": "t_in_play > 12"
+        }
+      ],
+      "notes": "Expectation times here count from the play start; the sim gives the opposing taker the puck at t 1 via the advantage_taker hook (a 1 s delay so the 'hold the line' check has something to hold for)."
+    },
+    {
+      "id": "corner-defend-33",
+      "name": "3-3 defending our corner: contain, cycle, guard the mouth",
+      "category": "corner",
+      "sources": [
+        "uwh-wiki-33-diagrams",
+        "uwh-wiki-defending-the-goal",
+        "willamette-strategy"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "They have the puck in our right corner. RB is on it from the wall side. FC and FR come in from the open water and seal the exits so it stays in the corner. CB cycles behind RB and takes over when RB comes up. LB sits in the goal mouth on the bottom and does not leave it. LF stays on the surface mid-pool as the outlet. Whoever wins it takes it up the wall, never across the front of the goal.",
+      "setup": {
+        "puck": {
+          "u": 0.04,
+          "v": 0.96
+        },
+        "players": {
+          "RB": {
+            "u": 0.07,
+            "v": 0.94,
+            "down": true
+          },
+          "CF": {
+            "u": 0.12,
+            "v": 0.88,
+            "down": true
+          },
+          "RF": {
+            "u": 0.1,
+            "v": 0.8,
+            "down": true
+          },
+          "CB": {
+            "u": 0.08,
+            "v": 0.8,
+            "down": false
+          },
+          "LB": {
+            "u": 0.04,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.35,
+            "v": 0.6,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_carrier": "CF",
+        "opponent_players": {
+          "CF": {
+            "u": 0.06,
+            "v": 0.96,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "contain",
+          "never": true,
+          "when": "puck.carrier is opponent and puck.dist_to(own_goal) < 300",
+          "until": "t_in_play > 15",
+          "text": "the puck never reaches our three-metre arc while they have it"
+        },
+        {
+          "id": "no-goal",
+          "never": true,
+          "when": "event.goal",
+          "until": "t_in_play > 15"
+        },
+        {
+          "id": "lb-mouth",
+          "never": true,
+          "when": "player(LB).dist_to(own_goal) > 250",
+          "until": "t_in_play > 15"
+        },
+        {
+          "id": "win-up-wall",
+          "by": 15,
+          "when": "puck.carrier is teammate or puck.carrier is me"
+        }
+      ]
+    },
+    {
+      "id": "corner-attack-33",
+      "name": "3-3 attacking corner: flick up the end wall to the goal",
+      "category": "corner",
+      "sources": [
+        "uwh-wiki-33-diagrams"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "We have the puck in their right corner, RF on it. Flick it straight up the end wall to CF, who is waiting on the wall between the corner and the goal. CF flicks it on up the wall to LF at the near post, and LF turns it in. RB backs up RF, CB holds behind the play, LB stays on the surface.",
+      "setup": {
+        "puck": {
+          "u": 0.97,
+          "v": 0.97
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.95,
+            "v": 0.96,
+            "down": true
+          },
+          "CF": {
+            "u": 0.96,
+            "v": 0.78,
+            "down": true
+          },
+          "LF": {
+            "u": 0.96,
+            "v": 0.62,
+            "down": false
+          },
+          "RB": {
+            "u": 0.85,
+            "v": 0.94,
+            "down": true
+          },
+          "CB": {
+            "u": 0.7,
+            "v": 0.8,
+            "down": true
+          },
+          "LB": {
+            "u": 0.6,
+            "v": 0.55,
+            "down": false
+          }
+        },
+        "opponents": "static",
+        "opponent_players": {
+          "LB": {
+            "u": 0.97,
+            "v": 0.88,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "first",
+          "by": 5,
+          "when": "event.pass_received(CF)"
+        },
+        {
+          "id": "second",
+          "by": 9,
+          "when": "event.pass_received(LF)"
+        },
+        {
+          "id": "goal",
+          "by": 15,
+          "when": "event.goal"
+        }
+      ]
+    },
+    {
+      "id": "corner-exit-45",
+      "name": "Corner exit at 45 degrees to the back in front of the goal",
+      "category": "corner",
+      "sources": [
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "The puck is in their left corner and only LF goes in for it; nobody else. LF brings it out at 45 degrees away from the corner and passes to CB, who is waiting on the bottom right in front of the goal. CB shoots. All three forwards and RB follow the shot in so it cannot be cleared off the edge of the trough.",
+      "setup": {
+        "puck": {
+          "u": 0.97,
+          "v": 0.04
+        },
+        "players": {
+          "LF": {
+            "u": 0.9,
+            "v": 0.1,
+            "down": true
+          },
+          "CB": {
+            "u": 0.82,
+            "v": 0.45,
+            "down": true
+          },
+          "CF": {
+            "u": 0.8,
+            "v": 0.35,
+            "down": true
+          },
+          "RF": {
+            "u": 0.8,
+            "v": 0.6,
+            "down": true
+          },
+          "RB": {
+            "u": 0.72,
+            "v": 0.55,
+            "down": false
+          },
+          "LB": {
+            "u": 0.5,
+            "v": 0.5,
+            "down": false
+          }
+        },
+        "opponents": "passive",
+        "breath": "generous",
+        "opponent_players": {
+          "CB": {
+            "u": 0.95,
+            "v": 0.5,
+            "down": true
+          },
+          "LB": {
+            "u": 0.92,
+            "v": 0.3,
+            "down": true
+          },
+          "RB": {
+            "u": 0.92,
+            "v": 0.7,
+            "down": true
+          }
+        }
+      },
+      "expect": [
+        {
+          "id": "only-lf",
+          "never": true,
+          "when": "teammates_within(their_corner_left, 250) > 1",
+          "until": "event.pass_received(CB)"
+        },
+        {
+          "id": "out-45",
+          "by": 8,
+          "when": "event.pass_received(CB)"
+        },
+        {
+          "id": "follow",
+          "by": 12,
+          "when": "teammates_within(their_goal, 400) >= 4"
+        },
+        {
+          "id": "goal",
+          "by": 16,
+          "when": "event.goal"
+        }
+      ]
+    },
+    {
+      "id": "penalty-shot",
+      "name": "Penalty shot: two attackers versus one defender on the wall",
+      "category": "restart",
+      "sources": [
+        "cmas-rules-17.8",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Penalty shot. Puck on the spot three metres in front of their goal. CF and RB take it, both start on the surface behind the puck. Their one defender starts on the surface at the middle of the end wall with a hand on it. On the signal CF dives and takes possession inside five seconds; RB drops in beside him. Keep it in the penalty area, work it side to side, and put it in before he can push it out over the six-metre line.",
+      "setup": {
+        "puck": {
+          "u": 0.88,
+          "v": 0.5
+        },
+        "roster": [
+          "CF",
+          "RB"
+        ],
+        "players": {
+          "CF": {
+            "u": 0.82,
+            "v": 0.47,
+            "down": false
+          },
+          "RB": {
+            "u": 0.82,
+            "v": 0.55,
+            "down": false
+          }
+        },
+        "opponents": "scripted",
+        "opponent_count": 1,
+        "opponent_players": {
+          "CB": {
+            "u": 0.99,
+            "v": 0.5,
+            "down": false,
+            "script": "hold the end wall until puck.carrier is opponent (for them: until an attacker has it), then defend the goal and push the puck out past u 0.76"
+          }
+        },
+        "breath": "real",
+        "referees": 2
+      },
+      "expect": [
+        {
+          "id": "possession",
+          "by": 5,
+          "when": "player(CF).carrying"
+        },
+        {
+          "id": "wall-hold",
+          "never": true,
+          "when": "opponent(CB).dist_to(their_goal) > 150",
+          "until": "player(CF).carrying"
+        },
+        {
+          "id": "decided",
+          "by": 25,
+          "when": "event.goal or puck.u < 0.76",
+          "text": "goal, or the puck out of the penalty area"
+        }
+      ],
+      "notes": "Roster of two plus one opponent: tests partial rosters on both sides, surface placement, and a scripted opponent with a wall-hold condition."
+    },
+    {
+      "id": "defensive-third-wall",
+      "name": "Zone rule: in our defensive third, straight to the nearest wall",
+      "category": "zone",
+      "sources": [
+        "willamette-strategy",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Any time one of us gets the puck in our own third: take it straight to the nearest side wall. Do not curl, do not hang on to it, do not pass across the middle, and never bring it in front of our own goal. Once it is on the wall, angle it up the wall quickly before it gets stuck in the corner.",
+      "setup": {
+        "puck": {
+          "u": 0.2,
+          "v": 0.6
+        },
+        "carrier": "CB",
+        "players": {
+          "CB": {
+            "u": 0.18,
+            "v": 0.6,
+            "down": true
+          },
+          "RB": {
+            "u": 0.15,
+            "v": 0.75,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "CF": {
+            "u": 0.3,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.32,
+            "v": 0.65,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "to-wall",
+          "by": 7,
+          "when": "puck.v > 0.88",
+          "text": "the puck reaches the near wall"
+        },
+        {
+          "id": "not-middle",
+          "never": true,
+          "when": "puck.carrier is teammate and puck.u < 0.33 and puck.v < 0.55",
+          "until": "puck.v > 0.88",
+          "text": "the clearance goes to the near (right) wall, never back across the middle"
+        },
+        {
+          "id": "never-goal-mouth",
+          "never": true,
+          "when": "puck.dist_to(own_goal) < 300 and puck.carrier is teammate",
+          "until": "phase == end"
+        },
+        {
+          "id": "up-the-wall",
+          "by": 14,
+          "when": "puck.u > 0.4"
+        }
+      ],
+      "notes": "Nearest wall from v 0.6 is the right wall. A Tier-1-plus rule: it applies whoever the carrier is, so the converter should write it for '*' with a zone condition rather than for CB alone."
+    },
+    {
+      "id": "centre-third-swing",
+      "name": "Zone rule: in the centre third, off the wall and swing to the far side",
+      "category": "zone",
+      "sources": [
+        "willamette-strategy"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "When the puck crosses into the middle third on the wall, bring it off the wall and swing it to the far side into open water. RB carries off the wall, passes to CB in the middle, CB passes on to LF on the far side, and LF attacks.",
+      "setup": {
+        "puck": {
+          "u": 0.36,
+          "v": 0.95
+        },
+        "carrier": "RB",
+        "players": {
+          "RB": {
+            "u": 0.34,
+            "v": 0.95,
+            "down": true
+          },
+          "CB": {
+            "u": 0.35,
+            "v": 0.6,
+            "down": true
+          },
+          "LF": {
+            "u": 0.5,
+            "v": 0.2,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "passive",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "off-wall",
+          "by": 5,
+          "when": "puck.v < 0.85"
+        },
+        {
+          "id": "middle",
+          "by": 9,
+          "when": "event.pass_received(CB)"
+        },
+        {
+          "id": "far-side",
+          "by": 14,
+          "when": "event.pass_received(LF)"
+        },
+        {
+          "id": "attack",
+          "by": 20,
+          "when": "puck.u > 0.7"
+        }
+      ]
+    },
+    {
+      "id": "offensive-third-wide-front",
+      "name": "Zone rule: attack the wide front of the goal, stay out of their corners",
+      "category": "zone",
+      "sources": [
+        "willamette-strategy",
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "In their third we score from the wide front of the goal, not from the corners. CF has it on the right side: turn in toward the goal and attack the front of it. RF and LF spread across the front. If it does go into a corner, only the forward on that side goes in after it and everybody else holds their shape.",
+      "setup": {
+        "puck": {
+          "u": 0.72,
+          "v": 0.85
+        },
+        "carrier": "CF",
+        "players": {
+          "CF": {
+            "u": 0.7,
+            "v": 0.85,
+            "down": true
+          },
+          "RF": {
+            "u": 0.78,
+            "v": 0.7,
+            "down": true
+          },
+          "LF": {
+            "u": 0.8,
+            "v": 0.35,
+            "down": true
+          },
+          "CB": {
+            "u": 0.6,
+            "v": 0.6,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "CB": {
+            "u": 0.9,
+            "v": 0.6,
+            "down": true
+          },
+          "LB": {
+            "u": 0.88,
+            "v": 0.45,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "turn-in",
+          "by": 6,
+          "when": "puck.v < 0.72 and puck.u > 0.78"
+        },
+        {
+          "id": "no-corner",
+          "never": true,
+          "when": "puck.carrier is teammate and puck.dist_to(their_corner_right) < 250",
+          "until": "phase == end"
+        },
+        {
+          "id": "shot",
+          "by": 16,
+          "when": "event.goal or puck.dist_to(their_goal) < 200"
+        }
+      ]
+    },
+    {
+      "id": "seven-back-cycle",
+      "name": "Backs in a seven: strong-side down, centre and weak on the surface in line",
+      "category": "formation",
+      "sources": [
+        "seconn-guide",
+        "uwh-wiki-defending-the-goal"
+      ],
+      "formation": "3-3",
+      "tier": "formation",
+      "coach_instruction": "Backs line up in a seven. The strong-side back, the one on the puck's side, is on the bottom on the puck. The centre back is on the surface between him and the middle of our goal. The weak-side back is on the surface in a straight line between the centre back and the goal, deeper. When the strong back surfaces the centre back drops straight into his spot and the strong back slides into the centre spot. If the puck swings sides, the weak back goes down first into the play and the centre back goes in behind him.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.85
+        },
+        "opponent_carrier": "CF",
+        "opponents": "default",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "one-down",
+          "never": true,
+          "when": "not (player(RB).down or player(CB).down or player(LB).down)",
+          "until": "t_in_play > 30",
+          "text": "a back is always on the bottom"
+        },
+        {
+          "id": "strong-down",
+          "by": 3,
+          "when": "player(RB).down and player(RB).dist_to(puck) < 350"
+        },
+        {
+          "id": "line",
+          "never": true,
+          "when": "player(LB).u > player(CB).u",
+          "until": "t_in_play > 30",
+          "text": "the weak back stays deeper than the centre back"
+        },
+        {
+          "id": "relief",
+          "by": 30,
+          "when": "player(CB).down and player(RB).surfaced",
+          "text": "the centre back has taken over at least once"
+        }
+      ],
+      "notes": "Tier 1 with a cycling rule: the converter should emit a formation override (backs deeper and in a diagonal line) plus a breathing rule, not a phase script. The built-in bStrongSideCycles flag on CB/RB is the seam."
+    },
+    {
+      "id": "defensive-stand",
+      "name": "Defensive stand: everybody down when they push",
+      "category": "defence",
+      "sources": [
+        "uwh-wiki-defensive-stand"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "When they start a hard push at our goal everybody comes down. Forwards come back to the play, still on the goal side of the puck, and back-pick and get in the passing lanes. All three backs down between the puck and the goal, one on each attacker. We must have at least as many down as they do.",
+      "setup": {
+        "puck": {
+          "u": 0.4,
+          "v": 0.5
+        },
+        "opponent_carrier": "CF",
+        "players": {
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "CF": {
+            "u": 0.42,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.4,
+            "v": 0.35,
+            "down": true
+          },
+          "RF": {
+            "u": 0.4,
+            "v": 0.65,
+            "down": true
+          },
+          "CB": {
+            "u": 0.55,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "match-numbers",
+          "by": 5,
+          "when": "teammates_down >= 4"
+        },
+        {
+          "id": "backs-goalside",
+          "never": true,
+          "when": "player(CB).u > puck.u",
+          "until": "t_in_play > 12"
+        },
+        {
+          "id": "no-goal",
+          "never": true,
+          "when": "event.goal",
+          "until": "t_in_play > 20"
+        }
+      ]
+    },
+    {
+      "id": "offensive-push",
+      "name": "Offensive push: forward flick, three teammates dive to support",
+      "category": "attack",
+      "sources": [
+        "uwh-wiki-offensive-push"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "CB has just won it in our half and flicks it past their forward to CF who has space in front of him. CF drives hard toward their goal. As soon as that pass goes, LF, RF and RB dive and come with him so the push has numbers. LB stays up.",
+      "setup": {
+        "puck": {
+          "u": 0.35,
+          "v": 0.5
+        },
+        "carrier": "CB",
+        "players": {
+          "CB": {
+            "u": 0.33,
+            "v": 0.5,
+            "down": true
+          },
+          "CF": {
+            "u": 0.5,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.45,
+            "v": 0.3,
+            "down": false
+          },
+          "RF": {
+            "u": 0.45,
+            "v": 0.7,
+            "down": false
+          },
+          "RB": {
+            "u": 0.3,
+            "v": 0.65,
+            "down": false
+          },
+          "LB": {
+            "u": 0.2,
+            "v": 0.4,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "RF": {
+            "u": 0.42,
+            "v": 0.5,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "flick",
+          "by": 5,
+          "when": "event.pass_received(CF)"
+        },
+        {
+          "id": "support",
+          "by": 10,
+          "when": "teammates_down >= 4"
+        },
+        {
+          "id": "progress",
+          "by": 16,
+          "when": "puck.u > 0.75"
+        },
+        {
+          "id": "lb-up",
+          "never": true,
+          "when": "player(LB).down",
+          "until": "t_in_play > 16"
+        }
+      ]
+    },
+    {
+      "id": "breakaway-cover",
+      "name": "Breakaway: the backs follow within five metres",
+      "category": "attack",
+      "sources": [
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "RF has a breakaway up the right. The backs do not watch it: CB and RB follow on the surface and stay within five metres of the puck the whole way so that if he loses it there is no gap for them to push through. LB stays home.",
+      "setup": {
+        "puck": {
+          "u": 0.5,
+          "v": 0.8
+        },
+        "carrier": "RF",
+        "players": {
+          "RF": {
+            "u": 0.48,
+            "v": 0.8,
+            "down": true
+          },
+          "CB": {
+            "u": 0.4,
+            "v": 0.6,
+            "down": false
+          },
+          "RB": {
+            "u": 0.4,
+            "v": 0.8,
+            "down": false
+          },
+          "LB": {
+            "u": 0.15,
+            "v": 0.5,
+            "down": false
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "passive",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "drive",
+          "by": 10,
+          "when": "puck.u > 0.8"
+        },
+        {
+          "id": "cb-close",
+          "never": true,
+          "when": "player(CB).dist_to(puck) > 500",
+          "until": "puck.u > 0.8"
+        },
+        {
+          "id": "rb-close",
+          "never": true,
+          "when": "player(RB).dist_to(puck) > 500",
+          "until": "puck.u > 0.8"
+        },
+        {
+          "id": "lb-home",
+          "never": true,
+          "when": "player(LB).u > 0.35",
+          "until": "phase == end"
+        }
+      ]
+    },
+    {
+      "id": "transition-set-play",
+      "name": "Set play: back clears to the wall, shoots through to the forwards, forwards dig and finish",
+      "category": "attack",
+      "sources": [
+        "seconn-guide"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Our set play from the defensive zone. One: RB clears to the right wall and swims it up to their first defender, draws him in, and shoots the puck straight through him to CF. Two: CF and RF are both down and tight on that defender; whoever gets a stick on it chips it forward while the other digs. Three: if it comes back under the defender, RB has cycled in behind and pops it back up to the forwards. Four: when a forward breaks free, the other forward swims ahead for the lead pass, never a lateral one. Five: when the carrier runs out of air, LF, who has been on the surface, drops ahead of him and takes the pass on to the goal. Six: CB and RB slide in behind the forwards at the goal to clean up.",
+      "setup": {
+        "puck": {
+          "u": 0.15,
+          "v": 0.6
+        },
+        "carrier": "RB",
+        "players": {
+          "RB": {
+            "u": 0.13,
+            "v": 0.6,
+            "down": true
+          },
+          "CF": {
+            "u": 0.3,
+            "v": 0.85,
+            "down": true
+          },
+          "RF": {
+            "u": 0.32,
+            "v": 0.95,
+            "down": true
+          },
+          "LF": {
+            "u": 0.5,
+            "v": 0.6,
+            "down": false
+          },
+          "CB": {
+            "u": 0.2,
+            "v": 0.5,
+            "down": false
+          },
+          "LB": {
+            "u": 0.1,
+            "v": 0.4,
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "LB": {
+            "u": 0.4,
+            "v": 0.9,
+            "down": true
+          },
+          "CB": {
+            "u": 0.65,
+            "v": 0.6,
+            "down": true
+          }
+        },
+        "breath": "real",
+        "seconds": 55
+      },
+      "expect": [
+        {
+          "id": "wall",
+          "by": 5,
+          "when": "puck.v > 0.85"
+        },
+        {
+          "id": "through",
+          "by": 12,
+          "when": "event.pass_received(CF) or event.pass_received(RF)"
+        },
+        {
+          "id": "lead-pass",
+          "never": true,
+          "when": "event.pass_sent and puck.v_delta_abs > puck.u_delta_abs",
+          "until": "phase == end",
+          "text": "no lateral passes"
+        },
+        {
+          "id": "lf-drops",
+          "by": 30,
+          "when": "player(LF).down and player(LF).u > 0.6"
+        },
+        {
+          "id": "goal",
+          "by": 45,
+          "when": "event.goal"
+        }
+      ],
+      "notes": "Six phases with breath as the trigger for phase five. Deliberately hard: the longest documented multi-phase play found, and it uses real breath rules so the 'runs out of air' trigger is real. The lateral-pass check needs a pass-direction sensor; if the vocabulary has none, drop that expectation rather than fake it."
+    },
+    {
+      "id": "formation-231-shape",
+      "name": "2-3-1 shape: forwards together ahead, wings behind the puck, centre off the wall, full back deep",
+      "category": "formation",
+      "sources": [
+        "uwh-wiki-231",
+        "rumblefish-231"
+      ],
+      "formation": "2-3-1",
+      "tier": "formation",
+      "coach_instruction": "Play a 2-3-1. The two forwards stay ahead of the puck within arm's reach of each other and never swap sides. Both wings stay behind the puck on their own sides; the strong-side wing drives the puck, the weak-side wing sits off the far wall for the swing. C holds the middle channel, off the wall, always a passing option. FB stays behind everything and fills gaps. Four of us within reach of the puck at all times.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "forwards-ahead",
+          "never": true,
+          "when": "player(LF).u < puck.u - 0.05 and player(RF).u < puck.u - 0.05",
+          "until": "t_in_play > 40",
+          "text": "at least one forward is ahead of the puck"
+        },
+        {
+          "id": "wings-behind",
+          "never": true,
+          "when": "player(LW).u > puck.u + 0.1 and player(RW).u > puck.u + 0.1",
+          "until": "t_in_play > 40"
+        },
+        {
+          "id": "c-off-wall",
+          "never": true,
+          "when": "player(C).v < 0.12 or player(C).v > 0.88",
+          "until": "t_in_play > 40"
+        },
+        {
+          "id": "fb-deep",
+          "never": true,
+          "when": "player(FB).u > puck.u",
+          "until": "t_in_play > 40"
+        }
+      ],
+      "notes": "Tier 1: the converter should emit a formation override on the built-in 2-3-1 table, not a script. Measured over 40 s of normal play against the default AI."
+    },
+    {
+      "id": "formation-2121-box",
+      "name": "New Zealand 2-1-2-1 box: two forwards, centre, two half backs, full back",
+      "category": "formation",
+      "sources": [
+        "uwh-wiki-2121",
+        "wuha-manual-2121"
+      ],
+      "formation": "custom",
+      "tier": "formation",
+      "coach_instruction": "We play the box, 2-1-2-1. Two forwards ahead of the puck working as a pair. One centre behind the puck in the middle, off the wall, always the passing option. Two half backs: the strong-side half back drives the puck up the wall, the weak-side half back sits deeper behind the full back's line as the last man. One full back holding the middle behind the centre, never committing to the wall, the swing option for the half backs. Support is always behind the puck at 45 degrees.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "six-positions",
+          "by": 1,
+          "when": "formation_override.positions == 6",
+          "text": "the override defines all six positions"
+        },
+        {
+          "id": "fb-middle",
+          "never": true,
+          "when": "player(FB).v < 0.25 or player(FB).v > 0.75",
+          "until": "t_in_play > 40"
+        },
+        {
+          "id": "support-behind",
+          "never": true,
+          "when": "teammates_within(puck, 400) == 0 and puck.carrier is teammate",
+          "until": "t_in_play > 40",
+          "text": "the carrier always has support within 4 m"
+        }
+      ],
+      "notes": "The sim has no built-in 2-1-2-1 table, so this is the test that the override can define a formation the engine does not ship: the converter must map the six roles onto the available position names (e.g. LF RF | C | LB RB | FB) and supply all three slot tables per position."
+    },
+    {
+      "id": "formation-222-middle",
+      "name": "2-2-2 open-water shape: play through the middle, one back in and one back out",
+      "category": "formation",
+      "sources": [
+        "uwh-wiki-222",
+        "wuha-manual-222"
+      ],
+      "formation": "2-2-2",
+      "tier": "formation",
+      "coach_instruction": "2-2-2, and we play through the middle of the pool, not the walls. Forwards work as a pair with one controlling the puck and the other disrupting. Wings stay behind the puck and funnel anything on the wall back into the middle. Backs hold the centre behind the puck, and there is always one back in the play and one back out on the surface. Wall play gets brought back inside.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "default",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "middle-play",
+          "by": 40,
+          "when": "puck.middle_fraction > 0.5",
+          "text": "the puck spends more than half its time in the middle 60% of the width"
+        },
+        {
+          "id": "one-back-out",
+          "never": true,
+          "when": "player(LB).down and player(RB).down",
+          "until": "t_in_play > 40"
+        },
+        {
+          "id": "one-back-in",
+          "never": true,
+          "when": "player(LB).surfaced and player(RB).surfaced",
+          "until": "t_in_play > 40"
+        }
+      ],
+      "notes": "middle_fraction is an aggregate the harness computes over the run, not a per-tick sensor; the converter should turn 'play through the middle' into slot tables with small Side values and a wall-avoid carry style."
+    },
+    {
+      "id": "penalty-box-five",
+      "name": "Playing with five: a back is in the box, pull a forward",
+      "category": "formation",
+      "sources": [
+        "uwh-wiki-penalty-box"
+      ],
+      "formation": "3-3",
+      "tier": "formation",
+      "coach_instruction": "RB is in the penalty box for two minutes. We play with five: drop RF, so it is two forwards and three backs. Forwards stay tighter to the backs than usual and we do not push; keep possession, work the wall by the sub box, and kill the two minutes without giving up a breakaway.",
+      "setup": {
+        "kickoff": true,
+        "roster": [
+          "LF",
+          "CF",
+          "LB",
+          "CB",
+          "RB"
+        ],
+        "opponents": "default",
+        "breath": "real",
+        "seconds": 60
+      },
+      "expect": [
+        {
+          "id": "five",
+          "by": 1,
+          "when": "teammates_count == 5"
+        },
+        {
+          "id": "no-goal-against",
+          "never": true,
+          "when": "event.goal_against",
+          "until": "t_in_play > 60"
+        },
+        {
+          "id": "possession",
+          "by": 60,
+          "when": "possession_fraction > 0.4"
+        }
+      ],
+      "notes": "Roster of five on our side, six on theirs. Tests position dealing with a short roster and the conservative carry style; possession_fraction is a run aggregate."
+    },
+    {
+      "id": "strike-wall-drive-corridor",
+      "name": "Grissom: move the puck to one side and advance it up the wall in a two-metre corridor",
+      "category": "wall",
+      "sources": [
+        "grissom-strategy"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "After the strike we move the puck to the right side and take it up the wall. CF turns right off the strike and passes to RF. From there the puck stays in a corridor about two metres wide along the right wall: RF, RB and CF pass it between them up that corridor, never back into the middle, until we reach their third.",
+      "setup": {
+        "kickoff": true,
+        "opponents": "passive",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "to-right",
+          "by": 8,
+          "when": "puck.v > 0.85"
+        },
+        {
+          "id": "corridor",
+          "never": true,
+          "when": "puck.v < 0.82",
+          "until": "puck.u > 0.66",
+          "text": "the puck stays in the two-metre corridor once it is on the wall",
+          "after": "puck.v > 0.85"
+        },
+        {
+          "id": "their-third",
+          "by": 25,
+          "when": "puck.u > 0.66"
+        },
+        {
+          "id": "passes",
+          "by": 25,
+          "when": "pass_count >= 2"
+        }
+      ]
+    },
+    {
+      "id": "swing-mid-pool-swim",
+      "name": "Swing by swimming: push off the wall, carry to the middle, then pass",
+      "category": "swing",
+      "sources": [
+        "uwh-wiki-swings",
+        "wuha-manual-wall-skills"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "Instead of passing off the wall, LB pushes off the left wall with the puck and swims it out to the middle of the pool. Once he is in the middle he passes to RF on the right side and RF attacks up the right.",
+      "setup": {
+        "puck": {
+          "u": 0.4,
+          "v": 0.05
+        },
+        "carrier": "LB",
+        "players": {
+          "LB": {
+            "u": 0.38,
+            "v": 0.05,
+            "down": true
+          },
+          "RF": {
+            "u": 0.5,
+            "v": 0.8,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "passive",
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "carry-to-middle",
+          "by": 8,
+          "when": "player(LB).carrying and puck.v > 0.4"
+        },
+        {
+          "id": "no-early-pass",
+          "never": true,
+          "when": "event.pass_sent",
+          "until": "puck.v > 0.4"
+        },
+        {
+          "id": "pass",
+          "by": 12,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "attack",
+          "by": 20,
+          "when": "puck.u > 0.7"
+        }
+      ]
+    },
+    {
+      "id": "defend-goal-drive-to-corner",
+      "name": "Defending the goal: win it and drive to the corner, not the middle",
+      "category": "defence",
+      "sources": [
+        "uwh-wiki-defending-the-goal"
+      ],
+      "formation": "3-3",
+      "tier": "scripted",
+      "coach_instruction": "They are on our goal. CB wins the puck in front of the goal. Do not drive it into the middle where they can swarm it; take it out toward the near corner along the end wall where it is easier to defend, and hand it up the side wall to RF. LB and RB cycle behind CB so somebody is always between the puck and the goal.",
+      "setup": {
+        "puck": {
+          "u": 0.08,
+          "v": 0.5
+        },
+        "carrier": "CB",
+        "players": {
+          "CB": {
+            "u": 0.06,
+            "v": 0.5,
+            "down": true
+          },
+          "LB": {
+            "u": 0.05,
+            "v": 0.4,
+            "down": true
+          },
+          "RB": {
+            "u": 0.05,
+            "v": 0.6,
+            "down": false
+          },
+          "RF": {
+            "u": 0.2,
+            "v": 0.9,
+            "down": true
+          },
+          "*": {
+            "down": false
+          }
+        },
+        "opponents": "default",
+        "opponent_players": {
+          "CF": {
+            "u": 0.12,
+            "v": 0.5,
+            "down": true
+          },
+          "LF": {
+            "u": 0.14,
+            "v": 0.4,
+            "down": true
+          },
+          "RF": {
+            "u": 0.14,
+            "v": 0.6,
+            "down": true
+          }
+        },
+        "breath": "generous"
+      },
+      "expect": [
+        {
+          "id": "to-corner",
+          "by": 8,
+          "when": "puck.v > 0.85"
+        },
+        {
+          "id": "not-middle",
+          "never": true,
+          "when": "puck.carrier is teammate and puck.u > 0.15 and puck.v > 0.35 and puck.v < 0.65",
+          "until": "puck.v > 0.85"
+        },
+        {
+          "id": "up-side",
+          "by": 16,
+          "when": "event.pass_received(RF)"
+        },
+        {
+          "id": "no-goal",
+          "never": true,
+          "when": "event.goal_against",
+          "until": "t_in_play > 16"
+        }
+      ]
+    },
+    {
+      "id": "backs-cycle-goal-line",
+      "name": "Backs cycle: surfacing back drops in behind the engaged back",
+      "category": "defence",
+      "sources": [
+        "uwh-wiki-defending-the-goal",
+        "uwh-wiki-33"
+      ],
+      "formation": "3-3",
+      "tier": "formation",
+      "coach_instruction": "Backs: whenever one of you surfaces, you come back down behind the back who is engaged on the puck, so every dive puts you between the puck and the goal. Never two backs in the same contest. Forwards just go to the puck and try to steal it.",
+      "setup": {
+        "puck": {
+          "u": 0.35,
+          "v": 0.6
+        },
+        "opponent_carrier": "CF",
+        "opponents": "default",
+        "breath": "real"
+      },
+      "expect": [
+        {
+          "id": "always-goalside",
+          "never": true,
+          "when": "not any_teammate_between(puck, own_goal)",
+          "until": "t_in_play > 40",
+          "text": "there is always a back between the puck and our goal"
+        },
+        {
+          "id": "no-double",
+          "never": true,
+          "when": "backs_within(puck, 150) >= 2",
+          "until": "t_in_play > 40"
+        }
+      ],
+      "notes": "Needs two aggregate sensors (any_teammate_between, backs_within). If they are not in the vocabulary, the converter should approximate with the existing DesiredDown / cycle flags and the eval should mark them 'unexpressible' rather than fail."
+    }
+  ]
+}
