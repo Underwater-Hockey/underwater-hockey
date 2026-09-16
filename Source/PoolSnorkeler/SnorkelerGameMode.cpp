@@ -1018,6 +1018,9 @@ void ASnorkelerGameMode::ScoreGoal(EUwhTeam ScoringTeam)
 	// The water referee's STOP is a hand signal to the chief referee on the deck; the chief referee is
 	// the one who makes it audible under water, a moment later.
 	SoundSignal(EUwhSignalKind::Stop, StopSignalDelay);
+	// Before the restart: a coach-mode play watching for event.goal has to see it while the match is
+	// still in Playing, which is also when its own clock is still running.
+	OnGoal.Broadcast(ScoringTeam);
 
 	EnterPhase(EUwhMatchPhase::GoalSignal);
 	BeginRestart();

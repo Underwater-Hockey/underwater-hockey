@@ -15,6 +15,15 @@ class APuckActor;
 class USnorkelerMovementComponent;
 class UBreathComponent;
 
+// Coach mode (docs/coach_mode.md "Part 1 runtime"). Declared rather than included: the play data
+// model is plain C++ that changes under Live Coding, and nothing in this header needs its layout -
+// only SnorkelerAIController.cpp, which includes UwhPlaybookSubsystem.h. The two enums are
+// opaque-enum-declared (they have a fixed underlying type), which is all a parameter needs.
+struct FUwhResolvedAction;
+struct FSnorkelerAiPositionDef;
+enum class EUwhPassKind : uint8;
+enum class EUwhContainSide : uint8;
+
 /** What the bot is doing this tick. Evaluated top-down every frame in Tick(). */
 UENUM(BlueprintType)
 enum class EUwhAiState : uint8
@@ -40,7 +49,13 @@ enum class EUwhAiState : uint8
 	ReturnToWall	UMETA(DisplayName = "Return to wall"),
 	/** Not in the game (docs/substitutions.md): swim at the surface to my spot in the team's substitution
 	    box and wait there. Bypasses the whole tree, the dead-ball ReturnToWall included. */
-	Bench		UMETA(DisplayName = "Bench")
+	Bench		UMETA(DisplayName = "Bench"),
+	/** A coach-mode play has a rule for me this tick and it is not "default": the whole tree below is
+	    bypassed and the rule's verb is executed instead (docs/coach_mode.md "Part 1 runtime"). The
+	    sub-state is the rule's address, so GetAiDetail() reads "Scripted(<phase>/<rule>)".
+	    APPENDED on purpose: this enum is reflected and its values are written into sample rows, so
+	    the existing ones must not shift. */
+	Scripted	UMETA(DisplayName = "Scripted")
 };
 
 /**
@@ -173,6 +188,11 @@ public:
 	/** Re-deal this bot's position from the roster and the team's formation. Called by the game mode
 	    when the formation is changed live; harmless at any other time. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void RefreshAssignedPosition();
+	/** Pin this bot to a position for good (clears bAutoAssignPosition) and derive the legacy role
+	    from it. A staged scenario names every bot's position in its run spec ("position", built by
+	    FUwhPlayLoader::BuildRunSpec), because dealing by roster index only matches the spec's
+	    intent when the roster is a prefix of the formation order. Logged. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void PinPosition(EUwhPosition Position);
 	/** How many of my team should be on the bottom right now: max(DesiredDown, ceil(TeamSize x DownFraction)). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") int32 GetDesiredDown() const { return EffectiveDesiredDown; }
 	/** Back to the opening state and all timers cleared; called by the game mode after a goal. */
@@ -666,6 +686,39 @@ protected:
 	FVector ChoosePositionSlot(const ASnorkelerCharacter* Me, const FVector& Anchor,
 		EUwhFormationMode Mode, FString& OutName) const;
 
+	// =========================================================================
+	// Coach mode: scripted plays (docs/coach_mode.md "Part 1 runtime")
+	//
+	// A play is a LAYER over this tree, never a replacement for it. Everything below is dead code
+	// until UUwhPlaybookSubsystem has a play loaded and started: GetActiveRule() then hands back one
+	// already-resolved action per bot per tick, and the hook in Tick runs it instead of the state
+	// machine. A "default" rule (or no rule at all) falls straight through, so a bot with no play
+	// behaves exactly as it always has.
+	// =========================================================================
+	/** Execute one resolved play action. Every verb maps onto the helpers above (SwimToPoint,
+	    SwimToSupport, HoldStation, SwimToPuck, TickSteal, ScoreCarryHeadings, PassToReceiver...), and
+	    every one of them asserts this tick's vertical intent, exactly as the tree's states do. */
+	void ExecuteScriptedAction(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
+		const FUwhResolvedAction& Action, float DeltaSeconds);
+	/** The Steal approach - the blade-on-the-puck geometry, the containment offset and (optionally)
+	    the attempt itself. Shared by the Steal STATE and by a play's "press" / "steal" verbs, which
+	    differ only in whether the steal is attempted and which side the contain comes from.
+	    EUwhContainSide::None keeps the tree's own rule (contain a wall carrier from the open water).
+	    The sub-state is only written while State is Steal: under a play it is the rule's address. */
+	void TickSteal(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, bool bAttemptSteal,
+		EUwhContainSide Contain);
+	/** Aim at a CHOSEN receiver's blade (led by Lead seconds of their velocity, PassLeadSeconds when
+	    Lead < 0) and release. The aiming half of TryHandoff / TrySwing, factored out so there is one
+	    aiming path: Kind Auto bumps inside Skills.BumpDistance and flicks beyond it. False (and
+	    nothing released) if we are not carrying, are off the bottom, or bRequireClearLane and the
+	    lane is not safe. Logs nothing - the callers say what the pass was for. */
+	bool PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerCharacter* Receiver, EUwhPassKind Kind,
+		float Lead, bool bRequireClearLane, bool bWaitForAlignment = false);
+	/** A position's effective slot row: the playbook's formation override for C's team when there is
+	    one, else the built-in table. EVERY read of a position's slots, flags or class inside this
+	    controller goes through here, so a Tier-1 formation override needs no other change. */
+	bool GetPositionDef(const ASnorkelerCharacter* C, EUwhPosition Position, FSnorkelerAiPositionDef& Out) const;
+
 	// ---- state timers -------------------------------------------------------
 	float StateTime = 0.f;
 	float StealTimer = 0.f;
@@ -744,6 +797,11 @@ protected:
 	/** Log throttles, so a steady condition does not spam the log every frame. */
 	bool bLoggedStayDown = false;
 	bool bLoggedHolding = false;
+
+	/** Coach mode: my team is running "passive" this tick (it positions and covers but never steals).
+	    Refreshed once per tick from UUwhPlaybookSubsystem::GetTeamMode; false whenever no play is
+	    loaded, which is what keeps the unscripted tree untouched. */
+	bool bTickPassiveTeam = false;
 
 	// ---- H. strategy state --------------------------------------------------
 	/** Team size AssignedPosition was computed for, so it is re-derived when bots join or leave. */

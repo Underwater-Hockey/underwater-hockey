@@ -71,6 +71,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|SubBoost") float SubBoostChargeSeconds = 15.f;
 	/** Swim-speed multiplier while any sub boost is left. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Breath|SubBoost") float SubBoostSpeedMultiplier = 1.15f;
+	// ---- coach mode's breath rule (docs/coach_mode.md "setup.breath") --------
+	/** How hard the breath model is being run, for a demonstration:
+	      0 Real     - the model below, unchanged; this is the default and the only mode a match uses.
+	      1 Generous - a lungful lasts twice as long and a surface recovery takes half as long.
+	      2 Off      - the lungs never drain and nobody is ever forced up.
+	    Applied as multipliers at drain / recovery time: the tuned values above are never written to,
+	    so switching back to Real restores the match model exactly. UUwhPlaybookSubsystem pushes the
+	    loaded play's setting onto every swimmer; a 40 s pattern demonstrated under real breath rules
+	    simply cannot finish, and that is a staging decision, not a tuning one. */
+	UFUNCTION(BlueprintCallable, Category = "Breath") void SetBreathMode(uint8 Mode);
+	UFUNCTION(BlueprintPure, Category = "Breath") uint8 GetBreathMode() const { return BreathMode; }
 
 	// ---- tuning -------------------------------------------------------------
 	// Timings come from the UWH reference: a bottom phase runs 8-20 s and a surface recovery 2-6 s.
@@ -141,6 +152,8 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Breath") bool bOutOfBreath = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Breath|SubBoost") float SubBoost = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Breath|SubBoost") bool bSubBoostCharging = false;
+	/** 0 Real / 1 Generous / 2 Off - see SetBreathMode. 0 is today's behaviour, byte for byte. */
+	UPROPERTY(BlueprintReadOnly, Category = "Breath") uint8 BreathMode = 0;
 
 	/** Find (once) the movement component and the two rig components the submersion test needs.
 	    Everything is looked up by name on the owning actor, so this works for an AI-driven pawn and

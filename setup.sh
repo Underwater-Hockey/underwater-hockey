@@ -52,6 +52,20 @@ case "$(uname -s)" in
   *)      fail "unsupported host $(uname -s) - use setup.bat on Windows" ;;
 esac
 
+# On a Mac UnrealBuildTool needs the full Xcode SDK, and it looks where xcode-select
+# points. A machine whose active developer directory is the Command Line Tools fails
+# the SDK check ("Sdk: not found. Required version 15.2.0") even with Xcode installed.
+# Pointing DEVELOPER_DIR at Xcode.app for this process fixes that without sudo.
+if [ "$PLAT" = "Mac" ] && [ -z "${DEVELOPER_DIR:-}" ]; then
+  case "$(xcode-select -p 2>/dev/null)" in
+    *CommandLineTools*)
+      if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+        export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+        echo "[..] xcode-select points at the Command Line Tools; using $DEVELOPER_DIR"
+      fi ;;
+  esac
+fi
+
 # ---- 0. Locate the engine ----------------------------------------------------
 # Accept either the UE root or the Engine/ directory in UE_ENGINE_DIR, since
 # claude_sim.py's UE_ENGINE_DIR means the latter and installers show the former.
