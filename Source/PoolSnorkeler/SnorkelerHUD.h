@@ -13,6 +13,7 @@ struct FCanvasUVTri;
 struct FSnorkelerTouchState;
 struct FSnorkelerMenuState;
 struct FSnorkelerMenuItem;
+struct FSnorkelerRigStatus;
 
 /** Draws the score plate at the top centre, the AIR gauge top-left (beside MENU), the FLICK pill under
 	the screen centre, the GOAL / READY / PLAY! banner plates, the touch overlay (docs/touch_controls.md)
@@ -115,6 +116,14 @@ public:
 	    when the pawn ignores that input). MENU and VIEW keep working, so they are not dimmed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Touch") float TouchAutoPilotOpacity = 0.4f;
 
+	// ---- camera rig (docs/camera_rig.md) ------------------------------------
+	/** Width of the bottom-centre position strip plate, pt (clamped to the safe width). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Camera rig") float RigStripWidth = 340.f;
+	/** The field-of-view wedge drawn from the carriage marker along the pan direction. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Camera rig") FLinearColor RigWedgeColor = FLinearColor(FColor(95, 227, 245, 90));
+	/** The wedge's centre line (the vector the lens points along) and the tilt needle. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Camera rig") FLinearColor RigAimColor = FLinearColor(FColor(95, 227, 245, 255));
+
 protected:
 	// ---- the pieces ----------------------------------------------------------
 	/** CanvasOrigin, PointScale and the safe-area insets for this frame. */
@@ -133,8 +142,13 @@ protected:
 	/** GOAL / READY / PLAY! plates, off the game mode's match phase and timestamps. */
 	void DrawBanners(const ASnorkelerGameMode& GM, const UWorld& World);
 	void DrawBannerPlate(const FString& Eyebrow, const FString& Headline, const FLinearColor& HeadlineColor, const FString& Detail, float Opacity);
-	/** Move stick, the STICK / DIVE / RISE cluster, VIEW and MENU, flick aim and the TouchDebug readout. */
+	/** Move stick, the STICK / DIVE / RISE cluster, VIEW and MENU, flick aim and the TouchDebug readout; on
+	    the camera rig AUTO and the ZOOM slider instead of the cluster. */
 	void DrawTouchControls(const FSnorkelerTouchState& State);
+	/** CAMERA RIG (docs/camera_rig.md): the bottom-centre position strip (pool, court, goals, carriage, the
+	    pan / FOV wedge, the puck), the tilt gauge beside it, the BELT / PAN / TILT / ZOOM readouts and the
+	    AUTO TRACKING / MANUAL word; the desktop key hints when TouchState is null. */
+	void DrawCameraRigHud(const FSnorkelerRigStatus& Status, const FSnorkelerTouchState* TouchState);
 	/** The whole setup / pause / settings / player menu, over a dimmed screen. */
 	void DrawSetupMenu(const FSnorkelerMenuState& Menu);
 	void DrawMenuItem(const FSnorkelerMenuItem& Item);
@@ -168,6 +182,10 @@ protected:
 	void DrawRing(const FVector2D& Centre, float Radius, float Thickness, const FLinearColor& RingColor);
 	/** Fraction (0..1) of a ring, starting at 12 o'clock and going clockwise. */
 	void DrawArc(const FVector2D& Centre, float Radius, float Thickness, float Fraction, const FLinearColor& ArcColor);
+	/** Part of a ring between two screen angles (degrees, 0 = screen-right, growing clockwise on screen). */
+	void DrawArcBetween(const FVector2D& Centre, float Radius, float Thickness, float FromDegrees, float ToDegrees, const FLinearColor& ArcColor);
+	/** Filled fan: Centre, then the arc of Radius between the two screen angles (a field-of-view wedge). */
+	void DrawWedge(const FVector2D& Centre, float Radius, float FromDegrees, float ToDegrees, const FLinearColor& WedgeColor);
 	/** Filled rounded rectangle. */
 	void DrawPlate(float PlateLeft, float PlateTop, float PlateWidth, float PlateHeight, float Radius, const FLinearColor& PlateColor);
 	/** Rounded-rectangle outline drawn inside the rectangle's edge. */

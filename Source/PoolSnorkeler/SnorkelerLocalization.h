@@ -183,6 +183,23 @@ enum class ESnorkelerText : uint16
 	StatBreathHold,
 	StatRecovery,
 
+	// ---- camera rig (docs/camera_rig.md) --------------------------------------------------------
+	SetupCameraRig,
+	HomeCameraRigDetail,
+	HomeCameraRigCaption,
+	/** The touch AUTO button and the ZOOM slider label. */
+	TouchAuto,
+	TouchZoom,
+	/** The rig HUD's readout labels and its AUTO TRACKING / MANUAL mode word. */
+	HudRigBelt,
+	HudRigPan,
+	HudRigTilt,
+	HudRigZoom,
+	HudRigAutoOn,
+	HudRigManual,
+	/** Desktop key hints under the rig HUD when the touch controls are off. */
+	HudRigKeyHints,
+
 	Count,
 };
 

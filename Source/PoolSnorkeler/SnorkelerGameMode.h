@@ -10,6 +10,7 @@
 class ASnorkelerCharacter;
 class ASnorkelerAIController;
 class ASnorkelerRefereeController;
+class ASnorkelerCameraRigPawn;
 
 /** What the player picked on the game setup menu. */
 UENUM(BlueprintType)
@@ -20,6 +21,9 @@ enum class EUwhGameSetup : uint8
 	OneVOne      UMETA(DisplayName = "1 v 1"),
 	ThreeVThree  UMETA(DisplayName = "3 v 3"),
 	SixVSix      UMETA(DisplayName = "6 v 6"),
+	/** The player operates the belt camera and films a bots-only match (docs/camera_rig.md). Appended
+	    after SixVSix so the menu's setup actions 0..3 keep their values; this is action 4. */
+	CameraRig    UMETA(DisplayName = "Camera rig"),
 };
 
 UCLASS()
@@ -233,8 +237,23 @@ public:
 	    one opponent, 3v3 two teammates and three opponents, 6v6 five and six; referees in every match)
 	    and start it with ResetMatch. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void StartSetup(EUwhGameSetup Setup);
-	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6`. */
+	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6` / `PlayMode camera`. */
 	UFUNCTION(Exec) void PlayMode(const FString& ModeName);
+
+	// ---- camera rig (docs/camera_rig.md) ---------------------------------------------
+	/** Bots per side in the CAMERA RIG setup (the human is not on either roster there). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup", meta = (ClampMin = "1", ClampMax = "6")) int32 CameraRigTeamSize = 3;
+	/** The pawn the player operates in that setup; defaults to ASnorkelerCameraRigPawn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup") TSubclassOf<ASnorkelerCameraRigPawn> CameraRigClass;
+	/** Park the human swimmer as a hidden spectator (exactly as the sim harness does), spawn the rig
+	    and possess it. Idempotent. Must run BEFORE the bots spawn: the AI deals formation slots off
+	    the roster as each bot is possessed, and GetHumanPawn is null only once the rig is possessed. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void EnterCameraRig();
+	/** Repossess the swimmer (in the match again, shown, ambience back) and destroy the rig. Idempotent. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void LeaveCameraRig();
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") ASnorkelerCameraRigPawn* GetCameraRig() const;
+	/** True while a rig exists and the player controller is possessing it. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsCameraRigActive() const;
 
 	// ---- substitutions (docs/substitutions.md) ------------------------------------
 	/** Bench bots per side, waiting in the team's substitution box. StartSetup sets it: 3 in a 3 v 3,
@@ -343,6 +362,10 @@ protected:
 	TArray<TWeakObjectPtr<ASnorkelerCharacter>> BlackBenchSlots;
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SubBoxMarkers;
 	bool bSubBoxMarkersShown = false;
+
+	/** The rig while the CAMERA RIG setup runs, and the swimmer it parked (repossessed by LeaveCameraRig). */
+	TWeakObjectPtr<ASnorkelerCameraRigPawn> CameraRig;
+	TWeakObjectPtr<ASnorkelerCharacter> CameraRigParkedHuman;
 
 	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
 	bool bPuckPlaced = true;

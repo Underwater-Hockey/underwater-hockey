@@ -10,6 +10,7 @@
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
 #include "SnorkelerSubBox.h"
+#include "SnorkelerCameraRig.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -49,6 +50,7 @@ ASnorkelerGameMode::ASnorkelerGameMode()
 	// `snorkeler.TouchControls 1`, so the keyboard / mouse / gamepad build is unchanged.
 	PlayerControllerClass = ASnorkelerPlayerController::StaticClass();
 	OpponentClass = ASnorkelerCharacter::StaticClass();
+	CameraRigClass = ASnorkelerCameraRigPawn::StaticClass();
 
 	// The match phases are advanced from Tick (a goal -> the referee's signal -> the puck back on
 	// the spot -> READY -> the buzzer); a per-frame poll is simpler and more robust than a chain of
@@ -813,6 +815,10 @@ void ASnorkelerGameMode::ReturnToSetupMenu()
 	// The pause goes first so the teardown below runs in a ticking world.
 	UGameplayStatics::SetGamePaused(this, false);
 
+	// The swimmer back in the player's hands before anything below looks for it (ResetPlayerToOwnWall,
+	// HoldHumanForKickoff and the breath refill all go through the controller's pawn).
+	LeaveCameraRig();
+
 	// The line-up and the referees (both drop any puck they carry on the way out).
 	RemoveAllBots();
 	RemoveAllReferees();
@@ -1055,6 +1061,12 @@ void ASnorkelerGameMode::ResetMatch()
 	ResetSubstitutions();
 	ResetAfterGoal();
 	ResetRefereesToSpots();
+	// The camera rig (when the player is operating one) back to the centre line, aimed straight across,
+	// 1x, AUTO off: the operator's kickoff position.
+	if (ASnorkelerCameraRigPawn* const Rig = CameraRig.Get())
+	{
+		Rig->ResetRig(PoolLengthX * 0.5f);
+	}
 	bPuckPlaced = true;
 	if (IsFreeSwim())
 	{
@@ -1084,6 +1096,9 @@ void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 	case EUwhGameSetup::OneVOne:     Opponents = 1; Teammates = 0; Refs = 3; Subs = 0; break;
 	case EUwhGameSetup::ThreeVThree: Opponents = 3; Teammates = 2; Refs = 3; Subs = 3; break;
 	case EUwhGameSetup::SixVSix:     Opponents = 6; Teammates = 5; Refs = 3; Subs = 4; break;
+	// The player films from the belt camera: a full bots-only line-up on both sides, referees, no benches
+	// (only the human subs, and the human is not in the water).
+	case EUwhGameSetup::CameraRig:   Opponents = CameraRigTeamSize; Teammates = CameraRigTeamSize; Refs = 3; Subs = 0; break;
 	default: break;
 	}
 	SubstitutesPerTeam = Subs;
@@ -1100,6 +1115,11 @@ void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 	// first (RemoveAllBots / RemoveAllReferees drop any puck a departing swimmer was carrying).
 	RemoveAllBots();
 	RemoveAllReferees();
+	// The camera rig: the swimmer is parked and the rig possessed BEFORE ResetMatch spawns the line-up,
+	// because the AI deals positions off the roster as each bot is possessed and GetHumanPawn only
+	// drops off the roster once the rig holds the controller. Every other setup hands the swimmer back.
+	if (Setup == EUwhGameSetup::CameraRig) { EnterCameraRig(); }
+	else                                   { LeaveCameraRig(); }
 	UE_LOG(LogSnorkeler, Log, TEXT("[Setup] %s: %d opponent(s), %d teammate(s), %d referee(s)"),
 		*UEnum::GetDisplayValueAsText(Setup).ToString(), Opponents, Teammates, Refs);
 	ResetMatch();
@@ -1112,10 +1132,126 @@ void ASnorkelerGameMode::PlayMode(const FString& ModeName)
 	else if (Mode == TEXT("1v1") || Mode == TEXT("1"))  { StartSetup(EUwhGameSetup::OneVOne); }
 	else if (Mode == TEXT("3v3") || Mode == TEXT("3"))  { StartSetup(EUwhGameSetup::ThreeVThree); }
 	else if (Mode == TEXT("6v6") || Mode == TEXT("6"))  { StartSetup(EUwhGameSetup::SixVSix); }
+	else if (Mode.StartsWith(TEXT("cam")) || Mode == TEXT("rig")) { StartSetup(EUwhGameSetup::CameraRig); }
 	else
 	{
-		UE_LOG(LogSnorkeler, Warning, TEXT("PlayMode: unknown mode '%s' (free, 1v1, 3v3, 6v6)"), *ModeName);
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayMode: unknown mode '%s' (free, 1v1, 3v3, 6v6, camera)"), *ModeName);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Camera rig (docs/camera_rig.md)
+// ---------------------------------------------------------------------------
+ASnorkelerCameraRigPawn* ASnorkelerGameMode::GetCameraRig() const
+{
+	return CameraRig.Get();
+}
+
+bool ASnorkelerGameMode::IsCameraRigActive() const
+{
+	ASnorkelerCameraRigPawn* const Rig = CameraRig.Get();
+	if (!IsValid(Rig)) { return false; }
+	const APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0);
+	return PC && PC->GetPawn() == Rig;
+}
+
+void ASnorkelerGameMode::EnterCameraRig()
+{
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+	APlayerController* PC = UGameplayStatics::GetPlayerController(World, 0);
+	if (!PC) { return; }
+
+	// Already operating: nothing to do (StartSetup(CameraRig) twice, say).
+	if (IsCameraRigActive()) { return; }
+
+	// Park the swimmer exactly as SimHarness.cpp step 4 does for a bot-vs-bot run: a hidden spectator
+	// (off every roster, never teleported by a restart, never counted at the walls), no puck, no
+	// auto-pilot steering it, floating at (600, 1250) inside the pool but outside the arena, and
+	// silent (its ambience beds would play over the rig's own).
+	if (ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn()))
+	{
+		CameraRigParkedHuman = Human;
+		Human->bSpectator = true;
+		Human->SetActorHiddenInGame(true);
+		Human->SetAutoPilot(false);
+		if (APuckActor* Held = Human->CarriedPuck.Get())
+		{
+			Held->ClearCarrier();
+		}
+		Human->CarriedPuck = nullptr;
+		const FVector Park(600.f, 1250.f, GetSurfaceCapsuleZ(Human));
+		if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
+		{
+			MC->ResetToSurfaceAt(Park);
+		}
+		else
+		{
+			Human->SetActorLocation(Park, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		Human->SetAmbienceMuted(true);
+	}
+
+	// A rig that survived without possession (nothing should leave one, but be safe) is reused.
+	ASnorkelerCameraRigPawn* Rig = CameraRig.Get();
+	if (!IsValid(Rig))
+	{
+		UClass* const RigClass = CameraRigClass ? CameraRigClass.Get() : ASnorkelerCameraRigPawn::StaticClass();
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// The pawn places itself (ApplyTransforms) from its own belt state; the spawn transform only
+		// has to be somewhere sensible.
+		const FTransform SpawnAt(FRotator::ZeroRotator, FVector(PoolLengthX * 0.5f, 90.f, -155.f));
+		Rig = World->SpawnActor<ASnorkelerCameraRigPawn>(RigClass, SpawnAt, Params);
+		if (!Rig)
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("[CameraRig] could not spawn %s"), *GetNameSafe(RigClass));
+			return;
+		}
+		CameraRig = Rig;
+	}
+	PC->Possess(Rig);
+	Rig->ResetRig(PoolLengthX * 0.5f);
+	UE_LOG(LogSnorkeler, Log, TEXT("[CameraRig] entered: %s possessed, swimmer %s parked as a spectator"),
+		*Rig->GetName(), *GetNameSafe(CameraRigParkedHuman.Get()));
+}
+
+void ASnorkelerGameMode::LeaveCameraRig()
+{
+	ASnorkelerCameraRigPawn* const Rig = CameraRig.Get();
+	ASnorkelerCharacter* const Human = CameraRigParkedHuman.Get();
+	if (!IsValid(Rig) && !IsValid(Human)) { return; }
+
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
+
+	// The swimmer back in the game: possessed again (Possess unpossesses the rig first, which drops
+	// the rig's mapping context), in the match, visible, audible. The caller's normal path
+	// (ResetMatch / ReturnToSetupMenu) then puts it on its wall.
+	if (IsValid(Human))
+	{
+		if (PC && PC->GetPawn() != Human)
+		{
+			PC->Possess(Human);
+		}
+		Human->bSpectator = false;
+		Human->SetActorHiddenInGame(false);
+		Human->SetAmbienceMuted(false);
+	}
+	// Read before Destroy(): a destroyed actor is no longer IsValid, so the log would always say "gone".
+	const bool bHadRig = IsValid(Rig);
+	if (bHadRig)
+	{
+		if (PC && PC->GetPawn() == Rig)
+		{
+			PC->UnPossess();
+		}
+		Rig->Destroy();
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("[CameraRig] left: swimmer %s repossessed, rig %s"),
+		*GetNameSafe(Human), bHadRig ? TEXT("destroyed") : TEXT("already gone"));
+	CameraRig = nullptr;
+	CameraRigParkedHuman = nullptr;
 }
 
 // ---------------------------------------------------------------------------

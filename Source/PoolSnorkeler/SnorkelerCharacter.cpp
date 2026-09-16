@@ -2786,8 +2786,31 @@ void ASnorkelerCharacter::UpdateMeshPose(float DeltaSeconds)
 	GetMesh()->SetRelativeLocation(-Centre);
 }
 
+void ASnorkelerCharacter::SetAmbienceMuted(bool bMuted)
+{
+	bAmbienceMuted = bMuted;
+	// Muted: both WAV beds to zero and the procedural water voice silenced through its own audio
+	// component's multiplier (its MasterVolume is re-read every tick, so it is left alone). Unmuted:
+	// the beds go straight back to the levels UpdateAmbience would settle at for the current depth,
+	// so there is no fade-in from silence; UpdateAmbience resumes the fine control next tick.
+	if (SurfaceAmbience)
+	{
+		SurfaceAmbience->SetVolumeMultiplier(bMuted ? 0.f : SurfaceAmbienceVolume * (1.f - UnderwaterBlend));
+	}
+	if (UnderwaterAmbience)
+	{
+		UnderwaterAmbience->SetVolumeMultiplier(bMuted ? 0.f : UnderwaterAmbienceVolume * UnderwaterBlend);
+	}
+	if (WaterAudio)
+	{
+		WaterAudio->SetVolumeMultiplier(bMuted ? 0.f : 1.f);
+	}
+}
+
 void ASnorkelerCharacter::UpdateAmbience(float DeltaSeconds)
 {
+	// Silenced from outside (the camera rig setup): the beds stay at zero until SetAmbienceMuted(false).
+	if (bAmbienceMuted) { return; }
 	const float Under = UnderwaterBlend;
 	// With the procedural water voice running (docs/audio.md) the underwater sound is its job: the WAV
 	// surface bed drops to faint distant air (SurfaceAmbienceWaterVoiceScale) and closes down through a

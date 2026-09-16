@@ -1,6 +1,7 @@
 #include "SnorkelerHUD.h"
 #include "PoolSnorkeler.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerCameraRig.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerLocalization.h"
 #include "SnorkelerPlayerController.h"
@@ -54,6 +55,7 @@ namespace
 		case EUwhGameSetup::OneVOne:     return SnkText(ESnorkelerText::SetupOneVOne);
 		case EUwhGameSetup::ThreeVThree: return SnkText(ESnorkelerText::SetupThreeVThree);
 		case EUwhGameSetup::SixVSix:     return SnkText(ESnorkelerText::SetupSixVSix);
+		case EUwhGameSetup::CameraRig:   return SnkText(ESnorkelerText::SetupCameraRig);
 		default:                         return TEXT("");
 		}
 	}
@@ -91,9 +93,17 @@ void ASnorkelerHUD::DrawHUD()
 
 	const FSnorkelerTouchState* TouchState = (SnorkelerPC && SnorkelerPC->GetTouchState().bEnabled) ? &SnorkelerPC->GetTouchState() : nullptr;
 	const ASnorkelerCharacter* Swimmer = PlayerOwner ? Cast<ASnorkelerCharacter>(PlayerOwner->GetPawn()) : nullptr;
+	const ASnorkelerCameraRigPawn* Rig = PlayerOwner ? Cast<ASnorkelerCameraRigPawn>(PlayerOwner->GetPawn()) : nullptr;
 
 	DrawScorePlate(*GM);
-	if (Swimmer)
+	if (Rig)
+	{
+		// CAMERA RIG (docs/camera_rig.md): the operator's readouts instead of the swimmer's (no AIR, no
+		// FLICK, no bench prompt: none of them mean anything to a camera). The touch overlay and the
+		// banners still draw below.
+		DrawCameraRigHud(Rig->GetStatus(), TouchState);
+	}
+	else if (Swimmer)
 	{
 		DrawBreathGauge(Swimmer->GetBreath(), TouchState);
 		if (Swimmer->IsFlickPrimed())
@@ -511,6 +521,115 @@ void ASnorkelerHUD::DrawBannerPlate(const FString& Eyebrow, const FString& Headl
 //
 // Nothing here decides anything: every position, radius and pressed flag comes from
 // ASnorkelerPlayerController::GetTouchState(), which is also what the fingers are hit-tested against.
+// ---------------------------------------------------------------------------
+// Camera rig
+// ---------------------------------------------------------------------------
+// The operator's plate at the bottom centre (docs/camera_rig.md). Everything is drawn in the OPERATOR'S
+// frame: the camera hangs on the south wall looking north, so +X (east, the Black goal) is on the LEFT
+// of the strip and the west wall (the White goal) on the RIGHT, exactly as the operator sees the pool.
+// Pan 0 is drawn straight up the strip; a positive pan (right in the picture) turns the wedge clockwise,
+// toward the west end. The strip is one-dimensional on purpose: a top-down map at the strip's scale
+// would be 150 pt tall, and the belt only has the one axis anyway.
+void ASnorkelerHUD::DrawCameraRigHud(const FSnorkelerRigStatus& Status, const FSnorkelerTouchState* TouchState)
+{
+	const float Inset = Pt(16.f);
+	const float SafeW = Canvas->ClipX - SafeAreaLeft - SafeAreaRight;
+	const float PlateW = FMath::Clamp(Pt(RigStripWidth), FMath::Min(Pt(200.f), SafeW), FMath::Max(Pt(200.f), SafeW - Pt(24.f)));
+	const float PlateH = Pt(104.f);
+	const float PlateLeft = Canvas->ClipX * 0.5f - PlateW * 0.5f;
+	const float PlateTop = Canvas->ClipY - SafeAreaBottom - Pt(10.f) - PlateH;
+	const float PlateRight = PlateLeft + PlateW;
+	DrawPlate(PlateLeft, PlateTop, PlateW, PlateH, Pt(10.f), UiPlateColor);
+
+	// --- readouts along the top: BELT (metres from the west wall, the sport's way of placing things),
+	// PAN and TILT (signed whole degrees), ZOOM. Four equal slots; a translated label that does not fit
+	// beside its value is ellipsised rather than pushed into the next slot.
+	struct FRigReadout { const TCHAR* Label; FString Value; };
+	const FRigReadout Readouts[] =
+	{
+		{ SnkText(ESnorkelerText::HudRigBelt), FString::Printf(TEXT("%.1f m"), Status.BeltX / 100.f) },
+		{ SnkText(ESnorkelerText::HudRigPan),  FString::Printf(TEXT("%+d\u00B0"), FMath::RoundToInt(Status.PanDegrees)) },
+		{ SnkText(ESnorkelerText::HudRigTilt), FString::Printf(TEXT("%+d\u00B0"), FMath::RoundToInt(Status.TiltDegrees)) },
+		{ SnkText(ESnorkelerText::HudRigZoom), FString::Printf(TEXT("%.1fx"), Status.Zoom) },
+	};
+	const float RowY = PlateTop + Pt(15.f);
+	const float SlotW = (PlateW - Inset * 2.f) / static_cast<float>(UE_ARRAY_COUNT(Readouts));
+	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Readouts)); ++Index)
+	{
+		const float SlotLeft = PlateLeft + Inset + SlotW * Index;
+		const float ValueW = static_cast<float>(MeasureUiText(Readouts[Index].Value, 13.f, true).X);
+		const float LabelRoom = FMath::Max(Pt(12.f), SlotW - ValueW - Pt(12.f));
+		const FString Label = FitUiText(Readouts[Index].Label, 11.f, true, LabelRoom);
+		const float LabelW = static_cast<float>(DrawUiText(Label, SlotLeft, RowY, 11.f, true, UiSecondaryTextColor, 0.f, 0.5f).X);
+		DrawUiText(Readouts[Index].Value, SlotLeft + LabelW + Pt(5.f), RowY, 13.f, true, UiTextColor, 0.f, 0.5f);
+	}
+
+	// --- the position strip: the pool as a bar, the court as the lighter span inside it, a goal pip at
+	// each goal line (white defends the west end, on the right), the carriage where the belt has it.
+	const float GaugeCentreX = PlateRight - Inset - Pt(6.f);
+	const float BandLeft = PlateLeft + Inset;
+	const float BandRight = GaugeCentreX - Pt(28.f);
+	const float BandW = FMath::Max(Pt(40.f), BandRight - BandLeft);
+	const float BandH = Pt(8.f);
+	const float BandTop = PlateTop + Pt(62.f);
+	const float BandMid = BandTop + BandH * 0.5f;
+	const float PoolLength = FMath::Max(1.f, Status.PoolLengthX);
+	auto StripX = [&](float WorldX)
+	{
+		return BandRight - FMath::Clamp(WorldX / PoolLength, 0.f, 1.f) * BandW;
+	};
+	DrawPlate(BandLeft, BandTop, BandW, BandH, BandH * 0.5f, SnorkelerHudFade(UiSecondaryTextColor, 0.35f));
+	const float CourtLeft = StripX(Status.CourtMaxX);
+	const float CourtRight = StripX(Status.CourtMinX);
+	if (CourtRight - CourtLeft > 1.f)
+	{
+		DrawPlate(CourtLeft, BandTop, CourtRight - CourtLeft, BandH, Pt(2.f), SnorkelerHudFade(UiTextColor, 0.5f));
+	}
+	DrawTeamPip(FVector2D(CourtRight, BandMid), Pt(4.f), true, false);
+	DrawTeamPip(FVector2D(CourtLeft, BandMid), Pt(4.f), false, false);
+
+	// The wedge: apex on the carriage, opening = the horizontal field of view, centre line = the vector the
+	// lens points along. Screen angles: 0 is screen-right and they grow clockwise, so straight up is -90
+	// and the pan adds to it (see the note above). Its length is what fits between the band and the
+	// readouts, which a pan of 120 deg still keeps inside the plate.
+	const FVector2D Carriage(StripX(Status.BeltX), BandMid);
+	const float WedgeLength = Pt(34.f);
+	const float AimAngle = -90.f + Status.PanDegrees;
+	const float HalfFov = FMath::Clamp(Status.FieldOfView * 0.5f, 2.f, 90.f);
+	DrawWedge(Carriage, WedgeLength, AimAngle - HalfFov, AimAngle + HalfFov, RigWedgeColor);
+	const FVector2D AimTip = Carriage + FVector2D(FMath::Cos(FMath::DegreesToRadians(AimAngle)), FMath::Sin(FMath::DegreesToRadians(AimAngle))) * WedgeLength;
+	DrawThickLine(Carriage, AimTip, Pt(1.5f), RigAimColor);
+	DrawDisc(Carriage, Pt(4.5f), UiTextColor);
+	DrawRing(Carriage, Pt(6.5f), Pt(1.5f), RigAimColor);
+	if (Status.bPuckTracked)
+	{
+		DrawDisc(FVector2D(StripX(static_cast<float>(Status.PuckLocation.X)), BandMid), Pt(3.5f), UiAccentColor);
+	}
+
+	// --- the tilt gauge: a side view with the camera on the right looking left into the pool, an arc over
+	// the tilt range, the horizon as a faint line and the needle at the current tilt (up = positive).
+	// "Left and up by t" is screen angle 180 + t.
+	const FVector2D GaugeCentre(GaugeCentreX, BandMid);
+	DrawArcBetween(GaugeCentre, Pt(15.f), Pt(1.5f), 180.f + Status.TiltMinDegrees, 180.f + Status.TiltMaxDegrees, SnorkelerHudFade(UiSecondaryTextColor, 0.6f));
+	DrawThickLine(GaugeCentre, GaugeCentre + FVector2D(-Pt(13.f), 0.0), Pt(1.f), SnorkelerHudFade(UiSecondaryTextColor, 0.5f));
+	const float TiltAngle = FMath::DegreesToRadians(180.f + FMath::Clamp(Status.TiltDegrees, Status.TiltMinDegrees, Status.TiltMaxDegrees));
+	DrawThickLine(GaugeCentre, GaugeCentre + FVector2D(FMath::Cos(TiltAngle), FMath::Sin(TiltAngle)) * Pt(17.f), Pt(2.f), RigAimColor);
+	DrawDisc(GaugeCentre, Pt(2.5f), UiTextColor);
+
+	// --- the mode word, bottom-left under the strip: AUTO TRACKING in the accent (the rig is driving
+	// itself), MANUAL in the secondary tint.
+	const FString ModeWord(SnkText(Status.bAutoTracking ? ESnorkelerText::HudRigAutoOn : ESnorkelerText::HudRigManual));
+	DrawUiText(FitUiText(ModeWord, 11.f, true, PlateW - Inset * 2.f), PlateLeft + Inset, PlateTop + PlateH - Pt(12.f), 11.f, true,
+		Status.bAutoTracking ? UiAccentColor : UiSecondaryTextColor, 0.f, 0.5f);
+
+	// --- desktop: the key hints above the plate, only when there is no touch overlay to explain itself.
+	if (!TouchState)
+	{
+		const FString Hints = FitUiText(SnkText(ESnorkelerText::HudRigKeyHints), 11.f, false, SafeW - Pt(16.f));
+		DrawUiText(Hints, Canvas->ClipX * 0.5f, PlateTop - Pt(8.f), 11.f, false, SnorkelerHudFade(UiTextColor, 0.8f), 0.5f, 1.f, true);
+	}
+}
+
 void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 {
 	// --- the floating move stick. Drawn only while a thumb is down: an empty ring sitting in the
@@ -549,7 +668,9 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 			|| Button.Button == ESnorkelerTouchButton::Stick);
 		const bool bIgnored = State.bAutoPilot && bGameplayButton;
 		const float Opacity = bIgnored ? AutoPilotOpacity : 1.f;
-		const bool bLit = Button.bPressed && !bIgnored;
+		const bool bAutoButton = (Button.Button == ESnorkelerTouchButton::Auto);
+		// AUTO is a mode, not a held control: it stays lit for as long as the rig is tracking.
+		const bool bLit = (Button.bPressed || (bAutoButton && State.bAutoTracking)) && !bIgnored;
 		const bool bStickButton = (Button.Button == ESnorkelerTouchButton::Stick);
 
 		const FLinearColor Face = bLit ? SnorkelerHudFade(TouchActiveColor, 0.5f) : (bStickButton ? TouchStickFaceColor : TouchFaceColor);
@@ -618,9 +739,56 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 				DrawPlate(CentreX - Pt(9.f), CentreY + Bar * Pt(6.f) - Pt(1.25f), Pt(18.f), Pt(2.5f), Pt(1.25f), Ink);
 			}
 			break;
+		case ESnorkelerTouchButton::Auto:
+		{
+			// CAMERA RIG: the tracker is on, so the button wears the same bold outer ring the steal uses,
+			// in the active tint, and the whole disc stays lit until the next press (or any manual input).
+			if (State.bAutoTracking)
+			{
+				DrawRing(ButtonCentre, Button.Radius + Pt(4.5f), Pt(3.f), TouchActiveColor);
+			}
+			const FString AutoWord(SnkText(ESnorkelerText::TouchAuto));
+			const float AutoPt = FitUiTextSize(AutoWord, 15.f, 11.f, true, LabelMaxW);
+			DrawUiText(FitUiText(AutoWord, AutoPt, true, LabelMaxW), CentreX, CentreY, AutoPt, true, Ink, 0.5f, 0.5f);
+			break;
+		}
 		default:
 			break;
 		}
+	}
+
+	// --- CAMERA RIG: the vertical ZOOM slider up the right edge above AUTO (docs/camera_rig.md). A slim
+	// rounded track (the touch target is wider, ZoomTrackWidth), filled from the 1x end up to the knob,
+	// the knob where the zoom is (the rig's own zoom when no finger holds it), "ZOOM" and the two end
+	// values as labels. The knob lights while a finger is on it, like a deflected move stick.
+	if (State.bCameraRig && State.ZoomTrackBottom.Y > State.ZoomTrackTop.Y)
+	{
+		const FVector2D TrackTop = State.ZoomTrackTop - CanvasOrigin;
+		const FVector2D TrackBottom = State.ZoomTrackBottom - CanvasOrigin;
+		const float TrackX = static_cast<float>(TrackTop.X);
+		const float TopY = static_cast<float>(TrackTop.Y);
+		const float BottomY = static_cast<float>(TrackBottom.Y);
+		const float TrackLength = BottomY - TopY;
+		const float TrackW = FMath::Max(Pt(6.f), State.ZoomTrackWidth * 0.25f);
+		DrawPlate(TrackX - TrackW * 0.5f, TopY, TrackW, TrackLength, TrackW * 0.5f, TouchFaceColor);
+		DrawPlateOutline(TrackX - TrackW * 0.5f, TopY, TrackW, TrackLength, TrackW * 0.5f, Pt(1.f), TouchOutlineColor);
+
+		const float Fraction = FMath::Clamp(State.ZoomFraction, 0.f, 1.f);
+		const float KnobY = BottomY - TrackLength * Fraction;
+		if (BottomY - KnobY > TrackW)
+		{
+			DrawPlate(TrackX - TrackW * 0.5f, KnobY, TrackW, BottomY - KnobY, TrackW * 0.5f, SnorkelerHudFade(TouchActiveColor, 0.45f));
+		}
+		const FVector2D Knob(TrackX, KnobY);
+		const float KnobR = Pt(11.f);
+		DrawDisc(Knob, KnobR, State.bZoomActive ? SnorkelerHudFade(TouchActiveColor, 0.7f) : TouchStickFaceColor);
+		DrawRing(Knob, KnobR - Pt(0.75f), Pt(1.5f), State.bZoomActive ? TouchActiveColor : TouchOutlineColor);
+
+		// Labels clear of the knob at either end (its radius is 11 pt): the top value and ZOOM above, "1x" below.
+		const FLinearColor LabelInk = SnorkelerHudFade(UiTextColor, 0.9f);
+		DrawUiText(FString::Printf(TEXT("%.0fx"), FMath::Max(1.f, State.MaxZoom)), TrackX, TopY - Pt(18.f), 11.f, true, LabelInk, 0.5f, 0.5f, true);
+		DrawUiText(SnkText(ESnorkelerText::TouchZoom), TrackX, TopY - Pt(32.f), 11.f, true, LabelInk, 0.5f, 0.5f, true);
+		DrawUiText(TEXT("1x"), TrackX, BottomY + Pt(18.f), 11.f, true, LabelInk, 0.5f, 0.5f, true);
 	}
 
 	// --- flick aim: the finger holding STICK has slid far enough to steer the view. A line from the
@@ -823,7 +991,7 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			float CursorX = ItemLeft + Inset + Pt(2.f);
 			for (int32 Pip = 0; Pip < Item.PipsOwnTeam; ++Pip)
 			{
-				DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, true, Pip == 0);
+				DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, true, Pip == 0 && Item.bPipsShowYou);
 				CursorX += PipRadius * 2.f + PipGap;
 			}
 			if (Item.PipsOtherTeam > 0)
@@ -1317,6 +1485,55 @@ void ASnorkelerHUD::DrawArc(const FVector2D& Centre, float Radius, float Thickne
 		AddShapeTri(PrevOuter, NextInner, PrevInner, ArcColor);
 		PrevOuter = NextOuter;
 		PrevInner = NextInner;
+	}
+	FlushShapes();
+}
+
+void ASnorkelerHUD::DrawArcBetween(const FVector2D& Centre, float Radius, float Thickness, float FromDegrees, float ToDegrees, const FLinearColor& ArcColor)
+{
+	const float SweepDegrees = ToDegrees - FromDegrees;
+	if (Radius <= 0.25f || FMath::Abs(SweepDegrees) < 0.1f || ArcColor.A <= 0.f) { return; }
+	const float Half = FMath::Max(0.5f, Thickness * 0.5f);
+	const float Outer = Radius + Half;
+	const float Inner = FMath::Max(0.f, Radius - Half);
+	const int32 Segments = FMath::Max(3, FMath::CeilToInt(CircleSegmentsFor(Outer) * FMath::Abs(SweepDegrees) / 360.f));
+
+	auto PointAt = [&Centre](float Degrees, float AtRadius)
+	{
+		const float Angle = FMath::DegreesToRadians(Degrees);
+		return Centre + FVector2D(FMath::Cos(Angle) * AtRadius, FMath::Sin(Angle) * AtRadius);
+	};
+	FVector2D PrevOuter = PointAt(FromDegrees, Outer);
+	FVector2D PrevInner = PointAt(FromDegrees, Inner);
+	for (int32 Step = 1; Step <= Segments; ++Step)
+	{
+		const float Degrees = FromDegrees + SweepDegrees * Step / Segments;
+		const FVector2D NextOuter = PointAt(Degrees, Outer);
+		const FVector2D NextInner = PointAt(Degrees, Inner);
+		AddShapeTri(PrevOuter, NextOuter, NextInner, ArcColor);
+		AddShapeTri(PrevOuter, NextInner, PrevInner, ArcColor);
+		PrevOuter = NextOuter;
+		PrevInner = NextInner;
+	}
+	FlushShapes();
+}
+
+void ASnorkelerHUD::DrawWedge(const FVector2D& Centre, float Radius, float FromDegrees, float ToDegrees, const FLinearColor& WedgeColor)
+{
+	const float SweepDegrees = ToDegrees - FromDegrees;
+	if (Radius <= 0.25f || FMath::Abs(SweepDegrees) < 0.1f || WedgeColor.A <= 0.f) { return; }
+	const int32 Segments = FMath::Max(2, FMath::CeilToInt(CircleSegmentsFor(Radius) * FMath::Abs(SweepDegrees) / 360.f));
+	auto PointAt = [&Centre, Radius](float Degrees)
+	{
+		const float Angle = FMath::DegreesToRadians(Degrees);
+		return Centre + FVector2D(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius);
+	};
+	FVector2D Previous = PointAt(FromDegrees);
+	for (int32 Step = 1; Step <= Segments; ++Step)
+	{
+		const FVector2D Next = PointAt(FromDegrees + SweepDegrees * Step / Segments);
+		AddShapeTri(Centre, Previous, Next, WedgeColor);
+		Previous = Next;
 	}
 	FlushShapes();
 }

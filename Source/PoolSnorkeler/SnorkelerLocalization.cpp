@@ -165,6 +165,23 @@ namespace
 		SNORKELER_TEXT_ROW(StatBump, "BUMP", "POUSSÉE", "EMPUJE", "STOSS", "DUW", "SPINTA", "EMPURRÃO", "İTME", "プッシュ", "推球"),
 		SNORKELER_TEXT_ROW(StatBreathHold, "BREATH HOLD", "APNÉE", "APNEA", "APNOE", "ADEM INHOUDEN", "APNEA", "APNEIA", "NEFES TUTMA", "息止め", "憋气"),
 		SNORKELER_TEXT_ROW(StatRecovery, "RECOVERY", "RÉCUPÉRATION", "RECUPERACIÓN", "ERHOLUNG", "HERSTEL", "RECUPERO", "RECUPERAÇÃO", "TOPARLANMA", "回復", "恢复"),
+
+		// ---- camera rig (docs/camera_rig.md) ------------------------------------------------------
+		// The belt camera the player operates instead of swimming. "Camera rig" has no everyday equivalent
+		// in most of the ten, so the tile names it by what it is (a camera that moves) and the detail says
+		// how (on a belt); the readout labels are the broadcast terms each language actually uses.
+		SNORKELER_TEXT_ROW(SetupCameraRig, "CAMERA RIG", "CAMÉRA MOBILE", "CÁMARA MÓVIL", "KAMERAWAGEN", "CAMERAWAGEN", "TELECAMERA MOBILE", "CÂMERA MÓVEL", "HAREKETLİ KAMERA", "移動カメラ", "移动摄像机"),
+		SNORKELER_TEXT_ROW(HomeCameraRigDetail, "Drive the belt camera and film the bots' match", "Pilotez la caméra sur courroie et filmez le match des bots", "Maneja la cámara de la cinta y graba el partido de los bots", "Steuere die Riemenkamera und filme das Spiel der Bots", "Bestuur de riemcamera en film de wedstrijd van de bots", "Guida la telecamera a cinghia e riprendi la partita dei bot", "Conduza a câmera na correia e filme a partida dos bots", "Kayışlı kamerayı sür ve botların maçını çek", "ベルトカメラを操作してボット同士の試合を撮影", "操控皮带摄像机，拍摄机器人之间的比赛"),
+		SNORKELER_TEXT_ROW(HomeCameraRigCaption, "bots only", "bots uniquement", "solo bots", "nur Bots", "alleen bots", "solo bot", "só bots", "yalnızca botlar", "ボットのみ", "仅机器人"),
+		SNORKELER_TEXT_ROW(TouchAuto, "AUTO", "AUTO", "AUTO", "AUTO", "AUTO", "AUTO", "AUTO", "OTO", "自動", "自动"),
+		SNORKELER_TEXT_ROW(TouchZoom, "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZUM", "ズーム", "变焦"),
+		SNORKELER_TEXT_ROW(HudRigBelt, "BELT", "COURROIE", "CINTA", "RIEMEN", "RIEM", "CINGHIA", "CORREIA", "KAYIŞ", "ベルト", "皮带"),
+		SNORKELER_TEXT_ROW(HudRigPan, "PAN", "PANO", "PANEO", "SCHWENK", "PAN", "PAN", "PAN", "PAN", "パン", "水平"),
+		SNORKELER_TEXT_ROW(HudRigTilt, "TILT", "INCLINAISON", "INCLINACIÓN", "NEIGUNG", "TILT", "TILT", "TILT", "EĞİM", "ティルト", "俯仰"),
+		SNORKELER_TEXT_ROW(HudRigZoom, "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZUM", "ズーム", "变焦"),
+		SNORKELER_TEXT_ROW(HudRigAutoOn, "AUTO TRACKING", "SUIVI AUTO", "SEGUIMIENTO AUTO", "AUTO-VERFOLGUNG", "AUTO-VOLGEN", "INSEGUIMENTO AUTO", "RASTREIO AUTO", "OTOMATİK TAKİP", "自動追尾", "自动跟踪"),
+		SNORKELER_TEXT_ROW(HudRigManual, "MANUAL", "MANUEL", "MANUAL", "MANUELL", "HANDMATIG", "MANUALE", "MANUAL", "MANUEL", "手動", "手动"),
+		SNORKELER_TEXT_ROW(HudRigKeyHints, "A / D belt   mouse pan and tilt   Q / E or wheel zoom   Space auto", "A / D courroie   souris pano et inclinaison   Q / E ou molette zoom   Espace auto", "A / D cinta   ratón paneo e inclinación   Q / E o rueda zoom   Espacio auto", "A / D Riemen   Maus Schwenk und Neigung   Q / E oder Rad Zoom   Leertaste Auto", "A / D riem   muis pan en tilt   Q / E of wiel zoom   spatie auto", "A / D cinghia   mouse pan e tilt   Q / E o rotella zoom   Spazio auto", "A / D correia   mouse pan e tilt   Q / E ou roda zoom   Espaço auto", "A / D kayış   fare pan ve eğim   Q / E veya tekerlek zum   Boşluk oto", "A / D ベルト   マウス パン・ティルト   Q / E またはホイール ズーム   スペース 自動", "A / D 皮带   鼠标 水平和俯仰   Q / E 或滚轮 变焦   空格 自动"),
 	};
 
 	#undef SNORKELER_TEXT_ROW

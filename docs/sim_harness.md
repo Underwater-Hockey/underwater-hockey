@@ -86,6 +86,7 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
     {"bot": 3, "x": 1500, "y": 600, "z": -260, "yaw": 180, "breath": 0.4, "down": true}
   ],
   "human": "spectator",                           // "spectator" (default): bSpectator = true, hidden, parked at (600, 1250) surface. "keep": untouched.
+                                                  // "camera": the CAMERA RIG setup (docs/camera_rig.md): swimmer parked, the belt rig possessed and put in AUTO; rows gain a "rig" block.
   "referees": 3                                   // optional, 0..3 (default 3): water referees spawned BEFORE the players (docs/referees.md)
 }
 ```
@@ -147,6 +148,7 @@ Things the Python half needs to know that the contract above leaves open, and th
   samples show almost no puck movement. A carrier explicitly placed at the surface will drop the puck on its first tick
   ("left the bottom") - place it `down`.
 - **`"human": "keep"`** leaves the pawn exactly as it is, including a spectator flag from an earlier run in the same batch.
+- **`"human": "camera"`** calls `ASnorkelerGameMode::EnterCameraRig()` in the spectator's place and switches the rig's AUTO on after `ResetMatch` (which resets the rig). Each row then carries `"rig": {"x", "vx", "pan", "tilt", "zoom", "fov", "auto", "tracked", "loc": [x, y, z], "aim": [x, y, z]}` (carriage X and belt speed, pan / tilt in degrees, zoom and horizontal FOV, the lens location and its unit aim vector), which is what `Scripts/camera_rig_check.py` scores.
   "spectator" also drops anything the human was carrying before parking it.
 - **Headless timing:** the subsystem waits for `HasBegunPlay`, an `ASnorkelerGameMode` and an `AOlympicPoolActor`, then counts
   `warmup` world seconds from that moment. Rows are sampled between world ticks; the first row of a run is at `t = 1/hz` (the
