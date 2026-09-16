@@ -18,6 +18,7 @@
 #include "SnorkelerPlayerController.generated.h"
 
 class ASnorkelerCharacter;
+class ASnorkelerCameraRigPawn;
 class UInputAction;
 class UEnhancedInputLocalPlayerSubsystem;
 
@@ -30,6 +31,8 @@ enum class ESnorkelerTouchButton : uint8
 	Stick   UMETA(DisplayName = "STICK (tap = bump, hold = flick)"),
 	View    UMETA(DisplayName = "VIEW (first / third person)"),
 	Menu    UMETA(DisplayName = "MENU (game setup)"),
+	/** CAMERA RIG only (docs/camera_rig.md): takes STICK's spot; DIVE / RISE / STICK / VIEW get radius 0. */
+	Auto    UMETA(DisplayName = "AUTO (track the puck)"),
 	Count   UMETA(Hidden),
 };
 
@@ -62,7 +65,7 @@ enum class ESnorkelerMenuPage : uint8
 	Language,
 };
 
-/** FSnorkelerMenuItem::Action values. 0..3 are EUwhGameSetup values; everything else is listed here.
+/** FSnorkelerMenuItem::Action values. 0..4 are EUwhGameSetup values; everything else is listed here.
     A plain (non-UENUM) enum so it converts to the int32 Action field without casts. Each choice group
     owns a block of ten, so a group can grow without renumbering the next. */
 enum ESnorkelerMenuAction : int32
@@ -133,7 +136,7 @@ struct FSnorkelerMenuItem
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Detail;
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D Centre = FVector2D::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D HalfSize = FVector2D::ZeroVector;
-	/** An ESnorkelerMenuAction: -1 resume, 0..3 an EUwhGameSetup, 100 settings, 101 back, 200+ a venue,
+	/** An ESnorkelerMenuAction: -1 resume, 0..4 an EUwhGameSetup, 100 settings, 101 back, 200+ a venue,
 	    300+ a body type, 310+ a stick hand, 320+ a preferred position, 330+ a formation. */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 Action = -1;
 	/** The setup being played / the choice in use right now (for Danger: armed). */
@@ -148,6 +151,8 @@ struct FSnorkelerMenuItem
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 PipsOtherTeam = 0;
 	/** Small words after the pips ("solo practice"). */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString PipsCaption;
+	/** GameTile: ring the first own-team pip as "you". Off for CAMERA RIG, where the player films and swims for nobody. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bPipsShowYou = true;
 	/** Slider: the value, its range, and the track's left / right ends in viewport pixels. The controller
 	    hit-tests and the HUD draws against the same ends, so the thumb is always under the finger. */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderValue = 0.f;
@@ -277,6 +282,24 @@ struct FSnorkelerTouchState
 	    "active" tint out rather than lying about what the buttons are doing. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bAutoPilot = false;
 
+	// ---- camera rig (docs/camera_rig.md) ---------------------------------------
+	/** The possessed pawn is the belt camera rig: the HUD draws AUTO and the ZOOM slider instead of the
+	    swimmer's cluster (those buttons have radius 0), and none of the swimmer flags above mean anything. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bCameraRig = false;
+	/** AUTO is on (ASnorkelerCameraRigPawn::IsAutoTracking), so the button is lit. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bAutoTracking = false;
+	/** The vertical ZOOM track's centre line, top (3x) to bottom (1x), viewport pixels; zero-length off the rig. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") FVector2D ZoomTrackTop = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") FVector2D ZoomTrackBottom = FVector2D::ZeroVector;
+	/** The track's touch target width, viewport pixels (the drawn track is narrower). */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float ZoomTrackWidth = 0.f;
+	/** 0..1 up the track: 0 = 1x at the bottom, 1 = MaxZoom at the top. The rig's own zoom when no finger holds it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float ZoomFraction = 0.f;
+	/** A finger is on the slider right now. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bZoomActive = false;
+	/** The zoom at the top of the track (FSnorkelerRigStatus::MaxZoom), for the "3x" end label. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float MaxZoom = 3.f;
+
 	/** Viewport pixels per 1280x720 reference pixel. Only the look drag and the flick-aim dead zone are
 	    still measured in these, so the look feel is unchanged. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") float UiScale = 1.f;
@@ -319,6 +342,8 @@ enum class ESnorkelerTouchRole : uint8
 	MoveStick,
 	Look,
 	Button,
+	/** CAMERA RIG: the finger on the vertical ZOOM track; its Y sets the zoom directly (not a button, not a look). */
+	ZoomSlider,
 };
 
 /** One tracked finger. Plain struct, file scope rather than nested in the UCLASS so UHT never has
@@ -469,6 +494,14 @@ public:
 	/** Pause menu: how long the armed END GAME tile waits for its confirming second press (s). */
 	UPROPERTY(EditAnywhere, Category = "Menu") float EndGameConfirmSeconds = 4.f;
 
+	// ---- camera rig (docs/camera_rig.md) --------------------------------------
+	/** Length of the vertical ZOOM track, pt (1x at the bottom, MaxZoom at the top). */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderLength = 150.f;
+	/** Touch-target width of the ZOOM track, pt; the drawn track is a quarter of it. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderWidth = 34.f;
+	/** Gap from the safe right edge to the ZOOM track's centre line, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderMarginX = 22.f;
+
 protected:
 	// ---- touch plumbing ------------------------------------------------------
 	void OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location);
@@ -492,6 +525,9 @@ protected:
 	/** Turns the tracked fingers into injected input. Called before Super::PlayerTick so the
 	    injection is consumed by the same frame's ProcessInputStack. */
 	void InjectTouchInput();
+	/** The CAMERA RIG half of InjectTouchInput: belt stick, pan / tilt drag, the ZOOM slider finger and AUTO,
+	    into the rig pawn's own actions (docs/camera_rig.md). */
+	void InjectRigTouchInput(ASnorkelerCameraRigPawn* Rig);
 	/** Drops every finger and stops injecting (cvar turned off, possession lost, level ended). */
 	void ReleaseAllTouches();
 
@@ -526,9 +562,10 @@ protected:
 	void StepGameSpeed(int32 Direction);
 	/** An ESnorkelerMenuAction (see FSnorkelerMenuItem::Action). */
 	void ChooseMenuItem(int32 Action);
-	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 9 end game (twice); GAME SETTINGS 1-3
+	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 7 camera rig, 9 end game (twice); GAME SETTINGS 1-3
 	    venue, 4 next formation, 5 / 6 game speed down / up, 7 language, 0 back; PLAYER 1 body, 2 stick hand,
-	    3 next position, 0 back; LANGUAGE 1-9 and 0 the ten languages in order (BackSpace is back there). */
+	    3 next position, 0 back; LANGUAGE 1-9 and 0 the ten languages in order (BackSpace is back there).
+	    Home key 7 is the CAMERA RIG tile. */
 	void HandleMenuNumberKey(int32 Number);
 	void OnMenuKey7();
 	void OnMenuKey8();
@@ -548,6 +585,8 @@ protected:
 	TWeakObjectPtr<class ASnorkelerVenue> VenueActor;
 
 	ASnorkelerCharacter* GetSnorkeler() const;
+	/** The possessed pawn as the belt camera rig, or null while the player is a swimmer. */
+	ASnorkelerCameraRigPawn* GetCameraRig() const;
 	UEnhancedInputLocalPlayerSubsystem* GetEnhancedSubsystem() const;
 	/** InjectInputVectorForAction with empty modifier / trigger lists, null-safe on the action. */
 	void InjectVector(const UInputAction* Action, const FVector& Value);
@@ -577,10 +616,15 @@ protected:
 	/** The VIEW button is bound to ETriggerEvent::Started only, so it is injected for exactly one
 	    frame per press - a long hold must not toggle the camera twice. */
 	bool bViewInjectedThisPress = false;
+	/** The same latch for the rig's AUTO button: ToggleAutoTracking once per press, however long it is held. */
+	bool bAutoInjectedThisPress = false;
 
 	/** Viewport size the current layout was built for. */
 	int32 LayoutViewportX = 0;
 	int32 LayoutViewportY = 0;
+	/** The layout was built for the camera rig (AUTO + ZOOM) rather than the swimmer's cluster; the pawn
+	    class changing under the controller (EnterCameraRig / LeaveCameraRig) forces a relayout. */
+	bool bLayoutForCameraRig = false;
 
 	/** On desktop, forcing the controls on also switches Slate into mouse-as-touch mode; this is the
 	    setting we found so it can be put back. */

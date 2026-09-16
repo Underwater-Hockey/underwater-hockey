@@ -50,6 +50,8 @@ Two files do the work:
 Peak simultaneous fingers: stick + look + a button = **3**, occasionally 4 (STICK while diving).
 `MaxTouchPoints` is 5.
 
+**CAMERA RIG** (`docs/camera_rig.md`): with the belt camera possessed the same layout swaps its right-hand cluster. The floating stick drives the belt (X only, no sprint latch), the look drag pans and tilts, **AUTO** takes STICK's disc (lit with an outer ring while the rig tracks the puck, one toggle per press), and a **vertical ZOOM slider** (`ESnorkelerTouchRole::ZoomSlider`, `ZoomSliderLength` 150 pt x `ZoomSliderWidth` 34 pt, `ZoomSliderMarginX` 22 pt off the safe right edge) stands above it, 1x at the bottom and 3x at the top. DIVE / RISE / STICK / VIEW get radius 0, MENU is unchanged; `InjectTouchInput` hands the frame to `InjectRigTouchInput`, which injects into the rig pawn's own actions.
+
 ---
 
 ## 2. How it is plumbed

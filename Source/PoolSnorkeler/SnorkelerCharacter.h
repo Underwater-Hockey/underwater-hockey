@@ -116,6 +116,10 @@ public:
 	    at the surface (the human "returns to the wall" like the bots after a goal). Look input stays live. */
 	UFUNCTION(BlueprintCallable, Category = "UWH") void SetAutoPilot(bool bOn, FVector Target = FVector::ZeroVector);
 	UFUNCTION(BlueprintPure, Category = "UWH") bool IsAutoPilot() const { return bAutoPilot; }
+	/** Silence this swimmer's ambience beds and water voice (and keep UpdateAmbience off them) while the
+	    player is elsewhere, e.g. operating the camera rig; false brings them straight back. */
+	UFUNCTION(BlueprintCallable, Category = "Audio") void SetAmbienceMuted(bool bMuted);
+	UFUNCTION(BlueprintPure, Category = "Audio") bool IsAmbienceMuted() const { return bAmbienceMuted; }
 
 	// ---- body type, stick hand, preferred position (docs/player_profile.md) ---
 	/** Which generated body this swimmer wears. Presentation only: the joints, the capsule, the kit and
@@ -662,6 +666,8 @@ protected:
 
 	bool bCameraUnderwater = false;
 	float UnderwaterBlend = 0.f;
+	/** SetAmbienceMuted: UpdateAmbience leaves the beds alone while this is set. */
+	bool bAmbienceMuted = false;
 	float CurrentTilt = 0.f;
 	float MeshHalfHeight = 90.f;
 
