@@ -287,6 +287,17 @@ FORCEINLINE bool UwhSignalModeFromString(const FString& In, EUwhSignalMode& Out)
 	return false;
 }
 
+/** How a carried puck left a stick. A Drop is involuntary (the carrier left the bottom, surfaced
+    or was reset); only a Bump or a Flick is a pass or a shot, which is what the coach-mode runtime
+    counts as pass_sent (docs/coach_mode.md). */
+UENUM(BlueprintType)
+enum class EUwhPuckRelease : uint8
+{
+	Drop	UMETA(DisplayName = "Drop"),
+	Bump	UMETA(DisplayName = "Bump"),
+	Flick	UMETA(DisplayName = "Flick"),
+};
+
 /** The team that scores when the puck lands in a goal defended by DefendingTeam. */
 FORCEINLINE EUwhTeam UwhOtherTeam(EUwhTeam Team)
 {

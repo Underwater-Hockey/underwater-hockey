@@ -256,6 +256,10 @@ public:
 	/** FlickPower (0..1) scales a flick's distance and arc height; the AI's passes and shots use the
 	    default full power, the player's stick button passes the power its hold built up. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStick(bool bFlickIt, float FlickPower = 1.f);
+	/** The same release, but the puck travels `Range` cm (clamped to 30 cm .. the skill's distance
+	    for that kind) instead of the skill's full distance: an aimed pass stops AT the receiver
+	    rather than three metres past them. Used by ASnorkelerAIController::PassToReceiver. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickRange(bool bFlickIt, float Range, float FlickPower = 1.f);
 
 protected:
 	// ---- components ---------------------------------------------------------

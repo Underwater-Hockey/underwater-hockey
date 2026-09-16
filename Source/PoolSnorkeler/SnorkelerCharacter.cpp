@@ -2308,6 +2308,11 @@ void ASnorkelerCharacter::Input_StickCompleted()
 
 void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt, float FlickPower)
 {
+	ReleasePuckWithStickRange(bFlickIt, -1.f, FlickPower);
+}
+
+void ASnorkelerCharacter::ReleasePuckWithStickRange(bool bFlickIt, float WantedRange, float FlickPower)
+{
 	APuckActor* Held = CarriedPuck.Get();
 	if (!Held || !IsAtPoolBottom())
 	{
@@ -2317,27 +2322,34 @@ void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt, float FlickPower)
 	const FVector Dir = GetStickPushDirection();
 	// The puck is a shared actor, so its own BumpDistance / FlickDistance are only fallbacks: how
 	// far this shot goes belongs to whoever is holding the stick, and is passed explicitly here.
+	// A WantedRange >= 0 (an aimed pass) shortens it, never lengthens it.
 	if (bFlickIt)
 	{
 		const float FullRange = (Skills.FlickDistance > 0.f) ? Skills.FlickDistance : Held->FlickDistance;
 		// Held power scales the shot: a short hold is a soft lob, a full second the carrier's whole
 		// flick. Clamped above 0 so Flick() never reads the range as "use the puck default".
 		const float Power = FMath::Clamp(FlickPower, 0.05f, 1.f);
-		const float Range = FullRange * Power;
-		// The apex is the puck's FlickPeakHeight (2.5 ft) at full power, scaled by the held power like
-		// the range, so a soft flick is a low lob and a full one clears a lying defender.
-		const float Peak = FMath::Max(1.f, Held->FlickPeakHeight) * Power;
+		float Range = FullRange * Power;
+		// An aimed pass (WantedRange >= 0) asks for its own range instead, never past the full flick.
+		const bool bAimed = WantedRange >= 0.f;
+		if (bAimed) { Range = FMath::Clamp(WantedRange, 30.f, FullRange); }
+		// The apex is the puck's FlickPeakHeight (2.5 ft) at full range, scaled with the range actually
+		// flicked, so a soft or short flick is a low lob and a full one clears a lying defender.
+		const float RangeFraction = (FullRange > KINDA_SMALL_NUMBER) ? FMath::Clamp(Range / FullRange, 0.f, 1.f) : Power;
+		const float Peak = FMath::Max(1.f, Held->FlickPeakHeight * RangeFraction);
 		// The swimmer's own speed along the aim goes with the puck (forward only), so flicking on the
 		// move carries further than flicking from a standstill. Dir is horizontal and unit length.
+		// Not for an aimed pass: that range was chosen to stop AT the receiver.
 		const FVector SwimVel = GetVelocity();
-		const float ForwardSpeed = FMath::Max(0.f, static_cast<float>(SwimVel.X * Dir.X + SwimVel.Y * Dir.Y));
+		const float ForwardSpeed = bAimed ? 0.f : FMath::Max(0.f, static_cast<float>(SwimVel.X * Dir.X + SwimVel.Y * Dir.Y));
 		Held->Flick(Dir, Range, Peak, ForwardSpeed);
 		UE_LOG(LogSnorkeler, Log, TEXT("Flick %.0f cm (peak %.0f cm, power %.0f%%) along %s [%s]"),
-			Range, Peak, Power * 100.f, *Dir.ToCompactString(), *Skills.Name);
+			Range, Peak, RangeFraction * 100.f, *Dir.ToCompactString(), *Skills.Name);
 	}
 	else
 	{
-		const float Range = (Skills.BumpDistance > 0.f) ? Skills.BumpDistance : Held->BumpDistance;
+		float Range = (Skills.BumpDistance > 0.f) ? Skills.BumpDistance : Held->BumpDistance;
+		if (WantedRange >= 0.f) { Range = FMath::Clamp(WantedRange, 30.f, Range); }
 		Held->Bump(Dir, Range);
 		UE_LOG(LogSnorkeler, Log, TEXT("Bump %.0f cm along %s [%s]"),
 			Range, *Dir.ToCompactString(), *Skills.Name);

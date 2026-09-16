@@ -1,0 +1,1229 @@
+{
+ "$defs": {
+  "Action": {
+   "additionalProperties": false,
+   "description": "The object form of a `do`. Exactly one verb key is set; the rest are its parameters.",
+   "properties": {
+    "carry_to": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Carry To"
+    },
+    "contain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "none | open | wall",
+     "title": "Contain"
+    },
+    "depth": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "auto | bottom | surface",
+     "title": "Depth"
+    },
+    "dump": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "a point or \"away_from_threat\"",
+     "title": "Dump"
+    },
+    "face": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the verb when alone, else a modifier of hold / go_to",
+     "title": "Face"
+    },
+    "go_to": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Go To"
+    },
+    "hold": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Hold"
+    },
+    "kind": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "auto | bump | flick",
+     "title": "Kind"
+    },
+    "lead": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "seconds of receiver velocity to lead a pass by",
+     "title": "Lead"
+    },
+    "pass_to": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the receiving position name",
+     "title": "Pass To"
+    },
+    "press": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Press"
+    },
+    "require_clear_lane": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Require Clear Lane"
+    },
+    "screen": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ScreenTarget"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Screen"
+    },
+    "speed": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "cruise | sprint",
+     "title": "Speed"
+    },
+    "steal": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Steal"
+    },
+    "style": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "direct | wall | shield",
+     "title": "Style"
+    }
+   },
+   "title": "Action",
+   "type": "object"
+  },
+  "Expect": {
+   "additionalProperties": false,
+   "description": "Either \"true by `by` seconds\" or \"never true (until `until`)\"; exactly one of the two.",
+   "properties": {
+    "after": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the check only arms once this is true",
+     "title": "After"
+    },
+    "by": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "By"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "never": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Never"
+    },
+    "text": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the teaching summary line",
+     "title": "Text"
+    },
+    "until": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "required with `never`",
+     "title": "Until"
+    },
+    "when": {
+     "title": "When",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "when"
+   ],
+   "title": "Expect",
+   "type": "object"
+  },
+  "FormationOverride": {
+   "additionalProperties": false,
+   "properties": {
+    "base": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "one of the five names, or \"custom\"",
+     "title": "Base"
+    },
+    "order": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "dealing order for a custom base",
+     "title": "Order"
+    },
+    "positions": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/$defs/PositionOverride"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Positions"
+    }
+   },
+   "title": "FormationOverride",
+   "type": "object"
+  },
+  "Phase": {
+   "additionalProperties": false,
+   "properties": {
+    "caption": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "what the group reads on screen",
+     "title": "Caption"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "next": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Transition"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "required unless terminal",
+     "title": "Next"
+    },
+    "pause_on_enter": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Pause On Enter"
+    },
+    "rules": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "items": {
+         "$ref": "#/$defs/Rule"
+        },
+        "type": "array"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "position (or \"*\") -> rule list",
+     "title": "Rules"
+    },
+    "terminal": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Terminal"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "title": "Phase",
+   "type": "object"
+  },
+  "PitchPoint": {
+   "additionalProperties": false,
+   "description": "{\"u\": 0.62, \"v\": 0.94}: u along the attack direction, v across the pool.",
+   "properties": {
+    "u": {
+     "description": "0 = our goal line, 1 = the goal we attack",
+     "title": "U",
+     "type": "number"
+    },
+    "v": {
+     "description": "0 = the attacker's LEFT wall, 1 = their RIGHT wall",
+     "title": "V",
+     "type": "number"
+    }
+   },
+   "required": [
+    "u",
+    "v"
+   ],
+   "title": "PitchPoint",
+   "type": "object"
+  },
+  "Play": {
+   "additionalProperties": false,
+   "description": "One coach-mode play (docs/coach_mode.md \"Part 1\").",
+   "properties": {
+    "description": {
+     "description": "the coach's sentence, in the coach's words",
+     "title": "Description",
+     "type": "string"
+    },
+    "expect": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Expect"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "at least three",
+     "title": "Expect"
+    },
+    "formation": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "3-3 | 2-3-1 | 3-2-1 | 3-1-2 | 2-2-2",
+     "title": "Formation"
+    },
+    "formation_override": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FormationOverride"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "name": {
+     "title": "Name",
+     "type": "string"
+    },
+    "notes": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "free text for the coach's play card",
+     "title": "Notes"
+    },
+    "phases": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Phase"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "empty for a Tier 1 formation-only play",
+     "title": "Phases"
+    },
+    "points": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/PitchPoint"
+         },
+         {
+          "$ref": "#/$defs/RelativePoint"
+         }
+        ]
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Points"
+    },
+    "setup": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Setup"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "team": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": "any",
+     "description": "any | White | Black",
+     "title": "Team"
+    },
+    "version": {
+     "default": 1,
+     "title": "Version",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name",
+    "description"
+   ],
+   "title": "Play",
+   "type": "object"
+  },
+  "PlayerSetup": {
+   "additionalProperties": false,
+   "properties": {
+    "at": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "At"
+    },
+    "breath": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "0..1",
+     "title": "Breath"
+    },
+    "down": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "true = on the bottom, false = at the surface",
+     "title": "Down"
+    },
+    "script": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "an opponent sentence under opponents: scripted",
+     "title": "Script"
+    },
+    "u": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "U"
+    },
+    "v": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "V"
+    }
+   },
+   "title": "PlayerSetup",
+   "type": "object"
+  },
+  "PositionOverride": {
+   "additionalProperties": false,
+   "description": "One position's row, play-frame centimetres [ahead, side] (side + = the strong side).",
+   "properties": {
+    "class": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Forward | Wing | Centre | Back | FullBack, for a custom base",
+     "title": "Class"
+    },
+    "cycles": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Cycles"
+    },
+    "deep_swing": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Deep Swing"
+    },
+    "loose": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "number"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Loose"
+    },
+    "opp": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "number"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Opp"
+    },
+    "swing_receiver": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Swing Receiver"
+    },
+    "team": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "number"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Team"
+    }
+   },
+   "title": "PositionOverride",
+   "type": "object"
+  },
+  "RelativePoint": {
+   "additionalProperties": false,
+   "description": "{\"from\": \"puck\", \"ahead\": 250, \"side\": -300}: centimetres off a landmark or a position.",
+   "properties": {
+    "ahead": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "cm along the attack direction",
+     "title": "Ahead"
+    },
+    "behind": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "cm against the attack direction",
+     "title": "Behind"
+    },
+    "from": {
+     "description": "a landmark, a named point, or a position name",
+     "title": "From",
+     "type": "string"
+    },
+    "side": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "cm along the attacker's right (+ = right)",
+     "title": "Side"
+    }
+   },
+   "required": [
+    "from"
+   ],
+   "title": "RelativePoint",
+   "type": "object"
+  },
+  "Rule": {
+   "additionalProperties": false,
+   "description": "One row of a position's first-match decision list: a `when` plus a `do` OR nested `rules`.",
+   "properties": {
+    "do": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/Action"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "a bare verb, or the object form",
+     "title": "Do"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Id"
+    },
+    "rules": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Rule"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the sub-tree form, instead of `do`",
+     "title": "Rules"
+    },
+    "when": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "a condition; omitted = always",
+     "title": "When"
+    }
+   },
+   "title": "Rule",
+   "type": "object"
+  },
+  "ScreenTarget": {
+   "additionalProperties": false,
+   "properties": {
+    "from": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "the point being screened off",
+     "title": "From"
+    },
+    "opponent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "\"nearest\" or one of THEIR position names",
+     "title": "Opponent"
+    }
+   },
+   "title": "ScreenTarget",
+   "type": "object"
+  },
+  "Setup": {
+   "additionalProperties": false,
+   "properties": {
+    "breath": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "real | generous | off",
+     "title": "Breath"
+    },
+    "carrier": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "one of OUR positions",
+     "title": "Carrier"
+    },
+    "kickoff": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "a plain restart from the walls",
+     "title": "Kickoff"
+    },
+    "opponent_carrier": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Opponent Carrier"
+    },
+    "opponent_count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Opponent Count"
+    },
+    "opponent_players": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/$defs/PlayerSetup"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Opponent Players"
+    },
+    "opponent_start": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "mirror_surface | advantage_line | advantage_taker",
+     "title": "Opponent Start"
+    },
+    "opponents": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "default | static | passive | scripted",
+     "title": "Opponents"
+    },
+    "players": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/$defs/PlayerSetup"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "position (or \"*\") -> placement",
+     "title": "Players"
+    },
+    "puck": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PitchPoint"
+      },
+      {
+       "$ref": "#/$defs/RelativePoint"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Puck"
+    },
+    "referees": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "0..3",
+     "title": "Referees"
+    },
+    "roster": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "our positions when short-handed",
+     "title": "Roster"
+    },
+    "seconds": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "play length when no terminal phase ends it",
+     "title": "Seconds"
+    },
+    "seed": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Seed"
+    }
+   },
+   "title": "Setup",
+   "type": "object"
+  },
+  "Transition": {
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "description": "a phase id, or \"end\"",
+     "title": "To",
+     "type": "string"
+    },
+    "when": {
+     "description": "a condition, or \"manual\"",
+     "title": "When",
+     "type": "string"
+    }
+   },
+   "required": [
+    "to",
+    "when"
+   ],
+   "title": "Transition",
+   "type": "object"
+  }
+ },
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "additionalProperties": false,
+ "description": "What the converter asks the model for.",
+ "properties": {
+  "assumptions": {
+   "description": "defaults taken, shown to the coach",
+   "items": {
+    "type": "string"
+   },
+   "title": "Assumptions",
+   "type": "array"
+  },
+  "play": {
+   "$ref": "#/$defs/Play"
+  },
+  "questions": {
+   "description": "ambiguities that CHANGE the play; non-empty blocks",
+   "items": {
+    "type": "string"
+   },
+   "title": "Questions",
+   "type": "array"
+  }
+ },
+ "required": [
+  "play"
+ ],
+ "title": "PoolSnorkeler coach-mode play (docs/coach_mode.md Part 1)",
+ "type": "object"
+}
