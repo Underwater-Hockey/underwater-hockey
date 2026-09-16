@@ -10,6 +10,7 @@
 class ASnorkelerCharacter;
 class ASnorkelerAIController;
 class ASnorkelerRefereeController;
+class AUwhDeckRefereeStation;
 
 UCLASS()
 class POOLSNORKELER_API ASnorkelerGameMode : public AGameModeBase
@@ -155,6 +156,22 @@ public:
 	/** Referee names, per the contract: "Ref-1".."Ref-3". */
 	static FString RefereeName(int32 Index) { return FString::Printf(TEXT("Ref-%d"), Index + 1); }
 
+	// ---- underwater signals (docs/signals.md) ----------------------------------------
+	/** Spawn the chief (deck) referee's station at BeginPlay: table, chair, the seated referee and,
+	    per the user's settings, the underwater buzzer or the half-submerged pipe. Presentation only,
+	    and never spawned under -nullrhi, so the headless sim batches are unchanged. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Signal") bool bSpawnSignalStation = true;
+	/** The chief referee's reaction time between a goal and the stop signal (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Signal") float StopSignalDelay = 0.35f;
+	/** The deck referee's station, or null (none spawned / -nullrhi). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Signal") AUwhDeckRefereeStation* GetSignalStation() const { return SignalStation.Get(); }
+	/** The mode chosen in the settings (USnorkelerSettings::SignalMode). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Signal") EUwhSignalMode GetSignalMode() const;
+	/** Console: `SetSignalMode buzzer` / `SetSignalMode pipe` - same as the settings menu, and saved. */
+	UFUNCTION(Exec) void SetSignalMode(const FString& ModeName);
+	/** Console: `TestSignal start` / `TestSignal stop` - sound it now in the current mode. */
+	UFUNCTION(Exec) void TestSignal(const FString& KindName);
+
 	// ---- formations ---------------------------------------------------------
 	/** The shape each side plays. Bots take the formation's positions in order by their index inside
 	    the team; a human on a side occupies the first position. See docs/ai_tactics.md. */
@@ -226,6 +243,14 @@ protected:
 	void HoldHumanForKickoff();
 	/** The human's pawn if it is in the match (a spectator does not count), else null. */
 	ASnorkelerCharacter* GetHumanPawn() const;
+
+	// ---- underwater signals ---------------------------------------------------
+	/** Find the station already in the level, or build one on the south deck at the middle of the
+	    pitch (off the pool actor's own transform). No-op without a renderer. */
+	void SpawnSignalStation();
+	/** Ask the station for a signal; silently does nothing when there is no station. */
+	void SoundSignal(EUwhSignalKind Kind, float DelaySeconds, bool bPreview = false);
+	TWeakObjectPtr<AUwhDeckRefereeStation> SignalStation;
 
 	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
 	bool bPuckPlaced = true;

@@ -2,6 +2,8 @@
 #include "SnorkelerGameMode.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerPlayerController.h"
+#include "SnorkelerSettings.h"
+#include "UwhDeckRefereeStation.h"
 #include "BreathComponent.h"
 
 #include "GameFramework/PlayerController.h"
@@ -36,6 +38,7 @@ namespace
 		case ESnorkelerTouchButton::Rise:  return TEXT("RISE");
 		case ESnorkelerTouchButton::Stick: return TEXT("STICK");
 		case ESnorkelerTouchButton::View:  return TEXT("VIEW");
+		case ESnorkelerTouchButton::Menu:  return TEXT("MENU");
 		default:                           return TEXT("");
 		}
 	}
@@ -58,6 +61,27 @@ void ASnorkelerHUD::DrawHUD()
 {
 	Super::DrawHUD();
 
+	if (!Canvas || !GEngine) { return; }
+
+	// The controller cannot do this for itself: a paused player controller ticks its input and
+	// nothing else, and the settings panel pauses the game.
+	ASnorkelerPlayerController* MenuPC = Cast<ASnorkelerPlayerController>(PlayerOwner);
+	if (MenuPC) { MenuPC->TickSettingsMenu(); }
+
+	DrawMatchHUD();
+
+	// Last, over everything, including the dead-ball banners (which return early below).
+	if (MenuPC && MenuPC->IsSettingsMenuOpen())
+	{
+		if (UFont* MenuFont = GEngine->GetLargeFont())
+		{
+			DrawSettingsMenu(MenuPC->GetSettingsMenu(), MenuFont, GetUiScale());
+		}
+	}
+}
+
+void ASnorkelerHUD::DrawMatchHUD()
+{
 	if (!Canvas || !GEngine) { return; }
 
 	UWorld* World = GetWorld();
@@ -158,6 +182,35 @@ void ASnorkelerHUD::DrawHUD()
 			{
 				DrawTouchControls(TouchState, Font, UiScale);
 			}
+			// --- where the settings live, for a build with no MENU button under the thumb. One faint
+			// line in the bottom-right corner, and not while the panel itself is up.
+			else if (!TouchPC->IsSettingsMenuOpen())
+			{
+				const FString HintText = TEXT("[O]  SETTINGS");
+				const float HintScale = FMath::Max(0.1f, 0.7f * UiScale);
+				const float HintW = static_cast<float>(Font->GetStringSize(*HintText)) * HintScale;
+				const float HintH = Font->GetMaxCharHeight() * HintScale;
+				DrawText(HintText, SettingsHintColor,
+					Canvas->ClipX - SafeAreaRight - HintW - 12.f * UiScale,
+					Canvas->ClipY - SafeAreaBottom - HintH - 10.f * UiScale, Font, HintScale);
+			}
+		}
+	}
+
+	// --- what the chief referee just sounded, under the scoreboard: the signal is the one piece of
+	// the match a player can miss entirely with the sound off, and the headless clips have none.
+	if (const AUwhDeckRefereeStation* Station = GM->GetSignalStation())
+	{
+		FString SignalText;
+		float SignalPulse = 0.f;
+		if (Station->GetCaption(SignalText, SignalPulse))
+		{
+			const float SignalScale = FMath::Max(0.1f, TextScale * 0.6f);
+			const float SignalW = static_cast<float>(Font->GetStringSize(*SignalText)) * SignalScale;
+			FLinearColor SignalColor = SignalCaptionColor;
+			SignalColor.A *= FMath::Lerp(0.45f, 1.f, FMath::Clamp(SignalPulse, 0.f, 1.f));
+			DrawText(SignalText, SignalColor, CentreX - SignalW * 0.5f,
+				DrawY + Font->GetMaxCharHeight() * TextScale * 1.75f, Font, SignalScale);
 		}
 	}
 
@@ -206,6 +259,114 @@ void ASnorkelerHUD::DrawHUD()
 	if (Since < -0.05f || Since >= GoalFlashSeconds) { return; }
 	DrawBanner(FString::Printf(TEXT("GOAL!  %s"), *GM->LastGoalText), GoalBannerColor,
 		1.f - FMath::Max(Since, 0.f) / GoalFlashSeconds);
+}
+
+// ---------------------------------------------------------------------------
+// Settings panel
+// ---------------------------------------------------------------------------
+// Canvas only, like everything else here. ASnorkelerPlayerController owns the layout, the selection
+// and the input; this paints the rows it reports and reads the one setting they change.
+void ASnorkelerHUD::DrawSettingsMenu(const FSnorkelerSettingsMenuState& State, UFont* InFont, float InUiScale)
+{
+	if (!Canvas || !InFont || !State.bOpen) { return; }
+
+	const float UiScale = FMath::Max(0.01f, InUiScale);
+	const float PanelX = static_cast<float>(State.PanelMin.X);
+	const float PanelY = static_cast<float>(State.PanelMin.Y);
+	const float PanelW = static_cast<float>(State.PanelMax.X - State.PanelMin.X);
+	const float PanelH = static_cast<float>(State.PanelMax.Y - State.PanelMin.Y);
+	const float Line = FMath::Max(1.f, 2.f * UiScale);
+
+	DrawRect(MenuDimColor, 0.f, 0.f, Canvas->ClipX, Canvas->ClipY);
+	DrawRect(MenuPanelColor, PanelX, PanelY, PanelW, PanelH);
+	DrawLine(PanelX, PanelY, PanelX + PanelW, PanelY, MenuAccentColor, Line);
+	DrawLine(PanelX, PanelY + PanelH, PanelX + PanelW, PanelY + PanelH, MenuAccentColor, Line);
+	DrawLine(PanelX, PanelY, PanelX, PanelY + PanelH, MenuAccentColor, Line);
+	DrawLine(PanelX + PanelW, PanelY, PanelX + PanelW, PanelY + PanelH, MenuAccentColor, Line);
+
+	// --- title, and a reminder that the match is standing still behind it.
+	const float TitleScale = 1.4f * UiScale;
+	DrawText(TEXT("SETTINGS"), MenuAccentColor, PanelX + 30.f * UiScale, PanelY + 20.f * UiScale, InFont, TitleScale);
+	{
+		const FString PausedText = TEXT("PAUSED");
+		const float PausedScale = 0.7f * UiScale;
+		const float PausedW = static_cast<float>(InFont->GetStringSize(*PausedText)) * PausedScale;
+		FLinearColor PausedColor = NeutralColor;
+		PausedColor.A *= 0.6f;
+		DrawText(PausedText, PausedColor, PanelX + PanelW - 30.f * UiScale - PausedW,
+			PanelY + 26.f * UiScale, InFont, PausedScale);
+	}
+
+	const EUwhSignalMode SignalMode = USnorkelerSettings::GetSignalMode();
+	const float RowScale = 0.95f * UiScale;
+	const float RowTextH = InFont->GetMaxCharHeight() * RowScale;
+
+	for (int32 Index = 0; Index < State.Rows.Num(); ++Index)
+	{
+		const FSnorkelerMenuRowRect& Row = State.Rows[Index];
+		const bool bSelected = (Index == State.Selected);
+		const float RowX = static_cast<float>(Row.Min.X);
+		const float RowY = static_cast<float>(Row.Min.Y);
+		const float RowW = static_cast<float>(Row.Max.X - Row.Min.X);
+		const float RowH = static_cast<float>(Row.Max.Y - Row.Min.Y);
+
+		DrawRect(bSelected ? MenuRowSelectedColor : MenuRowColor, RowX, RowY, RowW, RowH);
+		if (bSelected)
+		{
+			DrawRect(MenuAccentColor, RowX, RowY, 4.f * UiScale, RowH);
+		}
+		const float TextY = RowY + (RowH - RowTextH) * 0.5f;
+
+		FString Label;
+		FString Value;
+		switch (Row.Row)
+		{
+		case ESnorkelerMenuRow::SignalMode:
+			Label = TEXT("Underwater signal");
+			Value = FString::Printf(TEXT("<    %s    >"), UwhSignalModeName(SignalMode));
+			break;
+		case ESnorkelerMenuRow::TestStart: Label = TEXT("Test the start signal"); break;
+		case ESnorkelerMenuRow::TestStop:  Label = TEXT("Test the stop signal");  break;
+		default:                           Label = TEXT("Resume match");          break;
+		}
+
+		DrawText(Label, bSelected ? MenuAccentColor : NeutralColor, RowX + 18.f * UiScale, TextY, InFont, RowScale);
+		if (!Value.IsEmpty())
+		{
+			const float ValueW = static_cast<float>(InFont->GetStringSize(*Value)) * RowScale;
+			DrawText(Value, bSelected ? MenuAccentColor : NeutralColor,
+				RowX + RowW - 18.f * UiScale - ValueW, TextY, InFont, RowScale);
+		}
+
+		// --- two lines under the mode row saying what the chosen mode actually is.
+		if (Row.Row == ESnorkelerMenuRow::SignalMode)
+		{
+			const TCHAR* DescA = (SignalMode == EUwhSignalMode::Pipe)
+				? TEXT("The deck referee strikes a 5 ft steel pipe, standing half submerged")
+				: TEXT("An underwater speaker on the pool wall, keyed from the referees' table.");
+			const TCHAR* DescB = (SignalMode == EUwhSignalMode::Pipe)
+				? TEXT("against the wall, with a 12 in pipe: one strike starts play, a fast series stops it.")
+				: TEXT("One long blast starts play; a series of short blasts stops it.");
+			const float DescScale = FMath::Max(0.1f, 0.62f * UiScale);
+			const float DescH = InFont->GetMaxCharHeight() * DescScale;
+			FLinearColor DescColor = NeutralColor;
+			DescColor.A *= 0.75f;
+			DrawText(DescA, DescColor, RowX + 18.f * UiScale, RowY + RowH + 10.f * UiScale, InFont, DescScale);
+			DrawText(DescB, DescColor, RowX + 18.f * UiScale, RowY + RowH + 10.f * UiScale + DescH * 1.25f, InFont, DescScale);
+		}
+	}
+
+	// --- key hints along the bottom of the panel.
+	{
+		const FString HelpText = TEXT("Up / Down  select      Left / Right  change      Enter  choose      O or Esc  close");
+		const float HelpScale = FMath::Max(0.1f, 0.6f * UiScale);
+		const float HelpW = static_cast<float>(InFont->GetStringSize(*HelpText)) * HelpScale;
+		const float HelpH = InFont->GetMaxCharHeight() * HelpScale;
+		FLinearColor HelpColor = NeutralColor;
+		HelpColor.A *= 0.6f;
+		DrawText(HelpText, HelpColor, PanelX + (PanelW - HelpW) * 0.5f,
+			PanelY + PanelH - HelpH - 14.f * UiScale, InFont, HelpScale);
+	}
 }
 
 // ---------------------------------------------------------------------------

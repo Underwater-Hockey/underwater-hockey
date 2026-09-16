@@ -20,7 +20,7 @@ Two files do the work:
 ```
   safe area (notch / Dynamic Island / home indicator) inset on all four sides
  +--------------------------------------------------------------------------+
- |                        WHITE  3  :  2  BLACK                       (VIEW) |  <- VIEW: small, top-right
+ |                     WHITE  3  :  2  BLACK                   (MENU) (VIEW) |  <- MENU / VIEW: small, top-right
  |                     otter:  swim 210  sprint x1.35 ...                    |
  |                                                                           |
  |                                                                           |
@@ -48,6 +48,7 @@ Two files do the work:
 | **RISE** | Right edge, above DIVE | `IA_Ascend` | **Held.** Same path as Left Ctrl. |
 | **STICK** | Right edge, above RISE, larger | `IA_Stick` | Press → `Input_StickStarted` (steal if a puck is in range, else arm the hold clock). Release before `FlickHoldTime` = bump; after = flick. The filling arc on the button plus the existing `FLICK` marker under the crosshair tell the player which they are about to get. |
 | **VIEW** | Small, top-right | `IA_ToggleView` | One toggle per press (injected for exactly one frame, because the action is bound to `Started` only). |
+| **MENU** | Small, top-right beside VIEW | none — it is not gameplay | Opens the settings panel (`docs/signals.md`) on the press: the touch is handled in `OnTouchBegin` and never tracked as a gameplay finger, so nothing is left held while the game is paused. While the panel is up, a finger anywhere on it works the rows and the gameplay roles are not assigned at all. |
 
 Peak simultaneous fingers: stick + look + a button = **3**, occasionally 4 (STICK while diving).
 `MaxTouchPoints` is 5.
@@ -153,7 +154,7 @@ pixel value is quoted at the same **1280×720 reference** the breath bar uses an
 | `bInvertLookY` | `false` | Drag up looks up by default (the mouse convention). |
 | `ButtonRadius` | `46` | DIVE and RISE. |
 | `StickButtonRadius` | `62` | STICK. |
-| `ViewButtonRadius` | `28` | VIEW. |
+| `ViewButtonRadius` | `28` | VIEW, and the MENU button beside it. |
 | `ButtonSpacing` | `22` | Gap between stacked buttons. |
 | `ButtonMarginX` | `62` | Safe right edge → column centre. |
 | `ButtonMarginY` | `34` | Safe bottom edge → bottom of DIVE. |

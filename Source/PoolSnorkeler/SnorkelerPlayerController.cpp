@@ -1,6 +1,9 @@
 #include "SnorkelerPlayerController.h"
 #include "PoolSnorkeler.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerGameMode.h"
+#include "SnorkelerSettings.h"
+#include "UwhDeckRefereeStation.h"
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -64,6 +67,12 @@ void ASnorkelerPlayerController::BeginPlay()
 
 void ASnorkelerPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// Never leave the session paused, cursor-locked or with the menu's input component on the stack.
+	if (SettingsMenu.bOpen)
+	{
+		CloseSettingsMenu();
+	}
+
 	// Leave the editor exactly as we found it: a PIE session that forced mouse-as-touch on must not
 	// leave the next one (or the editor viewport) in that mode.
 	if (bTouchEmulationApplied)
@@ -93,9 +102,21 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	// as IE_Repeat - and a finger that is not moving sends nothing at all, which is exactly why the
 	// tracked positions below are kept in a table and read from PlayerTick rather than acted on in
 	// the event.
-	InputComponent->BindTouch(EInputEvent::IE_Pressed, this, &ASnorkelerPlayerController::OnTouchBegin);
-	InputComponent->BindTouch(EInputEvent::IE_Repeat, this, &ASnorkelerPlayerController::OnTouchMoved);
-	InputComponent->BindTouch(EInputEvent::IE_Released, this, &ASnorkelerPlayerController::OnTouchEnd);
+	// bExecuteWhenPaused on all three: the settings menu pauses the game and is still worked with a
+	// finger, and a finger that lifts while paused must not stay in the tracking table.
+	InputComponent->BindTouch(EInputEvent::IE_Pressed, this, &ASnorkelerPlayerController::OnTouchBegin).bExecuteWhenPaused = true;
+	InputComponent->BindTouch(EInputEvent::IE_Repeat, this, &ASnorkelerPlayerController::OnTouchMoved).bExecuteWhenPaused = true;
+	InputComponent->BindTouch(EInputEvent::IE_Released, this, &ASnorkelerPlayerController::OnTouchEnd).bExecuteWhenPaused = true;
+
+	// The settings toggle lives on the controller's own always-on input component. None of these keys
+	// is one the swimmer uses (Escape is the packaged build's menu key; in PIE it stops the session,
+	// which is why O is there as well).
+	const FKey ToggleKeys[] = { EKeys::O, EKeys::Escape, EKeys::Gamepad_Special_Right };
+	for (const FKey& ToggleKey : ToggleKeys)
+	{
+		InputComponent->BindKey(ToggleKey, EInputEvent::IE_Pressed, this,
+			&ASnorkelerPlayerController::ToggleSettingsMenu).bExecuteWhenPaused = true;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -277,6 +298,11 @@ void ASnorkelerPlayerController::UpdateLayout()
 	FSnorkelerTouchButtonState& ViewButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::View)];
 	ViewButton.Radius = ViewR;
 	ViewButton.Centre = FVector2D(SizeX - Safe.Right - ViewR, Safe.Top + ViewR);
+
+	// MENU sits beside VIEW, along the top edge: a finger has no Escape key.
+	FSnorkelerTouchButtonState& MenuButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Menu)];
+	MenuButton.Radius = ViewR;
+	MenuButton.Centre = FVector2D(ViewButton.Centre.X - ViewR * 2.f - Gap, ViewButton.Centre.Y);
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +319,23 @@ FSnorkelerTouchPoint* ASnorkelerPlayerController::FindTouch(int32 FingerIndex)
 
 void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location)
 {
+	// The settings panel is on top of everything: a finger on it works the menu and is not tracked as
+	// a gameplay touch at all (so nothing is left held when the panel closes).
+	if (SettingsMenu.bOpen)
+	{
+		const FVector2D Point(Location.X, Location.Y);
+		for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
+		{
+			if (SettingsMenu.Rows[Index].Contains(Point))
+			{
+				SettingsMenu.Selected = Index;
+				ActivateMenuRow(Index);
+				return;
+			}
+		}
+		return;
+	}
+
 	if (!bTouchControlsEnabled) { return; }
 
 	// The very first touch of a session can land before any PlayerTick has run.
@@ -319,6 +362,12 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		if (Button.Radius <= 0.f) { continue; }
 		if (FVector2D::Distance(Screen, Button.Centre) <= Button.Radius * Slop)
 		{
+			// MENU opens the panel there and then; it is not a held gameplay button.
+			if (Button.Button == ESnorkelerTouchButton::Menu)
+			{
+				OpenSettingsMenu();
+				return;
+			}
 			Point.Role = ESnorkelerTouchRole::Button;
 			Point.Button = Button.Button;
 			Touches.Add(Point);
@@ -589,6 +638,246 @@ void ASnorkelerPlayerController::InjectTouchInput()
 
 	TouchState.bSprinting = bSprintLatched;
 	TouchState.bAutoPilot = Swimmer->IsAutoPilot();
+}
+
+// ---------------------------------------------------------------------------
+// Settings menu
+// ---------------------------------------------------------------------------
+// Canvas only, like the rest of this game's UI: the controller owns the layout, the selection and
+// the input, and ASnorkelerHUD paints what GetSettingsMenu() reports. Opening it pauses the game and
+// pushes an input component of its own on top of the stack, so the swimmer's Enhanced Input bindings
+// need no "is a menu open?" test anywhere.
+void ASnorkelerPlayerController::ToggleSettingsMenu()
+{
+	if (SettingsMenu.bOpen) { CloseSettingsMenu(); }
+	else                    { OpenSettingsMenu(); }
+}
+
+void ASnorkelerPlayerController::OpenSettingsMenu()
+{
+	if (SettingsMenu.bOpen) { return; }
+
+	if (!SettingsMenuInput)
+	{
+		UClass* ComponentClass = UInputSettings::GetDefaultInputComponentClass();
+		if (!ComponentClass) { ComponentClass = UInputComponent::StaticClass(); }
+		SettingsMenuInput = NewObject<UInputComponent>(this, ComponentClass, TEXT("SettingsMenuInput"));
+
+		// Everything here is bExecuteWhenPaused: the game is paused for as long as the panel is up.
+		auto BindMenuKey = [this](const FKey& Key, EInputEvent Event, void (ASnorkelerPlayerController::* Handler)())
+		{
+			SettingsMenuInput->BindKey(Key, Event, this, Handler).bExecuteWhenPaused = true;
+		};
+		const FKey UpKeys[]     = { EKeys::Up, EKeys::W, EKeys::Gamepad_DPad_Up };
+		const FKey DownKeys[]   = { EKeys::Down, EKeys::S, EKeys::Gamepad_DPad_Down };
+		const FKey LeftKeys[]   = { EKeys::Left, EKeys::A, EKeys::Gamepad_DPad_Left };
+		const FKey RightKeys[]  = { EKeys::Right, EKeys::D, EKeys::Gamepad_DPad_Right };
+		const FKey AcceptKeys[] = { EKeys::Enter, EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom };
+		const FKey BackKeys[]   = { EKeys::BackSpace, EKeys::Gamepad_FaceButton_Right };
+		for (const FKey& Key : UpKeys)     { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Up); }
+		for (const FKey& Key : DownKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Down); }
+		for (const FKey& Key : LeftKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Left); }
+		for (const FKey& Key : RightKeys)  { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Right); }
+		for (const FKey& Key : AcceptKeys) { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Accept); }
+		for (const FKey& Key : BackKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Back); }
+		// On RELEASE, so the click that closes the panel cannot also reach the pusher on the way out.
+		BindMenuKey(EKeys::LeftMouseButton, IE_Released, &ASnorkelerPlayerController::Menu_Click);
+	}
+
+	SettingsMenu.bOpen = true;
+	SettingsMenu.Selected = 0;
+	// Whatever was being held goes: the pawn will not see input again until the panel closes.
+	ReleaseAllTouches();
+	PushInputComponent(SettingsMenuInput);
+
+	bMenuPausedGame = !IsPaused() && SetPause(true);
+
+	bShowMouseCursor = true;
+	FInputModeGameAndUI MenuInputMode;
+	MenuInputMode.SetHideCursorDuringCapture(false);
+	MenuInputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	SetInputMode(MenuInputMode);
+
+	int32 SizeX = 0;
+	int32 SizeY = 0;
+	GetViewportSize(SizeX, SizeY);
+	UpdateSettingsMenuLayout(SizeX, SizeY);
+	double MouseX = 0.0;
+	double MouseY = 0.0;
+	if (GetMousePosition(MouseX, MouseY)) { LastMenuMouse = FVector2D(MouseX, MouseY); }
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Settings] menu open (signal: %s)"),
+		UwhSignalModeName(USnorkelerSettings::GetSignalMode()));
+}
+
+void ASnorkelerPlayerController::CloseSettingsMenu()
+{
+	if (!SettingsMenu.bOpen) { return; }
+
+	SettingsMenu.bOpen = false;
+	if (SettingsMenuInput) { PopInputComponent(SettingsMenuInput); }
+	if (bMenuPausedGame)
+	{
+		SetPause(false);
+		bMenuPausedGame = false;
+	}
+	bShowMouseCursor = false;
+	SetInputMode(FInputModeGameOnly());
+}
+
+void ASnorkelerPlayerController::UpdateSettingsMenuLayout(int32 SizeX, int32 SizeY)
+{
+	if (SizeX <= 0 || SizeY <= 0) { return; }
+	MenuLayoutX = SizeX;
+	MenuLayoutY = SizeY;
+
+	// Same 1280x720 reference every other piece of UI is quoted at.
+	const float UiScale = SnorkelerTouchUiScale(SizeX, SizeY);
+	SettingsMenu.UiScale = UiScale;
+
+	const float PanelW = 640.f * UiScale;
+	const float PanelH = 400.f * UiScale;
+	const FVector2D Centre(SizeX * 0.5f, SizeY * 0.5f);
+	SettingsMenu.PanelMin = Centre - FVector2D(PanelW, PanelH) * 0.5;
+	SettingsMenu.PanelMax = SettingsMenu.PanelMin + FVector2D(PanelW, PanelH);
+
+	const float RowLeft = static_cast<float>(SettingsMenu.PanelMin.X) + 30.f * UiScale;
+	const float RowRight = static_cast<float>(SettingsMenu.PanelMax.X) - 30.f * UiScale;
+	const float Top = static_cast<float>(SettingsMenu.PanelMin.Y);
+
+	// Row tops / bottoms in reference pixels; the mode row leaves room for its two description lines.
+	const float Bands[static_cast<int32>(ESnorkelerMenuRow::Count)][2] =
+	{
+		{ 78.f, 126.f },     // SignalMode  (description 132..192)
+		{ 204.f, 246.f },    // TestStart
+		{ 252.f, 294.f },    // TestStop
+		{ 310.f, 352.f },    // Resume
+	};
+
+	SettingsMenu.Rows.SetNum(static_cast<int32>(ESnorkelerMenuRow::Count));
+	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
+	{
+		FSnorkelerMenuRowRect& Row = SettingsMenu.Rows[Index];
+		Row.Row = static_cast<ESnorkelerMenuRow>(Index);
+		Row.Min = FVector2D(RowLeft, Top + Bands[Index][0] * UiScale);
+		Row.Max = FVector2D(RowRight, Top + Bands[Index][1] * UiScale);
+	}
+}
+
+void ASnorkelerPlayerController::TickSettingsMenu()
+{
+	int32 SizeX = 0;
+	int32 SizeY = 0;
+	GetViewportSize(SizeX, SizeY);
+	if (SizeX != MenuLayoutX || SizeY != MenuLayoutY)
+	{
+		UpdateSettingsMenuLayout(SizeX, SizeY);
+	}
+	if (!SettingsMenu.bOpen) { return; }
+
+	// Hover follows the mouse, but only once it has actually moved: otherwise a resting cursor would
+	// fight the keyboard / gamepad selection every frame.
+	double MouseX = 0.0;
+	double MouseY = 0.0;
+	if (!GetMousePosition(MouseX, MouseY)) { return; }
+	const FVector2D Mouse(MouseX, MouseY);
+	if (Mouse.Equals(LastMenuMouse, 0.5)) { return; }
+	LastMenuMouse = Mouse;
+	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
+	{
+		if (SettingsMenu.Rows[Index].Contains(Mouse))
+		{
+			SettingsMenu.Selected = Index;
+			return;
+		}
+	}
+}
+
+void ASnorkelerPlayerController::Menu_Up()
+{
+	const int32 Count = SettingsMenu.Rows.Num();
+	if (Count > 0) { SettingsMenu.Selected = (SettingsMenu.Selected + Count - 1) % Count; }
+}
+
+void ASnorkelerPlayerController::Menu_Down()
+{
+	const int32 Count = SettingsMenu.Rows.Num();
+	if (Count > 0) { SettingsMenu.Selected = (SettingsMenu.Selected + 1) % Count; }
+}
+
+void ASnorkelerPlayerController::Menu_Left()
+{
+	if (SettingsMenu.Rows.IsValidIndex(SettingsMenu.Selected)
+		&& SettingsMenu.Rows[SettingsMenu.Selected].Row == ESnorkelerMenuRow::SignalMode)
+	{
+		CycleSignalMode();
+	}
+}
+
+void ASnorkelerPlayerController::Menu_Right()
+{
+	Menu_Left();   // two modes: either arrow is the same toggle
+}
+
+void ASnorkelerPlayerController::Menu_Accept()
+{
+	ActivateMenuRow(SettingsMenu.Selected);
+}
+
+void ASnorkelerPlayerController::Menu_Back()
+{
+	CloseSettingsMenu();
+}
+
+void ASnorkelerPlayerController::Menu_Click()
+{
+	if (!SettingsMenu.bOpen) { return; }
+	double MouseX = 0.0;
+	double MouseY = 0.0;
+	if (!GetMousePosition(MouseX, MouseY)) { return; }
+	const FVector2D Mouse(MouseX, MouseY);
+	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
+	{
+		if (SettingsMenu.Rows[Index].Contains(Mouse))
+		{
+			SettingsMenu.Selected = Index;
+			ActivateMenuRow(Index);
+			return;
+		}
+	}
+}
+
+void ASnorkelerPlayerController::ActivateMenuRow(int32 RowIndex)
+{
+	if (!SettingsMenu.Rows.IsValidIndex(RowIndex)) { return; }
+	switch (SettingsMenu.Rows[RowIndex].Row)
+	{
+	case ESnorkelerMenuRow::SignalMode: CycleSignalMode();   break;
+	case ESnorkelerMenuRow::TestStart:  PreviewSignal(false); break;
+	case ESnorkelerMenuRow::TestStop:   PreviewSignal(true);  break;
+	default:                            CloseSettingsMenu();  break;
+	}
+}
+
+void ASnorkelerPlayerController::CycleSignalMode()
+{
+	const EUwhSignalMode Current = USnorkelerSettings::GetSignalMode();
+	const EUwhSignalMode Next = (Current == EUwhSignalMode::Buzzer) ? EUwhSignalMode::Pipe : EUwhSignalMode::Buzzer;
+	// Saved straight away, and the station re-dresses itself on its next tick.
+	USnorkelerSettings::SetSignalMode(Next);
+}
+
+void ASnorkelerPlayerController::PreviewSignal(bool bStopSignal)
+{
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+	const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>();
+	if (!GM) { return; }
+	if (AUwhDeckRefereeStation* Station = GM->GetSignalStation())
+	{
+		// bPreview: the game is paused behind the panel and the sound still has to be audible.
+		Station->RequestSignal(bStopSignal ? EUwhSignalKind::Stop : EUwhSignalKind::Start, 0.f, true);
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -1479,7 +1479,9 @@ void ASnorkelerCharacter::ResolveBodyAssets()
 void ASnorkelerCharacter::FindPoolAndRegisterWater()
 {
 	if (!SnorkelerMovement) { return; }
-	for (TActorIterator<AOlympicPoolActor> It(GetWorld()); It; ++It)
+	// The first pool only. An `if`, not a loop that returns at once: Clang on Mac builds with
+	// -Werror,-Wunreachable-code-loop-increment and rejects the loop form.
+	if (TActorIterator<AOlympicPoolActor> It(GetWorld()); It)
 	{
 		SnorkelerMovement->SetWaterBounds(It->GetWaterBounds());
 		UE_LOG(LogSnorkeler, Log, TEXT("Registered pool water bounds: %s"), *It->GetWaterBounds().ToString());

@@ -322,26 +322,29 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	// ---- 2. formations -----------------------------------------------------------
 	// Missing sides go back to the 3-3 default, so nothing leaks from the previous run of a batch.
 	{
-		EUwhFormation White = EUwhFormation::F_3_3;
-		EUwhFormation Black = EUwhFormation::F_3_3;
+		// Not `White` / `Black`: the module is unity-built, so a file-scope name anywhere in the
+		// chunk is in scope here (OlympicPoolActor.cpp has a `White` colour), and the module builds
+		// with ShadowVariableWarningLevel = Error.
+		EUwhFormation WhiteShape = EUwhFormation::F_3_3;
+		EUwhFormation BlackShape = EUwhFormation::F_3_3;
 		const TSharedPtr<FJsonObject>* Formations = nullptr;
 		if (Spec->TryGetObjectField(TEXT("formations"), Formations) && Formations && Formations->IsValid())
 		{
 			FString Name;
-			if ((*Formations)->TryGetStringField(TEXT("White"), Name) && !UwhFormationFromString(Name, White))
+			if ((*Formations)->TryGetStringField(TEXT("White"), Name) && !UwhFormationFromString(Name, WhiteShape))
 			{
 				OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a formation (White)"), *Name);
 				return false;
 			}
-			if ((*Formations)->TryGetStringField(TEXT("Black"), Name) && !UwhFormationFromString(Name, Black))
+			if ((*Formations)->TryGetStringField(TEXT("Black"), Name) && !UwhFormationFromString(Name, BlackShape))
 			{
 				OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a formation (Black)"), *Name);
 				return false;
 			}
 		}
 		// Set directly rather than through SetFormation: the bots that read them are spawned below.
-		GM->WhiteFormation = White;
-		GM->BlackFormation = Black;
+		GM->WhiteFormation = WhiteShape;
+		GM->BlackFormation = BlackShape;
 	}
 
 	// ---- 3. seed -----------------------------------------------------------------
