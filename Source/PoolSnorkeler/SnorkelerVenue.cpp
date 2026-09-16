@@ -648,10 +648,12 @@ void ASnorkelerVenue::BuildBeach()
 	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY1, GroundBottom), FVector(SandFar + 5000.0, SandFar, GroundTop), SandTile);
 	AddTiledSpan(Sand, FVector(-SandFar, SnorkelerVenueDeckY0, GroundBottom), FVector(SnorkelerVenueDeckX0, SnorkelerVenueDeckY1, GroundTop), SandTile);
 	AddTiledSpan(Sand, FVector(SnorkelerVenueDeckX1, SnorkelerVenueDeckY0, GroundBottom), FVector(SandFar + 5000.0, SnorkelerVenueDeckY1, GroundTop), SandTile);
-	// Outer ring to the horizon: north past the near sand, and west / east from the shore line north.
+	// Outer ring to the horizon: north past the near sand, and west / east from the waterline north. It
+	// starts at WaterlineY rather than at the top of the shore ramp, so the coast runs straight on past
+	// the near beach instead of stepping ~5 m inland there (a notch, visible from the air).
 	AddTiledSpan(Sand, FVector(-SandFar, SandFar, GroundBottom), FVector(SandFar + 5000.0, HorizonFar, GroundTop), HorizonTile);
-	AddTiledSpan(Sand, FVector(-HorizonFar, ShoreTopY, GroundBottom), FVector(-SandFar, HorizonFar, GroundTop), HorizonTile);
-	AddTiledSpan(Sand, FVector(SandFar + 5000.0, ShoreTopY, GroundBottom), FVector(HorizonFar, HorizonFar, GroundTop), HorizonTile);
+	AddTiledSpan(Sand, FVector(-HorizonFar, WaterlineY, GroundBottom), FVector(-SandFar, HorizonFar, GroundTop), HorizonTile);
+	AddTiledSpan(Sand, FVector(SandFar + 5000.0, WaterlineY, GroundBottom), FVector(HorizonFar, HorizonFar, GroundTop), HorizonTile);
 
 	// --- shore ramp: tilted about X so its top face runs from (ShoreTopY, -20) down to (ShoreBottomY, -80).
 	{
