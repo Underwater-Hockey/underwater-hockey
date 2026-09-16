@@ -1386,23 +1386,9 @@ def build_level(mats):
         warn("lumen pp settings: %r" % e)
     ppv.set_editor_property("settings", s)
 
-    # --- ground: four grass strips around the deck footprint (a single plane would cover the basin)
-    E = 20000.0
-    x0, x1 = -DECK_W - 30, POOL_L + DECK_W + 30
-    y0, y1 = -DECK_W - 30, POOL_W + DECK_W + 30
-    strips = [("Ground_S", (x0 - E + x1 + E) / 2, (-E + y0) / 2, (x1 + E) - (x0 - E), y0 + E),
-              ("Ground_N", (x0 - E + x1 + E) / 2, (y1 + E) / 2, (x1 + E) - (x0 - E), E - y1),
-              ("Ground_W", (x0 - E + x0) / 2, (y0 + y1) / 2, E, y1 - y0),
-              ("Ground_E", (x1 + E + x1) / 2, (y0 + y1) / 2, E, y1 - y0)]
-    for name, gx, gy, sx, sy in strips:
-        ground = spawn(unreal.StaticMeshActor, (gx, gy, -DECK_THICK), label=name)
-        gmc = ground.get_component_by_class(unreal.StaticMeshComponent)
-        gmc.set_mobility(unreal.ComponentMobility.STATIC)
-        gmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Plane"))
-        ground.set_actor_scale3d(unreal.Vector(sx / 100.0, sy / 100.0, 1))
-        if mats.get("grass"):
-            gmc.set_material(0, mats["grass"])
-        ground.set_folder_path("Environment")
+    # --- ground: grass strips around the deck footprint (a single plane would cover the basin)
+    build_near_ground(mats)
+    build_horizon_ground(mats)
 
     # --- the pool itself
     pool = spawn(unreal.OlympicPoolActor, (0, 0, 0), label="OlympicPool")
@@ -1484,6 +1470,52 @@ def build_level(mats):
 
 DECK_THICK = 20.0
 DECK_W = 600.0   # must match AOlympicPoolActor::DeckWidth
+GROUND_NEAR = 20000.0        # the grass strips framing the deck reach 200 m past it
+GROUND_HORIZON = 1000000.0   # the outer ring reaches 10 km
+
+
+def spawn_ground_plane(name, bx0, bx1, by0, by1, mats):
+    """A grass plane covering X bx0..bx1, Y by0..by1 at the grass height (-DECK_THICK)."""
+    ground = spawn(unreal.StaticMeshActor, ((bx0 + bx1) / 2, (by0 + by1) / 2, -DECK_THICK), label=name)
+    gmc = ground.get_component_by_class(unreal.StaticMeshComponent)
+    gmc.set_mobility(unreal.ComponentMobility.STATIC)
+    gmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Plane"))
+    ground.set_actor_scale3d(unreal.Vector((bx1 - bx0) / 100.0, (by1 - by0) / 100.0, 1))
+    if mats.get("grass"):
+        gmc.set_material(0, mats["grass"])
+    ground.set_folder_path("Environment")
+    return ground
+
+
+def build_near_ground(mats):
+    """Four grass strips framing the deck footprint, GROUND_NEAR wide."""
+    E = GROUND_NEAR
+    x0, x1 = -DECK_W - 30, POOL_L + DECK_W + 30
+    y0, y1 = -DECK_W - 30, POOL_W + DECK_W + 30
+    spawn_ground_plane("Ground_S", x0 - E, x1 + E, -E, y0, mats)
+    spawn_ground_plane("Ground_N", x0 - E, x1 + E, y1, E, mats)
+    spawn_ground_plane("Ground_W", x0 - E, x0, y0, y1, mats)
+    spawn_ground_plane("Ground_E", x1, x1 + E, y0, y1, mats)
+
+
+def build_horizon_ground(mats):
+    """Four coarse grass strips from the near strips' outer edge out to GROUND_HORIZON.
+
+    Wherever the ground stops above the horizon, the SkyAtmosphere draws its own dark planet ground
+    in the gap, which reads as a dark wall standing on the horizon (the grass used to stop at 200 m).
+    The edge drops below the horizon once it is further than h / sqrt(2 h / R): ~2.5 km at a 3 m eye
+    height, ~10 km at 30 m. Separate strips rather than longer near strips because iOS fogs opaque
+    surfaces per vertex (r.Mobile.DisableVertexFog=0 in Config/IOS/IOSEngine.ini): a corner
+    kilometres away would fog the grass beside the deck, while out here it only reads as haze.
+    ASnorkelerVenue captures these with the near strips and hides all eight indoors and at the beach.
+    """
+    E, H = GROUND_NEAR, GROUND_HORIZON
+    x0, x1 = -DECK_W - 30 - E, POOL_L + DECK_W + 30 + E      # the near strips' outer X edges
+    spawn_ground_plane("Ground_Far_S", -H, H, -H, -E, mats)
+    spawn_ground_plane("Ground_Far_N", -H, H, E, H, mats)
+    spawn_ground_plane("Ground_Far_W", -H, x0, -E, E, mats)
+    spawn_ground_plane("Ground_Far_E", x1, H, -E, E, mats)
+    return 4
 
 
 def build_water_plugin_lake(mats):
@@ -1586,5 +1618,7 @@ def main():
     stage("done - open %s and press Play" % full)
 
 
-if __name__ == "__main__" or True:
+# Always runs when executed as a script (`py build_level.py`, rebuild_level). A caller that only wants
+# the helpers (e.g. to add the horizon ground to a saved level) execs this file with BUILD_LEVEL_NO_MAIN.
+if not globals().get("BUILD_LEVEL_NO_MAIN"):
     main()
