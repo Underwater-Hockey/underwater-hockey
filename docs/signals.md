@@ -5,13 +5,16 @@ matches do that in one of two ways, and the game ships both; which one a match u
 
 | mode | what it is | who works it |
 |---|---|---|
-| `Buzzer` (default) | an electronic **underwater buzzer**: a speaker hung off the pool wall a metre under the surface, cabled to a control box on the referees' table | the deck referee presses the box's red button |
-| `Pipe` | a **5 ft (152.4 cm) steel pipe** clamped to the coping, standing half submerged against the wall, struck with a **12 in (30.5 cm) pipe** | the deck referee, seated in a chair beside the table, swings the striker |
+| `Buzzer` (default) | an electronic **underwater buzzer**: a speaker hung off the pool wall a metre under the surface, cabled to a control box on a stand beside the referee | the deck referee presses the box's red button |
+| `Pipe` | a **5 ft (152.4 cm) steel pipe** clamped to the coping, standing half submerged against the wall, struck with a **12 in (30.5 cm) pipe** | the deck referee, seated in a chair, swings the striker |
 
-The deck referee is the **chief referee**: poolside, not in the water. The three water referees
+The deck referee here is the **chief referee**: poolside, not in the water. The three water referees
 (`docs/referees.md`) give the hand signals; the chief referee is the one who makes them audible under
 water. That division is why the stop signal sounds `ASnorkelerGameMode::StopSignalDelay` (0.35 s)
 after the goal rather than on the same frame: the water referee signals, the chief referee answers.
+
+He is a **different person from the two table officials** who man the scoreboard at the officials'
+table (`docs/ref_table.md`). He sits along the same south deck, east of their table.
 
 ## Where each signal is used (`ASnorkelerGameMode`)
 
@@ -19,7 +22,7 @@ after the goal rather than on the same frame: the water referee signals, the chi
 |---|---|---|
 | a goal (`ScoreGoal`) | `SoundSignal(Stop, StopSignalDelay)` | 0.35 s after the puck lands in the trough, while the goal referee is still surfacing |
 | the restart (`EnterReady`) | `SoundSignal(Start, ReadyDuration)` | scheduled for the buzzer moment at the *start* of the READY phase, so the referee's wind-up is visible before the sound |
-| the buzzer itself (`OnBuzzer`) | `SoundSignal(Start, 0)` | normally swallowed by the station's dedupe window; it is what makes a caller that skips the READY phase (the sim harness) still sound |
+| the buzzer itself (`OnBuzzer`) | `SoundSignal(Start, 0)` | normally swallowed by the station's dedupe window; it is what makes a caller that skips the READY phase (the sim harness, the setup menu) still sound |
 
 Nothing in the match rules waits on the station — it is presentation. A match with no station (no
 renderer, or `bSpawnSignalStation` off) plays exactly as before.
@@ -36,23 +39,29 @@ count and length above is an `EditAnywhere` tunable on `AUwhDeckRefereeStation` 
 
 ## The station (`AUwhDeckRefereeStation`, `UwhDeckRefereeStation.h/.cpp`)
 
-Spawned by `ASnorkelerGameMode::SpawnSignalStation()` at BeginPlay on the middle of the pool's south
-side (the pool actor's own transform, local X = `PoolLength * 0.5`, Y 0, deck top Z 0), facing the
-water. A station already placed in the level wins. **It is never spawned when `FApp::CanEverRender()`
-is false**, so the headless `-nullrhi` sim batches are untouched.
+Spawned by `ASnorkelerGameMode::SpawnSignalStation()` at BeginPlay — in the same delimited block as
+the officials' table, before the setup-menu return, so he is on the deck behind the menu too. A
+station already placed in the level wins. **Never spawned when `FApp::CanEverRender()` is false**, so
+the headless `-nullrhi` sim batches are untouched.
+
+Placement: the pool's south side at pool-local **X = `SignalStationX` 2950**, Y 0, deck top Z 0,
+facing the water. That is east of the officials' table (X 2340..2660) and **clear of the deck box it
+reserves** (`ASnorkelerVenue::GetReservedDeckBox()`, X 2150..2850, Y -450..-80), so the two never
+overlap and no venue dressing intrudes on either.
 
 Everything is engine primitives with `M_Plastic` / `M_Metal` dynamic instances — no new .uassets,
 the same rule the swimmers follow. In the station's own space **+Y points into the pool, the wall face
-is Y 0, deck top is Z 0**, the chair faces +Y (so the referee's right hand is on −X) and the table is
-on their left:
+is Y 0, deck top is Z 0**, the chair faces +Y (so the referee's right hand is on −X) and the control
+stand is on his left:
 
-- folding chair at Y −55, table (140 × 70, top Z 73.5) at X 100 with a clipboard, a score sheet and
-  a game clock;
+- a folding chair at Y −55, and a small **control stand** at X 46 (a post, a foot and a 38 × 34 top at
+  Z 75). It is deliberately not a second table: the officials' table proper is `ASnorkelerRefTable`;
+  this only carries the buzzer's control box within reach of the seated referee;
 - the seated referee: white polo, navy shorts and cap, sunglasses, shoulders at (±19, −51, 106);
 - **pipe mode** — the pipe at (−28, 8), from `WaterZ − 76.2` to `WaterZ + 76.2` (so exactly half of it
   is under water), a clamp and collar on the coping, and the striker in the right hand;
-- **buzzer mode** — the yellow control box and red button on the table at (42, −53), a cable across
-  the deck and down the wall, and the speaker 110 cm below the surface at X 38.
+- **buzzer mode** — the yellow control box and red button on the stand at (42, −53), a cable down the
+  post and across the deck and the grate, and the speaker 110 cm below the surface at X 38.
 
 Only one mode's parts are visible at a time (`ApplyModeVisibility`), re-checked every tick against
 the setting, so changing the mode in the menu re-dresses the deck immediately.
@@ -77,7 +86,10 @@ a pole vector) over cylinder segments, re-placed every tick.
 
 Synthesised to 16-bit PCM at runtime and played through a `USoundWaveProcedural`; the four buffers
 (mode × kind) are rendered once at BeginPlay and cached (`RebuildSignalSounds`, `CallInEditor` after
-editing the timings). Nothing is rendered at all when `FApp::CanEverRenderAudio()` is false.
+editing the timings). Nothing is rendered at all when `FApp::CanEverRenderAudio()` is false. It is a
+simpler path than the swimmers' own water audio (`docs/audio.md`, a `USynthComponent` generating on
+the audio render thread) because a signal is a handful of fixed, short, identical sounds: they can be
+rendered once and replayed, with no per-frame control block.
 
 - **Buzzer**: a band-limited square at 440 Hz plus a second oscillator a fifth up, amplitude-buzzed at
   55 Hz and soft-clipped — harsh, and nothing high enough to alias.
@@ -102,40 +114,33 @@ one would not come back.
 
 ## The setting (`USnorkelerSettings`, `SnorkelerSettings.h/.cpp`)
 
-`UDeveloperSettings` with `Config = GameUserSettings`, so the choice is per user, persists across
-runs in `Saved/Config/<Platform>/GameUserSettings.ini`, and never touches the checked-in
-`Config/Default*.ini`. It also shows up in the editor under **Project Settings ▸ Game ▸ Pool Snorkeler**.
+The same idiom as the venue and the language (`SnorkelerVenue.h`, `SnorkelerLocalization.h`): static
+getter and setter over `GConfig` in **GameUserSettings.ini**, section
+`/Script/PoolSnorkeler.SnorkelerSettings`, key `SignalMode` (`Buzzer` / `Pipe`), flushed on every
+change and cached after the first read. On an iPhone that file is in the app's own container, so the
+choice survives relaunches and app updates.
 
 Ways to change it:
 
-- **In game**: `O` (or `Escape`, or the gamepad menu button, or the **MENU** button top-right on a
-  touch build) opens the settings panel; it pauses the match, and the *Underwater signal* row toggles
-  the mode with ←/→ or a click. Two rows below it play a test signal (audible even while paused).
+- **In game**: the **SIGNAL** row on the GAME SETTINGS page (MENU / M / Escape → GAME SETTINGS). There
+  are only two modes, so the row is a toggle rather than a page of its own: pressing it switches,
+  saves, and the deck referee swaps his rig on the next tick.
 - **Console**: `SetSignalMode buzzer` / `SetSignalMode pipe`, and `TestSignal start` / `TestSignal stop`.
-- **Blueprint / C++**: `USnorkelerSettings::SetSignalMode()`.
+- **C++ / Blueprint**: `USnorkelerSettings::SetSignalMode()`.
 
-The mode is read **at the moment each signal sounds**, so a change applies from the next signal on,
-and the station re-dresses the deck on its next tick.
+The mode is read **at the moment each signal sounds**, so a change applies from the next signal on.
 
-## The settings panel (`ASnorkelerPlayerController` + `ASnorkelerHUD`)
+## Strings
 
-Canvas only, like the rest of this game's UI (no UMG, no new assets). The controller owns the layout,
-the selection and the input; the HUD paints what `GetSettingsMenu()` reports — the same split the
-touch overlay uses (`docs/touch_controls.md`).
-
-- Opening it **pauses the game** and pushes an input component of its own on top of the input stack,
-  so none of the swimmer's Enhanced Input bindings need to know a menu exists. Every binding is
-  `bExecuteWhenPaused`.
-- Mouse clicks activate on **release**, so the click that closes the panel cannot reach the pusher on
-  the way out. The cursor is shown while it is open (`FInputModeGameAndUI`) and hidden again after.
-- On a touch build a finger on the panel works it directly (`OnTouchBegin` tests the panel first and
-  never tracks that finger as gameplay), and the new **MENU** touch button sits beside VIEW.
-- `EndPlay` closes the panel, so a PIE session can never be left paused or cursor-locked.
+Every player-readable string goes through the ten-language table (`docs/localization.md`):
+`SettingsSignal`, `SignalBuzzer` / `SignalBuzzerDetail`, `SignalPipe` / `SignalPipeDetail`, and
+`HudSignalStart` / `HudSignalStop` for the in-game caption. `USnorkelerSettings::GetSignalModeLabel`
+and `GetSignalModeDetail` are the accessors the menu and the HUD use, exactly like
+`ASnorkelerVenue::GetVenueLabel`.
 
 ## HUD
 
-While a signal sounds, a caption pulses under the scoreboard — `UNDERWATER BUZZER  -  STOP PLAY`,
-`PIPE  x6  -  STOP PLAY` — with one pulse per blast / strike. It is deliberately not optional: the
-signal is the one piece of the match a player with the sound off would otherwise miss entirely, and
-the headless recordings have no audio at all. A keyboard build also gets a faint `[O]  SETTINGS`
-reminder in the bottom-right corner.
+While a signal sounds, a caption pulses under the score plate — `ELECTRONIC BUZZER   STOP`,
+`PIPE  x6   STOP` — with one pulse per blast / strike, in the accent colour. It is deliberately not
+optional: the signal is the one piece of the match a player with the sound off would otherwise miss
+entirely, and the headless recordings have no audio at all.

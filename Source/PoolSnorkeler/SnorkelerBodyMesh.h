@@ -1,0 +1,101 @@
+// PoolSnorkeler - generated skin-and-suit body mesh for ASnorkelerCharacter.
+//
+// The swimmer's body is ONE smooth, continuous mesh (torso, neck, arms, hands, legs and feet) built
+// from lofted cross-sections in code, plus a separate head. Nothing here is a UObject: the builder
+// produces plain arrays in the rig's BIND pose, and ASnorkelerCharacter uploads them into a
+// UProceduralMeshComponent and skins them on the CPU every tick off the existing joint components
+// (docs/ios_rendering.md "Skinned body").
+//
+// Body space is the rig's (BuildBody): +X forward, +Y right, +Z up, origin at the soles, every joint
+// at identity rotation in the bind pose and every limb hanging along -Z.
+#pragma once
+
+#include "CoreMinimal.h"
+
+/** The joints the body mesh is skinned to, in BuildBody's tree order (a parent always precedes its
+    children). Root is BodyRoot, which the skinned component is attached to, so it never moves in
+    body space. Head is the HeadGear joint, AnkleL/R are FootGearL/R. */
+enum class ESnkBodyBone : uint8
+{
+	Root, Pelvis, Spine, Chest, Neck, Head,
+	HipL, KneeL, AnkleL,
+	HipR, KneeR, AnkleR,
+	ShoulderL, ElbowL, HandL,
+	ShoulderR, ElbowR, HandR,
+	Count
+};
+
+/** Mesh sections, i.e. material slots and draw calls. Top is only non-empty on a referee (the orange
+    shirt), so a player pawn draws three. */
+enum class ESnkBodySection : uint8
+{
+	Skin,    // exposed skin: arms, legs, neck, bare torso, the bare left hand
+	Suit,    // jammers (waist to mid-thigh), or a full top with bSuitCoversTorso; the female one-piece
+	Glove,   // the stick-hand glove, right or left (both hands on a referee)
+	Top,     // referee shirt
+	Count
+};
+
+/** One palette entry: the vertex follows Bone rotated Blend of the way from its parent's frame
+    (1 = rigidly with the bone, 0.5 = half the joint's rotation about the joint centre). Blending the
+    rotation rather than the two skinning matrices keeps a bent knee or a twisted wrist round instead
+    of pinching it (a linear blend of two matrices shrinks a ring to 71% at 90 degrees). */
+struct FSnkSkinKey
+{
+	uint8 Bone = 0;
+	float Blend = 1.f;
+};
+
+/** One section of generated geometry, bind pose. KeyIndex indexes FSnkBodyMesh::Keys per vertex. */
+struct FSnkMeshSection
+{
+	TArray<FVector3f> Positions;
+	TArray<FVector3f> Normals;
+	TArray<uint16> KeyIndex;
+	TArray<int32> Indices;
+};
+
+struct FSnkBodyMesh
+{
+	TArray<FSnkSkinKey> Keys;
+	/** Indexed by ESnkBodySection. The head mesh only fills Skin. */
+	TArray<FSnkMeshSection> Sections;
+
+	int32 NumTriangles() const;
+	int32 NumVertices() const;
+	/** Sections with at least one triangle - the draw calls this mesh costs. */
+	int32 NumDrawnSections() const;
+};
+
+struct FSnkBodyBuildOptions
+{
+	/** 0 = full (fingers, 18/12-sided rings), 1 = mitten hands and coarser rings, 2 = coarsest. */
+	int32 Tier = 0;
+	/** Referee kit: open right hand, gloved left hand, a shirt on the torso. */
+	bool bReferee = false;
+	/** Players: a sleeveless suit top over the chest instead of a bare torso. On the female body the
+	    torso is always covered (a one-piece); this also gives her suit legs down to mid-thigh. */
+	bool bSuitCoversTorso = false;
+	/** Female proportions and shape (narrower shoulders, wider hips, waist and bust, smaller hands,
+	    softer and smaller head) and a competition one-piece. Every joint stays where it is. */
+	bool bFemale = false;
+	/** The stick hand (fist, glove, padding) on the left instead of the right. On a referee: the
+	    open signalling hand. */
+	bool bLeftHanded = false;
+};
+
+struct FSnorkelerBodyMeshBuilder
+{
+	/** Parent bone index, -1 for Root. */
+	static int32 GetParent(int32 Bone);
+	/** Bind offset from the parent joint - exactly BuildBody's MakeJoint offsets. */
+	static FVector3f GetBindOffset(int32 Bone);
+	/** Bind position in body space. */
+	static FVector3f GetBindPosition(int32 Bone);
+
+	/** The body mesh for these options, generated once per option set and shared by every pawn. */
+	static TSharedPtr<const FSnkBodyMesh> GetBody(const FSnkBodyBuildOptions& Options);
+	/** The head for a detail tier, in HeadGear space (never skinned: it rides the skull joint). The
+	    female head is a little smaller and softer, and still fits the same cap, mask and snorkel. */
+	static TSharedPtr<const FSnkBodyMesh> GetHead(int32 Tier, bool bFemale = false);
+};

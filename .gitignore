@@ -1,6 +1,11 @@
 # Unreal Engine generated directories
 Binaries/
-Build/
+# Build/ is generated EXCEPT the hand-made iOS resources (app icon set, launch screen, privacy
+# manifest) that App Store builds need - those must be committed.
+/Build/*
+!/Build/IOS/
+/Build/IOS/*
+!/Build/IOS/Resources/
 DerivedDataCache/
 Intermediate/
 Saved/
@@ -62,3 +67,6 @@ CMakeLists.txt
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Xcode archives from Scripts/mac_build_ios.sh dist (dSYMs exceed GitHub's 100 MB limit)
+Archive/

@@ -1,11 +1,17 @@
 #include "SnorkelerPlayerController.h"
 #include "PoolSnorkeler.h"
+#include "SnorkelerCameraRig.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerAIController.h"
+#include "SnorkelerLocalization.h"
+#include "SnorkelerPlayerProfile.h"
+#include "SnorkelerVenue.h"
 #include "SnorkelerSettings.h"
-#include "UwhDeckRefereeStation.h"
 
 #include "Components/InputComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "HAL/PlatformTime.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
@@ -16,6 +22,13 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "InputAction.h"
+#include "Misc/App.h"
+
+#if PLATFORM_IOS
+// Objective-C: UBT compiles every .cpp as Objective-C++ on Apple platforms.
+#include "IOS/IOSAppDelegate.h"
+#include "IOS/IOSView.h"
+#endif
 
 // ---------------------------------------------------------------------------
 // Enablement
@@ -31,13 +44,51 @@ static TAutoConsoleVariable<int32> CVarSnorkelerTouchControls(
 	TEXT("editor into mouse-as-touch so the overlay can be driven with the mouse in PIE)."),
 	ECVF_Default);
 
+// Diagnostics for the on-device "right-edge buttons never register" report: a crosshair on every
+// finger plus a readout of the raw touch Location, the scaled one and the viewport size, and one log
+// line per press. If the crosshair is not under the finger, the touch and the viewport are in
+// different pixel spaces and snorkeler.TouchScale is the knob.
+static TAutoConsoleVariable<int32> CVarSnorkelerTouchDebug(
+	TEXT("snorkeler.TouchDebug"),
+#if UE_BUILD_SHIPPING
+	0,
+#else
+	1,
+#endif
+	TEXT("1 = draw a crosshair where the engine reports each finger and log every touch press."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarSnorkelerTouchScale(
+	TEXT("snorkeler.TouchScale"),
+	0.f,
+	TEXT("Multiplier applied to every touch Location before it is hit-tested against the on-screen\n")
+	TEXT("controls. 0 = automatic (1.0 unless the platform reports a mismatch)."),
+	ECVF_Default);
+
 namespace
 {
-	/** The 1280x720 reference scale the whole HUD is quoted at. */
+	/** The 1280x720 reference scale the look drag and the flick-aim dead zone are still tuned in. */
 	float SnorkelerTouchUiScale(int32 ViewportX, int32 ViewportY)
 	{
 		if (ViewportX <= 0 || ViewportY <= 0) { return 1.f; }
 		return FMath::Clamp(FMath::Min(ViewportX / 1280.f, ViewportY / 720.f), 0.5f, 4.f);
+	}
+
+	/** Floors on the UI safe area, pt. A desktop window reports no insets at all, and a phone's top and
+	    bottom insets in landscape can be zero. */
+	constexpr float SnorkelerUiSafeSidePoints = 16.f;
+	constexpr float SnorkelerUiSafeTopPoints = 10.f;
+	constexpr float SnorkelerUiSafeBottomPoints = 10.f;
+
+	/** MenuSliderPointer / HandleMenuPress pointer id of the mouse (finger indices are 0 and up). */
+	constexpr int32 SnorkelerMenuMousePointer = -2;
+
+	/** The value a slider item takes at viewport X, clamped to its track. */
+	float SnorkelerMenuSliderValueAt(const FSnorkelerMenuItem& Item, double ScreenX)
+	{
+		const float Span = Item.SliderTrackRight - Item.SliderTrackLeft;
+		const float Alpha = (Span > 1.f) ? FMath::Clamp(static_cast<float>(ScreenX - Item.SliderTrackLeft) / Span, 0.f, 1.f) : 0.f;
+		return FMath::Lerp(Item.SliderMin, Item.SliderMax, Alpha);
 	}
 }
 
@@ -51,6 +102,13 @@ ASnorkelerPlayerController::ASnorkelerPlayerController()
 	bEnableTouchEvents = true;
 	bEnableTouchOverEvents = true;
 
+	// The pause menu: while the game is paused this controller keeps a full tick (PlayerTick lays the menu
+	// out and polls the cvar) and its own menu bindings keep firing (bExecuteWhenPaused in
+	// SetupInputComponent). The pawn's Enhanced Input actions do not trigger while paused, and nothing is
+	// injected while the menu is open, so the swimmer stays still.
+	PrimaryActorTick.bTickEvenWhenPaused = true;
+	bShouldPerformFullTickWhenPaused = true;
+
 	TouchState.Buttons.SetNum(static_cast<int32>(ESnorkelerTouchButton::Count));
 	for (int32 Index = 0; Index < TouchState.Buttons.Num(); ++Index)
 	{
@@ -63,16 +121,18 @@ void ASnorkelerPlayerController::BeginPlay()
 	Super::BeginPlay();
 	RefreshEnabled();
 	UpdateLayout();
+	// The saved venue is dressed at level start, behind the setup menu (docs/venues.md). Does
+	// nothing in a render-less process.
+	GetVenueActor();
+	// The saved GAME SPEED (slow motion) as the world's time dilation; also a no-op without rendering.
+	if (IsLocalController())
+	{
+		USnorkelerPlayerProfile::ApplyGameSpeed(this);
+	}
 }
 
 void ASnorkelerPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	// Never leave the session paused, cursor-locked or with the menu's input component on the stack.
-	if (SettingsMenu.bOpen)
-	{
-		CloseSettingsMenu();
-	}
-
 	// Leave the editor exactly as we found it: a PIE session that forced mouse-as-touch on must not
 	// leave the next one (or the editor viewport) in that mode.
 	if (bTouchEmulationApplied)
@@ -102,21 +162,33 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	// as IE_Repeat - and a finger that is not moving sends nothing at all, which is exactly why the
 	// tracked positions below are kept in a table and read from PlayerTick rather than acted on in
 	// the event.
-	// bExecuteWhenPaused on all three: the settings menu pauses the game and is still worked with a
-	// finger, and a finger that lifts while paused must not stay in the tracking table.
+	// All three also run while the game is paused, so the pause menu can be tapped.
 	InputComponent->BindTouch(EInputEvent::IE_Pressed, this, &ASnorkelerPlayerController::OnTouchBegin).bExecuteWhenPaused = true;
 	InputComponent->BindTouch(EInputEvent::IE_Repeat, this, &ASnorkelerPlayerController::OnTouchMoved).bExecuteWhenPaused = true;
 	InputComponent->BindTouch(EInputEvent::IE_Released, this, &ASnorkelerPlayerController::OnTouchEnd).bExecuteWhenPaused = true;
 
-	// The settings toggle lives on the controller's own always-on input component. None of these keys
-	// is one the swimmer uses (Escape is the packaged build's menu key; in PIE it stops the session,
-	// which is why O is there as well).
-	const FKey ToggleKeys[] = { EKeys::O, EKeys::Escape, EKeys::Gamepad_Special_Right };
-	for (const FKey& ToggleKey : ToggleKeys)
+	// Game setup / pause menu on keyboard / mouse / gamepad (touch goes through OnTouchBegin). None of
+	// these consume the key: LMB is also the pawn's stick button, and the pawn's Enhanced Input mappings
+	// must keep seeing it. Every one of them works while paused - that is when the pause menu is up.
+	auto MenuBinding = [](FInputBinding& Binding)
 	{
-		InputComponent->BindKey(ToggleKey, EInputEvent::IE_Pressed, this,
-			&ASnorkelerPlayerController::ToggleSettingsMenu).bExecuteWhenPaused = true;
-	}
+		Binding.bConsumeInput = false;
+		Binding.bExecuteWhenPaused = true;
+	};
+	MenuBinding(InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ASnorkelerPlayerController::ToggleMenu));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_Special_Right, IE_Pressed, this, &ASnorkelerPlayerController::ToggleMenu));
+	MenuBinding(InputComponent->BindKey(EKeys::One, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey1));
+	MenuBinding(InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey2));
+	MenuBinding(InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey3));
+	MenuBinding(InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey4));
+	MenuBinding(InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey5));
+	MenuBinding(InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey6));
+	MenuBinding(InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey7));
+	MenuBinding(InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey8));
+	MenuBinding(InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey9));
+	MenuBinding(InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey0));
+	MenuBinding(InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
+	MenuBinding(InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuMouseClick));
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +316,61 @@ FSnorkelerSafeArea ASnorkelerPlayerController::GetSafeAreaPadding(int32 Viewport
 	return Pad;
 }
 
+float ASnorkelerPlayerController::GetPointScale(int32 ViewportX, int32 ViewportY)
+{
+	if (ViewportX <= 0 || ViewportY <= 0) { return 1.f; }
+
+#if PLATFORM_IOS
+	// The game view fills the screen and its frame is in points, so viewport pixels / frame points is the
+	// real scale whatever r.MobileContentScaleFactor renders at. Read from the game thread exactly as
+	// FDisplayMetrics::RebuildDisplayMetrics (GetSafeAreaPadding) already reads the same view. Only a
+	// successful measurement is cached, so a view that is not laid out yet is simply asked again.
+	static int32 CachedViewportX = -1;
+	static int32 CachedViewportY = -1;
+	static float CachedPointScale = 0.f;
+	if (ViewportX != CachedViewportX || ViewportY != CachedViewportY)
+	{
+		if (IOSAppDelegate* Delegate = [IOSAppDelegate GetDelegate])
+		{
+			if (FIOSView* View = Delegate.IOSView)
+			{
+				const CGSize FrameSize = View.frame.size;
+				const double LongSidePoints = FMath::Max(static_cast<double>(FrameSize.width), static_cast<double>(FrameSize.height));
+				if (LongSidePoints > 100.0)
+				{
+					const float Measured = static_cast<float>(static_cast<double>(FMath::Max(ViewportX, ViewportY)) / LongSidePoints);
+					if (Measured > 0.5f && Measured < 6.f)
+					{
+						CachedViewportX = ViewportX;
+						CachedViewportY = ViewportY;
+						CachedPointScale = Measured;
+					}
+				}
+			}
+		}
+	}
+	if (ViewportX == CachedViewportX && ViewportY == CachedViewportY && CachedPointScale > 0.f)
+	{
+		return CachedPointScale;
+	}
+#endif
+
+	// Everywhere else the window is treated as a landscape iPhone 16 Pro (874 x 402 pt), so PIE shows the
+	// layout the phone gets.
+	return FMath::Clamp(FMath::Min(ViewportX / 874.f, ViewportY / 402.f), 0.75f, 4.f);
+}
+
+FSnorkelerSafeArea ASnorkelerPlayerController::GetUiSafeArea(int32 ViewportX, int32 ViewportY)
+{
+	FSnorkelerSafeArea Pad = GetSafeAreaPadding(ViewportX, ViewportY, 0.f);
+	const float PointPx = GetPointScale(ViewportX, ViewportY);
+	Pad.Left = FMath::Max(Pad.Left, SnorkelerUiSafeSidePoints * PointPx);
+	Pad.Right = FMath::Max(Pad.Right, SnorkelerUiSafeSidePoints * PointPx);
+	Pad.Top = FMath::Max(Pad.Top, SnorkelerUiSafeTopPoints * PointPx);
+	Pad.Bottom = FMath::Max(Pad.Bottom, SnorkelerUiSafeBottomPoints * PointPx);
+	return Pad;
+}
+
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
@@ -257,11 +384,12 @@ void ASnorkelerPlayerController::UpdateLayout()
 	LayoutViewportX = SizeX;
 	LayoutViewportY = SizeY;
 
-	const float UiScale = SnorkelerTouchUiScale(SizeX, SizeY);
-	TouchState.UiScale = UiScale;
-	TouchState.StickRadius = FMath::Max(8.f, StickRadius * UiScale);
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	TouchState.UiScale = SnorkelerTouchUiScale(SizeX, SizeY);
+	TouchState.PointScale = PointPx;
+	TouchState.StickRadius = FMath::Max(8.f, StickRadius * PointPx);
 
-	const FSnorkelerSafeArea Safe = GetSafeAreaPadding(SizeX, SizeY, SafeAreaFallbackFraction);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
 
 	if (TouchState.Buttons.Num() != static_cast<int32>(ESnorkelerTouchButton::Count))
 	{
@@ -272,37 +400,80 @@ void ASnorkelerPlayerController::UpdateLayout()
 		}
 	}
 
-	const float DiveR = FMath::Max(8.f, ButtonRadius * UiScale);
-	const float RiseR = DiveR;
-	const float StickR = FMath::Max(8.f, StickButtonRadius * UiScale);
-	const float ViewR = FMath::Max(6.f, ViewButtonRadius * UiScale);
-	const float Gap = FMath::Max(0.f, ButtonSpacing * UiScale);
+	const float SideR = FMath::Max(8.f, ButtonRadius * PointPx);
+	const float StickR = FMath::Max(8.f, StickButtonRadius * PointPx);
+	const float ViewR = FMath::Max(6.f, ViewButtonRadius * PointPx);
+	const float Gap = FMath::Max(0.f, ButtonSpacing * PointPx);
+	const float SafeRight = static_cast<float>(SizeX) - Safe.Right;
+	const float SafeBottom = static_cast<float>(SizeY) - Safe.Bottom;
 
-	// Right edge, stacked bottom to top: DIVE, RISE, STICK. The column centre is one ButtonMarginX
-	// in from the safe right edge so the big STICK disc still clears the glass.
-	const float ColumnX = SizeX - Safe.Right - ButtonMarginX * UiScale;
-	const float BottomY = SizeY - Safe.Bottom - ButtonMarginY * UiScale;
+	// CAMERA RIG (docs/camera_rig.md): the right thumb has AUTO where STICK sits and a vertical ZOOM track
+	// above it; the swimmer's DIVE / RISE / STICK / VIEW get radius 0, which both the hit test and
+	// DrawTouchControls already read as "not there". MENU is the same in both.
+	const bool bRig = (GetCameraRig() != nullptr);
+	bLayoutForCameraRig = bRig;
+	TouchState.bCameraRig = bRig;
 
-	FSnorkelerTouchButtonState& DiveButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Dive)];
-	DiveButton.Radius = DiveR;
-	DiveButton.Centre = FVector2D(ColumnX, BottomY - DiveR);
-
-	FSnorkelerTouchButtonState& RiseButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Rise)];
-	RiseButton.Radius = RiseR;
-	RiseButton.Centre = FVector2D(ColumnX, DiveButton.Centre.Y - DiveR - Gap - RiseR);
-
+	// The thumb cluster: STICK, the button pressed most, where the right thumb rests in the bottom-right
+	// corner; DIVE and RISE fanned round it at DiveButtonAngle / RiseButtonAngle, one ButtonSpacing clear.
 	FSnorkelerTouchButtonState& StickButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Stick)];
 	StickButton.Radius = StickR;
-	StickButton.Centre = FVector2D(ColumnX, RiseButton.Centre.Y - RiseR - Gap - StickR);
+	StickButton.Centre = FVector2D(SafeRight - ButtonMarginX * PointPx - StickR, SafeBottom - ButtonMarginY * PointPx - StickR);
+
+	auto PlaceAroundStick = [&](ESnorkelerTouchButton Which, float AngleDegrees)
+	{
+		FSnorkelerTouchButtonState& Placed = TouchState.Buttons[static_cast<int32>(Which)];
+		const float AngleRad = FMath::DegreesToRadians(AngleDegrees);
+		const float CentreDistance = StickR + Gap + SideR;
+		// Screen Y grows downward, so a counter-clockwise angle subtracts its sine.
+		const float PlacedX = FMath::Min(static_cast<float>(StickButton.Centre.X) + FMath::Cos(AngleRad) * CentreDistance, SafeRight - SideR);
+		const float PlacedY = FMath::Clamp(static_cast<float>(StickButton.Centre.Y) - FMath::Sin(AngleRad) * CentreDistance,
+			Safe.Top + SideR, SafeBottom - SideR);
+		Placed.Radius = SideR;
+		Placed.Centre = FVector2D(PlacedX, PlacedY);
+	};
+	PlaceAroundStick(ESnorkelerTouchButton::Dive, DiveButtonAngle);
+	PlaceAroundStick(ESnorkelerTouchButton::Rise, RiseButtonAngle);
 
 	FSnorkelerTouchButtonState& ViewButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::View)];
 	ViewButton.Radius = ViewR;
-	ViewButton.Centre = FVector2D(SizeX - Safe.Right - ViewR, Safe.Top + ViewR);
+	ViewButton.Centre = FVector2D(SafeRight - ViewR, Safe.Top + ViewR);
 
-	// MENU sits beside VIEW, along the top edge: a finger has no Escape key.
+	// MENU: the same small disc as VIEW, mirrored into the top-left corner.
 	FSnorkelerTouchButtonState& MenuButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Menu)];
 	MenuButton.Radius = ViewR;
-	MenuButton.Centre = FVector2D(ViewButton.Centre.X - ViewR * 2.f - Gap, ViewButton.Centre.Y);
+	MenuButton.Centre = FVector2D(Safe.Left + ViewR, Safe.Top + ViewR);
+
+	// AUTO and the ZOOM track. AUTO takes STICK's disc (same spot, same radius: it is the rig's most-pressed
+	// button and the thumb already knows where that is). The track stands on the safe right edge above it,
+	// 1x at the bottom and MaxZoom at the top, with room under it for the "1x" end label; on a short screen
+	// it is cut down rather than run into the top-right corner.
+	FSnorkelerTouchButtonState& AutoButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Auto)];
+	if (bRig)
+	{
+		AutoButton.Radius = StickButton.Radius;
+		AutoButton.Centre = StickButton.Centre;
+		StickButton.Radius = 0.f;
+		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Dive)].Radius = 0.f;
+		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Rise)].Radius = 0.f;
+		ViewButton.Radius = 0.f;
+
+		const float TrackX = SafeRight - FMath::Max(0.f, ZoomSliderMarginX) * PointPx;
+		const float TrackBottom = static_cast<float>(AutoButton.Centre.Y) - AutoButton.Radius - 26.f * PointPx;
+		const float TrackTopLimit = Safe.Top + 40.f * PointPx;
+		const float TrackTop = FMath::Max(TrackTopLimit, TrackBottom - FMath::Max(0.f, ZoomSliderLength) * PointPx);
+		TouchState.ZoomTrackTop = FVector2D(TrackX, TrackTop);
+		TouchState.ZoomTrackBottom = FVector2D(TrackX, TrackBottom);
+		TouchState.ZoomTrackWidth = FMath::Max(8.f, ZoomSliderWidth * PointPx);
+	}
+	else
+	{
+		AutoButton.Radius = 0.f;
+		AutoButton.Centre = StickButton.Centre;
+		TouchState.ZoomTrackTop = FVector2D::ZeroVector;
+		TouchState.ZoomTrackBottom = FVector2D::ZeroVector;
+		TouchState.ZoomTrackWidth = 0.f;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -312,27 +483,64 @@ FSnorkelerTouchPoint* ASnorkelerPlayerController::FindTouch(int32 FingerIndex)
 {
 	for (FSnorkelerTouchPoint& Point : Touches)
 	{
-		if (Point.FingerIndex == FingerIndex) { return &Point; }
+		if (Point.FingerIndex == FingerIndex && !Point.bReleasePending) { return &Point; }
 	}
 	return nullptr;
 }
 
-void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location)
+FVector2D ASnorkelerPlayerController::GetTouchLocationScale() const
 {
-	// The settings panel is on top of everything: a finger on it works the menu and is not tracked as
-	// a gameplay touch at all (so nothing is left held when the panel closes).
-	if (SettingsMenu.bOpen)
+	const float Override = CVarSnorkelerTouchScale.GetValueOnGameThread();
+	if (Override > 0.f)
 	{
-		const FVector2D Point(Location.X, Location.Y);
-		for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
+		return FVector2D(Override, Override);
+	}
+
+#if PLATFORM_IOS
+	// FIOSView scales every UITouch by _ViewSize / frame.size (IOSView.cpp), and _ViewSize has more
+	// than one writer. FIOSWindow::OnScaleFactorChanged - the r.MobileContentScaleFactor sink, which
+	// fires when the device profile applies 2.0 after the view already exists - recomputes it from
+	// [View frame], i.e. in POINTS, while the viewport keeps rendering at points x 2. Until something
+	// calls FDisplayMetrics::RebuildDisplayMetrics again every touch then arrives at half its real
+	// position, and the buttons up the right edge are simply out of reach. Reading ViewSize back and
+	// scaling by viewport / ViewSize is exact in both states (1.0 when they already agree).
+	if (LayoutViewportX > 0 && LayoutViewportY > 0)
+	{
+		if (IOSAppDelegate* Delegate = [IOSAppDelegate GetDelegate])
 		{
-			if (SettingsMenu.Rows[Index].Contains(Point))
+			if (FIOSView* View = Delegate.IOSView)
 			{
-				SettingsMenu.Selected = Index;
-				ActivateMenuRow(Index);
-				return;
+				const CGSize ViewSize = View.ViewSize;
+				if (ViewSize.width > 0.0 && ViewSize.height > 0.0)
+				{
+					// A sane band only: anything outside it is a half-initialised view, not a real scale.
+					const double ScaleX = static_cast<double>(LayoutViewportX) / ViewSize.width;
+					const double ScaleY = static_cast<double>(LayoutViewportY) / ViewSize.height;
+					if (ScaleX > 0.2 && ScaleX < 5.0 && ScaleY > 0.2 && ScaleY < 5.0)
+					{
+						return FVector2D(ScaleX, ScaleY);
+					}
+				}
 			}
 		}
+	}
+#endif
+
+	return FVector2D(1.0, 1.0);
+}
+
+FVector2D ASnorkelerPlayerController::TouchToViewport(const FVector& Location) const
+{
+	const FVector2D Scale = GetTouchLocationScale();
+	return FVector2D(Location.X * Scale.X, Location.Y * Scale.Y);
+}
+
+void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location)
+{
+	// The setup menu takes every press while it is open; nothing reaches the controls underneath.
+	if (MenuState.bOpen)
+	{
+		HandleMenuPress(TouchToViewport(Location), static_cast<int32>(FingerIndex));
 		return;
 	}
 
@@ -342,11 +550,28 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 	if (LayoutViewportX <= 0 || LayoutViewportY <= 0) { UpdateLayout(); }
 	if (LayoutViewportX <= 0) { return; }
 
+	const FVector2D Screen = TouchToViewport(Location);
+
+	TouchState.DebugLastRaw = FVector2D(Location.X, Location.Y);
+	TouchState.DebugLastScaled = Screen;
+	if (CVarSnorkelerTouchDebug.GetValueOnGameThread() > 0)
+	{
+		const FSnorkelerTouchButtonState& StickBtn = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Stick)];
+		UE_LOG(LogSnorkeler, Log,
+			TEXT("[Touch] press finger %d raw (%.0f, %.0f) -> (%.0f, %.0f) scale (%.3f, %.3f)  viewport %dx%d  STICK btn (%.0f, %.0f) r %.0f"),
+			static_cast<int32>(FingerIndex), Location.X, Location.Y, Screen.X, Screen.Y,
+			GetTouchLocationScale().X, GetTouchLocationScale().Y, LayoutViewportX, LayoutViewportY,
+			StickBtn.Centre.X, StickBtn.Centre.Y, StickBtn.Radius);
+	}
+
 	const int32 Index = static_cast<int32>(FingerIndex);
 	if (FindTouch(Index)) { return; }                                    // a Began without an Ended
-	if (Touches.Num() >= FMath::Max(1, MaxTouchPoints)) { return; }
-
-	const FVector2D Screen(Location.X, Location.Y);
+	int32 LiveCount = 0;
+	for (const FSnorkelerTouchPoint& Existing : Touches)
+	{
+		if (!Existing.bReleasePending) { ++LiveCount; }
+	}
+	if (LiveCount >= FMath::Max(1, MaxTouchPoints)) { return; }
 
 	FSnorkelerTouchPoint Point;
 	Point.FingerIndex = Index;
@@ -355,22 +580,54 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 	Point.Previous = Screen;
 
 	// Buttons are on top of everything, so they are tested first even though they sit in the look
-	// area. Fingers are not cursors: the target is ButtonHitSlop bigger than the drawn disc.
+	// area. Fingers are not cursors: the target is ButtonHitSlop bigger than the drawn disc. In the thumb
+	// cluster those enlarged targets overlap, so the press goes to the button the finger is most inside
+	// (smallest distance / radius), not simply the first one in the list.
 	const float Slop = FMath::Max(1.f, ButtonHitSlop);
+	const FSnorkelerTouchButtonState* HitButton = nullptr;
+	float HitRelativeDistance = TNumericLimits<float>::Max();
 	for (const FSnorkelerTouchButtonState& Button : TouchState.Buttons)
 	{
 		if (Button.Radius <= 0.f) { continue; }
-		if (FVector2D::Distance(Screen, Button.Centre) <= Button.Radius * Slop)
+		const float RelativeDistance = static_cast<float>(FVector2D::Distance(Screen, Button.Centre)) / Button.Radius;
+		if (RelativeDistance <= Slop && RelativeDistance < HitRelativeDistance)
 		{
-			// MENU opens the panel there and then; it is not a held gameplay button.
-			if (Button.Button == ESnorkelerTouchButton::Menu)
+			HitRelativeDistance = RelativeDistance;
+			HitButton = &Button;
+		}
+	}
+	if (HitButton)
+	{
+		// MENU is an action, not a held control: open the menu and track nothing.
+		if (HitButton->Button == ESnorkelerTouchButton::Menu)
+		{
+			OpenMenu();
+			return;
+		}
+		Point.Role = ESnorkelerTouchRole::Button;
+		Point.Button = HitButton->Button;
+		Touches.Add(Point);
+		return;
+	}
+
+	// CAMERA RIG: the ZOOM track is a strip, not a disc, so it gets its own test, before the left / right
+	// split because it lives in the look area. One finger at a time; the zoom follows its Y from this
+	// very frame (InjectRigTouchInput reads Point.Current), so a tap on the track is a jump to that zoom.
+	if (TouchState.bCameraRig && TouchState.ZoomTrackBottom.Y > TouchState.ZoomTrackTop.Y)
+	{
+		const float HalfW = TouchState.ZoomTrackWidth * 0.5f * FMath::Max(1.f, ButtonHitSlop);
+		const float EndSlop = TouchState.ZoomTrackWidth * 0.5f;
+		const bool bOnTrack = FMath::Abs(static_cast<float>(Screen.X - TouchState.ZoomTrackTop.X)) <= HalfW
+			&& Screen.Y >= TouchState.ZoomTrackTop.Y - EndSlop
+			&& Screen.Y <= TouchState.ZoomTrackBottom.Y + EndSlop;
+		if (bOnTrack)
+		{
+			if (!TouchState.bZoomActive)
 			{
-				OpenSettingsMenu();
-				return;
+				Point.Role = ESnorkelerTouchRole::ZoomSlider;
+				TouchState.bZoomActive = true;
+				Touches.Add(Point);
 			}
-			Point.Role = ESnorkelerTouchRole::Button;
-			Point.Button = Button.Button;
-			Touches.Add(Point);
 			return;
 		}
 	}
@@ -402,33 +659,60 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 
 void ASnorkelerPlayerController::OnTouchMoved(ETouchIndex::Type FingerIndex, FVector Location)
 {
+	if (MenuState.bOpen && MenuSliderPointer == static_cast<int32>(FingerIndex))
+	{
+		DragMenuSlider(TouchToViewport(Location).X);
+		return;
+	}
 	if (FSnorkelerTouchPoint* Point = FindTouch(static_cast<int32>(FingerIndex)))
 	{
-		Point->Current = FVector2D(Location.X, Location.Y);
+		Point->Current = TouchToViewport(Location);
+	}
+}
+
+void ASnorkelerPlayerController::ClearRoleState(ESnorkelerTouchRole Role)
+{
+	switch (Role)
+	{
+	case ESnorkelerTouchRole::MoveStick:
+		TouchState.bStickActive = false;
+		TouchState.StickValue = FVector2D::ZeroVector;
+		TouchState.bSprinting = false;
+		bSprintLatched = false;
+		break;
+	case ESnorkelerTouchRole::Look:
+		TouchState.bLookActive = false;
+		break;
+	case ESnorkelerTouchRole::ZoomSlider:
+		TouchState.bZoomActive = false;
+		break;
+	default:
+		break;
 	}
 }
 
 void ASnorkelerPlayerController::OnTouchEnd(ETouchIndex::Type FingerIndex, FVector Location)
 {
 	const int32 Index = static_cast<int32>(FingerIndex);
+	if (MenuSliderPointer == Index)
+	{
+		EndMenuSliderDrag();
+	}
 	for (int32 Slot = 0; Slot < Touches.Num(); ++Slot)
 	{
-		if (Touches[Slot].FingerIndex != Index) { continue; }
+		FSnorkelerTouchPoint& Point = Touches[Slot];
+		if (Point.FingerIndex != Index || Point.bReleasePending) { continue; }
 
-		switch (Touches[Slot].Role)
+		// Touch delegates fire from ProcessInputStack inside Super::PlayerTick, i.e. AFTER this frame's
+		// InjectTouchInput. A tap whose press and release land in the same frame would otherwise be
+		// added and removed without a single injected frame, so a button press is held back for one.
+		if (Point.Role == ESnorkelerTouchRole::Button && !Point.bInjected)
 		{
-		case ESnorkelerTouchRole::MoveStick:
-			TouchState.bStickActive = false;
-			TouchState.StickValue = FVector2D::ZeroVector;
-			TouchState.bSprinting = false;
-			bSprintLatched = false;
-			break;
-		case ESnorkelerTouchRole::Look:
-			TouchState.bLookActive = false;
-			break;
-		default:
-			break;
+			Point.bReleasePending = true;
+			return;
 		}
+
+		ClearRoleState(Point.Role);
 		Touches.RemoveAt(Slot);
 		return;
 	}
@@ -442,9 +726,12 @@ void ASnorkelerPlayerController::ReleaseAllTouches()
 	TouchState.StickValue = FVector2D::ZeroVector;
 	TouchState.bSprinting = false;
 	TouchState.StickHoldFraction = 0.f;
+	TouchState.bStickAiming = false;
+	TouchState.bZoomActive = false;
 	bSprintLatched = false;
 	bStickButtonHeld = false;
 	bViewInjectedThisPress = false;
+	bAutoInjectedThisPress = false;
 	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
 	{
 		Button.bPressed = false;
@@ -457,6 +744,13 @@ void ASnorkelerPlayerController::ReleaseAllTouches()
 ASnorkelerCharacter* ASnorkelerPlayerController::GetSnorkeler() const
 {
 	return Cast<ASnorkelerCharacter>(GetPawn());
+}
+
+ASnorkelerCameraRigPawn* ASnorkelerPlayerController::GetCameraRig() const
+{
+	// A cast of the possessed pawn rather than a game-mode query, so the touch scheme follows whatever
+	// the controller is actually driving (EnterCameraRig / LeaveCameraRig swap the pawn under it).
+	return Cast<ASnorkelerCameraRigPawn>(GetPawn());
 }
 
 UEnhancedInputLocalPlayerSubsystem* ASnorkelerPlayerController::GetEnhancedSubsystem() const
@@ -487,14 +781,34 @@ void ASnorkelerPlayerController::InjectVector(const UInputAction* Action, const 
 // held key does, which is what preserves the stick button's bump / flick timing.
 void ASnorkelerPlayerController::InjectTouchInput()
 {
+	// CAMERA RIG: a different pawn with different actions; the swimmer path below never sees it.
+	if (ASnorkelerCameraRigPawn* Rig = GetCameraRig())
+	{
+		InjectRigTouchInput(Rig);
+		return;
+	}
+	TouchState.bCameraRig = false;
+	TouchState.bAutoTracking = false;
+	TouchState.bZoomActive = false;
+
 	ASnorkelerCharacter* Swimmer = GetSnorkeler();
-	if (!Swimmer) { return; }
+	if (!Swimmer)
+	{
+		// Nothing to inject into; a tap that lifted meanwhile must not linger until a pawn arrives.
+		Touches.RemoveAll([](const FSnorkelerTouchPoint& Point) { return Point.bReleasePending; });
+		TouchState.bStealAvailable = false;
+		return;
+	}
 
 	const float UiScale = FMath::Max(0.01f, TouchState.UiScale);
 	const float RadiusPx = FMath::Max(1.f, TouchState.StickRadius);
 
 	bool bStickButtonDown = false;
 	bool bViewDown = false;
+	// Every finger's look contribution this frame (the look drag and the flick aim), injected once
+	// after the loop: two injections into one action in one frame would not simply add up.
+	FVector2D PendingLook = FVector2D::ZeroVector;
+	TouchState.bStickAiming = false;
 
 	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
 	{
@@ -561,8 +875,7 @@ void ASnorkelerPlayerController::InjectTouchInput()
 				// Input_Look feeds AddControllerYawInput / AddControllerPitchInput directly, so this
 				// is the same value a mouse produces: +X yaws right, +Y (finger dragged DOWN the
 				// screen) pitches down.
-				InjectVector(Swimmer->GetLookAction(),
-					FVector(Delta.X * LookSensitivity, Delta.Y * LookSensitivity * YSign, 0.f));
+				PendingLook += FVector2D(Delta.X * LookSensitivity, Delta.Y * LookSensitivity * YSign);
 			}
 			break;
 		}
@@ -585,9 +898,27 @@ void ASnorkelerPlayerController::InjectTouchInput()
 				InjectButton(Swimmer->GetAscendAction());
 				break;
 			case ESnorkelerTouchButton::Stick:
+			{
 				InjectButton(Swimmer->GetStickAction());
 				bStickButtonDown = true;
+				// Flick aim. The right thumb is on STICK, so it cannot also look-drag: once the finger
+				// holding STICK has slid FlickAimDeadZone from where it landed, its horizontal drag turns
+				// the view (yaw only, at the look drag's sensitivity). A release then bumps or flicks along
+				// the new heading, because GetStickPushDirection reads the controller yaw at release. The
+				// dead zone keeps a tap a clean bump; bump vs flick is still decided by the hold time alone.
+				if (!Point.bAiming
+					&& static_cast<float>(FVector2D::Distance(Point.Current, Point.Anchor)) / UiScale >= FMath::Max(0.f, FlickAimDeadZone))
+				{
+					Point.bAiming = true;
+				}
+				if (Point.bAiming)
+				{
+					PendingLook.X += static_cast<float>((Point.Current.X - Point.Previous.X) / UiScale) * LookSensitivity;
+					TouchState.bStickAiming = true;
+					TouchState.StickAimPoint = Point.Current;
+				}
 				break;
+			}
 			case ESnorkelerTouchButton::View:
 				bViewDown = true;
 				break;
@@ -602,6 +933,31 @@ void ASnorkelerPlayerController::InjectTouchInput()
 		}
 
 		Point.Previous = Point.Current;
+		Point.bInjected = true;
+	}
+
+	// A released-before-injected tap has now had its one frame; the next frame's missing injection is
+	// the release (Completed), exactly as for a longer press.
+	Touches.RemoveAll([](const FSnorkelerTouchPoint& Point) { return Point.bReleasePending; });
+
+	if (!PendingLook.IsNearlyZero())
+	{
+		InjectVector(Swimmer->GetLookAction(), FVector(PendingLook.X, PendingLook.Y, 0.0));
+	}
+
+	TouchState.bDebug = CVarSnorkelerTouchDebug.GetValueOnGameThread() > 0;
+	TouchState.DebugFingers.Reset();
+	if (TouchState.bDebug)
+	{
+		for (const FSnorkelerTouchPoint& Point : Touches)
+		{
+			TouchState.DebugFingers.Add(Point.Current);
+		}
+		TouchState.DebugViewport = FVector2D(static_cast<double>(LayoutViewportX), static_cast<double>(LayoutViewportY));
+		TouchState.DebugTouchScale = GetTouchLocationScale();
+		TouchState.DebugStealDistance = Swimmer->GetStealDebugDistance();
+		TouchState.DebugStealRadius = Swimmer->StealRadius;
+		TouchState.bDebugAtBottom = Swimmer->IsAtPoolBottom();
 	}
 
 	// VIEW is bound to ETriggerEvent::Started only, so one injected frame per press: holding the
@@ -638,268 +994,1246 @@ void ASnorkelerPlayerController::InjectTouchInput()
 
 	TouchState.bSprinting = bSprintLatched;
 	TouchState.bAutoPilot = Swimmer->IsAutoPilot();
-}
+	// Same test the press itself runs, so the green outline never promises a steal that would fail.
+	TouchState.bStealAvailable = Swimmer->CanStealNow();
 
-// ---------------------------------------------------------------------------
-// Settings menu
-// ---------------------------------------------------------------------------
-// Canvas only, like the rest of this game's UI: the controller owns the layout, the selection and
-// the input, and ASnorkelerHUD paints what GetSettingsMenu() reports. Opening it pauses the game and
-// pushes an input component of its own on top of the stack, so the swimmer's Enhanced Input bindings
-// need no "is a menu open?" test anywhere.
-void ASnorkelerPlayerController::ToggleSettingsMenu()
-{
-	if (SettingsMenu.bOpen) { CloseSettingsMenu(); }
-	else                    { OpenSettingsMenu(); }
-}
-
-void ASnorkelerPlayerController::OpenSettingsMenu()
-{
-	if (SettingsMenu.bOpen) { return; }
-
-	if (!SettingsMenuInput)
+	// Subbed off: STICK becomes CALL SUB, with no flick arc (docs/substitutions.md).
+	const ASnorkelerGameMode* const SubsMode = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const EUwhBenchState BenchState = SubsMode ? SubsMode->GetHumanBenchState() : EUwhBenchState::None;
+	TouchState.bStickCallsSub = (BenchState != EUwhBenchState::None);
+	TouchState.bSubCallAvailable = (BenchState == EUwhBenchState::SubbedOff);
+	if (TouchState.bStickCallsSub)
 	{
-		UClass* ComponentClass = UInputSettings::GetDefaultInputComponentClass();
-		if (!ComponentClass) { ComponentClass = UInputComponent::StaticClass(); }
-		SettingsMenuInput = NewObject<UInputComponent>(this, ComponentClass, TEXT("SettingsMenuInput"));
+		TouchState.StickHoldFraction = 0.f;
+	}
+}
 
-		// Everything here is bExecuteWhenPaused: the game is paused for as long as the panel is up.
-		auto BindMenuKey = [this](const FKey& Key, EInputEvent Event, void (ASnorkelerPlayerController::* Handler)())
+// The CAMERA RIG's frame of input (docs/camera_rig.md). Mirrors the swimmer path above shape for shape:
+// the floating stick goes into the rig's move action (X = belt axis, no sprint latch: the belt motor has
+// one speed), the look drag into its look action with the same sensitivity and inversion (the rig
+// divides by its zoom itself, so a zoomed picture pans at the same apparent rate), the ZOOM slider finger
+// sets the zoom absolutely from its Y on the track, and AUTO toggles once per press like VIEW.
+void ASnorkelerPlayerController::InjectRigTouchInput(ASnorkelerCameraRigPawn* Rig)
+{
+	const FSnorkelerRigStatus Status = Rig->GetStatus();
+	const float UiScale = FMath::Max(0.01f, TouchState.UiScale);
+	const float RadiusPx = FMath::Max(1.f, TouchState.StickRadius);
+	const float TrackLength = FMath::Max(1.f, static_cast<float>(TouchState.ZoomTrackBottom.Y - TouchState.ZoomTrackTop.Y));
+	const float MaxZoom = FMath::Max(1.f, Status.MaxZoom);
+
+	bool bAutoDown = false;
+	bool bZoomFingerDown = false;
+	FVector2D PendingLook = FVector2D::ZeroVector;
+
+	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
+	{
+		Button.bPressed = false;
+	}
+
+	for (FSnorkelerTouchPoint& Point : Touches)
+	{
+		switch (Point.Role)
 		{
-			SettingsMenuInput->BindKey(Key, Event, this, Handler).bExecuteWhenPaused = true;
-		};
-		const FKey UpKeys[]     = { EKeys::Up, EKeys::W, EKeys::Gamepad_DPad_Up };
-		const FKey DownKeys[]   = { EKeys::Down, EKeys::S, EKeys::Gamepad_DPad_Down };
-		const FKey LeftKeys[]   = { EKeys::Left, EKeys::A, EKeys::Gamepad_DPad_Left };
-		const FKey RightKeys[]  = { EKeys::Right, EKeys::D, EKeys::Gamepad_DPad_Right };
-		const FKey AcceptKeys[] = { EKeys::Enter, EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom };
-		const FKey BackKeys[]   = { EKeys::BackSpace, EKeys::Gamepad_FaceButton_Right };
-		for (const FKey& Key : UpKeys)     { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Up); }
-		for (const FKey& Key : DownKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Down); }
-		for (const FKey& Key : LeftKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Left); }
-		for (const FKey& Key : RightKeys)  { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Right); }
-		for (const FKey& Key : AcceptKeys) { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Accept); }
-		for (const FKey& Key : BackKeys)   { BindMenuKey(Key, IE_Pressed, &ASnorkelerPlayerController::Menu_Back); }
-		// On RELEASE, so the click that closes the panel cannot also reach the pusher on the way out.
-		BindMenuKey(EKeys::LeftMouseButton, IE_Released, &ASnorkelerPlayerController::Menu_Click);
-	}
-
-	SettingsMenu.bOpen = true;
-	SettingsMenu.Selected = 0;
-	// Whatever was being held goes: the pawn will not see input again until the panel closes.
-	ReleaseAllTouches();
-	PushInputComponent(SettingsMenuInput);
-
-	bMenuPausedGame = !IsPaused() && SetPause(true);
-
-	bShowMouseCursor = true;
-	FInputModeGameAndUI MenuInputMode;
-	MenuInputMode.SetHideCursorDuringCapture(false);
-	MenuInputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-	SetInputMode(MenuInputMode);
-
-	int32 SizeX = 0;
-	int32 SizeY = 0;
-	GetViewportSize(SizeX, SizeY);
-	UpdateSettingsMenuLayout(SizeX, SizeY);
-	double MouseX = 0.0;
-	double MouseY = 0.0;
-	if (GetMousePosition(MouseX, MouseY)) { LastMenuMouse = FVector2D(MouseX, MouseY); }
-
-	UE_LOG(LogSnorkeler, Log, TEXT("[Settings] menu open (signal: %s)"),
-		UwhSignalModeName(USnorkelerSettings::GetSignalMode()));
-}
-
-void ASnorkelerPlayerController::CloseSettingsMenu()
-{
-	if (!SettingsMenu.bOpen) { return; }
-
-	SettingsMenu.bOpen = false;
-	if (SettingsMenuInput) { PopInputComponent(SettingsMenuInput); }
-	if (bMenuPausedGame)
-	{
-		SetPause(false);
-		bMenuPausedGame = false;
-	}
-	bShowMouseCursor = false;
-	SetInputMode(FInputModeGameOnly());
-}
-
-void ASnorkelerPlayerController::UpdateSettingsMenuLayout(int32 SizeX, int32 SizeY)
-{
-	if (SizeX <= 0 || SizeY <= 0) { return; }
-	MenuLayoutX = SizeX;
-	MenuLayoutY = SizeY;
-
-	// Same 1280x720 reference every other piece of UI is quoted at.
-	const float UiScale = SnorkelerTouchUiScale(SizeX, SizeY);
-	SettingsMenu.UiScale = UiScale;
-
-	const float PanelW = 640.f * UiScale;
-	const float PanelH = 400.f * UiScale;
-	const FVector2D Centre(SizeX * 0.5f, SizeY * 0.5f);
-	SettingsMenu.PanelMin = Centre - FVector2D(PanelW, PanelH) * 0.5;
-	SettingsMenu.PanelMax = SettingsMenu.PanelMin + FVector2D(PanelW, PanelH);
-
-	const float RowLeft = static_cast<float>(SettingsMenu.PanelMin.X) + 30.f * UiScale;
-	const float RowRight = static_cast<float>(SettingsMenu.PanelMax.X) - 30.f * UiScale;
-	const float Top = static_cast<float>(SettingsMenu.PanelMin.Y);
-
-	// Row tops / bottoms in reference pixels; the mode row leaves room for its two description lines.
-	const float Bands[static_cast<int32>(ESnorkelerMenuRow::Count)][2] =
-	{
-		{ 78.f, 126.f },     // SignalMode  (description 132..192)
-		{ 204.f, 246.f },    // TestStart
-		{ 252.f, 294.f },    // TestStop
-		{ 310.f, 352.f },    // Resume
-	};
-
-	SettingsMenu.Rows.SetNum(static_cast<int32>(ESnorkelerMenuRow::Count));
-	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
-	{
-		FSnorkelerMenuRowRect& Row = SettingsMenu.Rows[Index];
-		Row.Row = static_cast<ESnorkelerMenuRow>(Index);
-		Row.Min = FVector2D(RowLeft, Top + Bands[Index][0] * UiScale);
-		Row.Max = FVector2D(RowRight, Top + Bands[Index][1] * UiScale);
-	}
-}
-
-void ASnorkelerPlayerController::TickSettingsMenu()
-{
-	int32 SizeX = 0;
-	int32 SizeY = 0;
-	GetViewportSize(SizeX, SizeY);
-	if (SizeX != MenuLayoutX || SizeY != MenuLayoutY)
-	{
-		UpdateSettingsMenuLayout(SizeX, SizeY);
-	}
-	if (!SettingsMenu.bOpen) { return; }
-
-	// Hover follows the mouse, but only once it has actually moved: otherwise a resting cursor would
-	// fight the keyboard / gamepad selection every frame.
-	double MouseX = 0.0;
-	double MouseY = 0.0;
-	if (!GetMousePosition(MouseX, MouseY)) { return; }
-	const FVector2D Mouse(MouseX, MouseY);
-	if (Mouse.Equals(LastMenuMouse, 0.5)) { return; }
-	LastMenuMouse = Mouse;
-	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
-	{
-		if (SettingsMenu.Rows[Index].Contains(Mouse))
+		case ESnorkelerTouchRole::MoveStick:
 		{
-			SettingsMenu.Selected = Index;
-			return;
+			FVector2D Offset = Point.Current - Point.Anchor;
+			const float Length = static_cast<float>(Offset.Size());
+			if (Length > RadiusPx)
+			{
+				Offset *= RadiusPx / Length;
+			}
+			TouchState.StickAnchor = Point.Anchor;
+			TouchState.StickThumb = Point.Anchor + Offset;
+
+			float Magnitude = FMath::Clamp(static_cast<float>(Offset.Size()) / RadiusPx, 0.f, 1.f);
+			const float DeadZone = FMath::Clamp(StickDeadZone, 0.f, 0.9f);
+			if (Magnitude <= DeadZone)
+			{
+				TouchState.StickValue = FVector2D::ZeroVector;
+				break;
+			}
+			Magnitude = (Magnitude - DeadZone) / (1.f - DeadZone);
+			const FVector2D Direction = Offset.GetSafeNormal();
+			// Same axes as the swimmer's stick: X = right (the belt toward the right of the picture), Y =
+			// up the screen. The rig only reads X; Y goes along so the readout on the ring is honest.
+			TouchState.StickValue = FVector2D(Direction.X * Magnitude, -Direction.Y * Magnitude);
+			InjectVector(Rig->GetMoveAction(), FVector(TouchState.StickValue.X, TouchState.StickValue.Y, 0.f));
+			break;
 		}
-	}
-}
 
-void ASnorkelerPlayerController::Menu_Up()
-{
-	const int32 Count = SettingsMenu.Rows.Num();
-	if (Count > 0) { SettingsMenu.Selected = (SettingsMenu.Selected + Count - 1) % Count; }
-}
-
-void ASnorkelerPlayerController::Menu_Down()
-{
-	const int32 Count = SettingsMenu.Rows.Num();
-	if (Count > 0) { SettingsMenu.Selected = (SettingsMenu.Selected + 1) % Count; }
-}
-
-void ASnorkelerPlayerController::Menu_Left()
-{
-	if (SettingsMenu.Rows.IsValidIndex(SettingsMenu.Selected)
-		&& SettingsMenu.Rows[SettingsMenu.Selected].Row == ESnorkelerMenuRow::SignalMode)
-	{
-		CycleSignalMode();
-	}
-}
-
-void ASnorkelerPlayerController::Menu_Right()
-{
-	Menu_Left();   // two modes: either arrow is the same toggle
-}
-
-void ASnorkelerPlayerController::Menu_Accept()
-{
-	ActivateMenuRow(SettingsMenu.Selected);
-}
-
-void ASnorkelerPlayerController::Menu_Back()
-{
-	CloseSettingsMenu();
-}
-
-void ASnorkelerPlayerController::Menu_Click()
-{
-	if (!SettingsMenu.bOpen) { return; }
-	double MouseX = 0.0;
-	double MouseY = 0.0;
-	if (!GetMousePosition(MouseX, MouseY)) { return; }
-	const FVector2D Mouse(MouseX, MouseY);
-	for (int32 Index = 0; Index < SettingsMenu.Rows.Num(); ++Index)
-	{
-		if (SettingsMenu.Rows[Index].Contains(Mouse))
+		case ESnorkelerTouchRole::Look:
 		{
-			SettingsMenu.Selected = Index;
-			ActivateMenuRow(Index);
-			return;
+			const FVector2D Delta = (Point.Current - Point.Previous) / UiScale;
+			TouchState.LookPoint = Point.Current;
+			if (!Delta.IsNearlyZero())
+			{
+				const float YSign = bInvertLookY ? -1.f : 1.f;
+				PendingLook += FVector2D(Delta.X * LookSensitivity, Delta.Y * LookSensitivity * YSign);
+			}
+			break;
 		}
+
+		case ESnorkelerTouchRole::ZoomSlider:
+		{
+			// Top of the track = MaxZoom, bottom = 1x; the finger may run past either end and just pins there.
+			const float Fraction = FMath::Clamp(static_cast<float>(TouchState.ZoomTrackBottom.Y - Point.Current.Y) / TrackLength, 0.f, 1.f);
+			Rig->SetZoom(1.f + Fraction * (MaxZoom - 1.f));
+			TouchState.ZoomFraction = Fraction;
+			bZoomFingerDown = true;
+			break;
+		}
+
+		case ESnorkelerTouchRole::Button:
+		{
+			const int32 Slot = static_cast<int32>(Point.Button);
+			if (TouchState.Buttons.IsValidIndex(Slot))
+			{
+				TouchState.Buttons[Slot].bPressed = true;
+			}
+			if (Point.Button == ESnorkelerTouchButton::Auto)
+			{
+				bAutoDown = true;
+			}
+			// A swimmer button pressed before the pawn swap (a stale finger) has nothing to drive here.
+			break;
+		}
+
+		default:
+			break;
+		}
+
+		Point.Previous = Point.Current;
+		Point.bInjected = true;
 	}
-}
 
-void ASnorkelerPlayerController::ActivateMenuRow(int32 RowIndex)
-{
-	if (!SettingsMenu.Rows.IsValidIndex(RowIndex)) { return; }
-	switch (SettingsMenu.Rows[RowIndex].Row)
+	Touches.RemoveAll([](const FSnorkelerTouchPoint& Point) { return Point.bReleasePending; });
+
+	if (!PendingLook.IsNearlyZero())
 	{
-	case ESnorkelerMenuRow::SignalMode: CycleSignalMode();   break;
-	case ESnorkelerMenuRow::TestStart:  PreviewSignal(false); break;
-	case ESnorkelerMenuRow::TestStop:   PreviewSignal(true);  break;
-	default:                            CloseSettingsMenu();  break;
+		InjectVector(Rig->GetLookAction(), FVector(PendingLook.X, PendingLook.Y, 0.0));
 	}
-}
 
-void ASnorkelerPlayerController::CycleSignalMode()
-{
-	const EUwhSignalMode Current = USnorkelerSettings::GetSignalMode();
-	const EUwhSignalMode Next = (Current == EUwhSignalMode::Buzzer) ? EUwhSignalMode::Pipe : EUwhSignalMode::Buzzer;
-	// Saved straight away, and the station re-dresses itself on its next tick.
-	USnorkelerSettings::SetSignalMode(Next);
-}
-
-void ASnorkelerPlayerController::PreviewSignal(bool bStopSignal)
-{
-	UWorld* World = GetWorld();
-	if (!World) { return; }
-	const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>();
-	if (!GM) { return; }
-	if (AUwhDeckRefereeStation* Station = GM->GetSignalStation())
+	// AUTO: one toggle per press, however long the thumb stays down (the same latch VIEW uses).
+	if (bAutoDown && !bAutoInjectedThisPress)
 	{
-		// bPreview: the game is paused behind the panel and the sound still has to be audible.
-		Station->RequestSignal(bStopSignal ? EUwhSignalKind::Stop : EUwhSignalKind::Start, 0.f, true);
+		Rig->ToggleAutoTracking();
+		bAutoInjectedThisPress = true;
+	}
+	else if (!bAutoDown)
+	{
+		bAutoInjectedThisPress = false;
+	}
+
+	// What the HUD draws. With no finger on the slider the knob shows the rig's commanded zoom (AUTO
+	// and the keyboard move it too); none of the swimmer's flags apply, so they read as off.
+	if (!bZoomFingerDown)
+	{
+		TouchState.ZoomFraction = FMath::Clamp((Rig->GetZoom() - 1.f) / FMath::Max(0.01f, MaxZoom - 1.f), 0.f, 1.f);
+	}
+	TouchState.bZoomActive = bZoomFingerDown;
+	TouchState.MaxZoom = MaxZoom;
+	TouchState.bCameraRig = true;
+	TouchState.bAutoTracking = Rig->IsAutoTracking();
+	TouchState.bSprinting = false;
+	bSprintLatched = false;
+	bStickButtonHeld = false;
+	TouchState.StickHoldFraction = 0.f;
+	TouchState.bStickAiming = false;
+	TouchState.bAutoPilot = false;
+	TouchState.bStealAvailable = false;
+	TouchState.bStickCallsSub = false;
+	TouchState.bSubCallAvailable = false;
+
+	TouchState.bDebug = CVarSnorkelerTouchDebug.GetValueOnGameThread() > 0;
+	TouchState.DebugFingers.Reset();
+	if (TouchState.bDebug)
+	{
+		for (const FSnorkelerTouchPoint& Point : Touches)
+		{
+			TouchState.DebugFingers.Add(Point.Current);
+		}
+		TouchState.DebugViewport = FVector2D(static_cast<double>(LayoutViewportX), static_cast<double>(LayoutViewportY));
+		TouchState.DebugTouchScale = GetTouchLocationScale();
+		// The steal line is the swimmer's; -1 reads as "nobody else is carrying", which is true enough here.
+		TouchState.DebugStealDistance = -1.f;
+		TouchState.DebugStealRadius = 0.f;
+		TouchState.bDebugAtBottom = false;
 	}
 }
 
 // ---------------------------------------------------------------------------
 // Tick
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Game setup menu
+// ---------------------------------------------------------------------------
+void ASnorkelerPlayerController::OpenMenu()
+{
+	bMenuRequested = true;
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::CloseMenu()
+{
+	// The game mode keeps the menu up until a game has been chosen, whatever the player presses.
+	bMenuRequested = false;
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::ToggleMenu()
+{
+	if (MenuState.bOpen) { CloseMenu(); }
+	else                 { OpenMenu(); }
+}
+
+void ASnorkelerPlayerController::OpenSettings()
+{
+	// Open first (an open always lands on the home page), then turn to SETTINGS.
+	bMenuRequested = true;
+	UpdateMenuState();
+	MenuState.Page = ESnorkelerMenuPage::Settings;
+	UpdateMenuState();
+}
+
+ASnorkelerVenue* ASnorkelerPlayerController::GetVenueActor()
+{
+	if (!VenueActor.IsValid() && IsLocalController() && FApp::CanEverRender())
+	{
+		VenueActor = ASnorkelerVenue::FindOrSpawn(GetWorld());
+	}
+	return VenueActor.Get();
+}
+
+void ASnorkelerPlayerController::Venue(const FString& VenueName)
+{
+	EUwhVenue Parsed = EUwhVenue::Outdoor;
+	if (!ASnorkelerVenue::ParseVenueName(VenueName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("Venue: unknown '%s' - use indoor, outdoor or beach"), *VenueName);
+		return;
+	}
+	if (ASnorkelerVenue* VenueNow = GetVenueActor())
+	{
+		VenueNow->SetVenue(Parsed, true);
+	}
+	else
+	{
+		ASnorkelerVenue::SaveVenueChoice(Parsed);
+	}
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::PlayerBody(const FString& BodyName)
+{
+	ESnorkelerBodyType Parsed = ESnorkelerBodyType::Male;
+	if (!USnorkelerPlayerProfile::ParseBodyType(BodyName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayerBody: unknown '%s' - use male or female"), *BodyName);
+		return;
+	}
+	USnorkelerPlayerProfile::SetBodyType(this, Parsed);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::PlayerHand(const FString& HandName)
+{
+	ESnorkelerHandedness Parsed = ESnorkelerHandedness::Right;
+	if (!USnorkelerPlayerProfile::ParseHandedness(HandName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayerHand: unknown '%s' - use right or left"), *HandName);
+		return;
+	}
+	USnorkelerPlayerProfile::SetHandedness(this, Parsed);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::PlayerPosition(const FString& PositionName)
+{
+	EUwhPreferredPosition Parsed = EUwhPreferredPosition::Any;
+	if (!USnorkelerPlayerProfile::ParsePreferredPosition(PositionName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayerPosition: unknown '%s' - use any, forward, wing, centre or back"), *PositionName);
+		return;
+	}
+	USnorkelerPlayerProfile::SetPreferredPosition(this, Parsed);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::PlayerFormation(const FString& FormationName)
+{
+	EUwhFormation Parsed = EUwhFormation::F_3_3;
+	if (!USnorkelerPlayerProfile::ParsePreferredFormation(FormationName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayerFormation: unknown '%s' - use 3-3, 2-3-1, 3-2-1, 3-1-2 or 2-2-2"), *FormationName);
+		return;
+	}
+	USnorkelerPlayerProfile::SetPreferredFormation(this, Parsed);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::Language(const FString& LanguageName)
+{
+	const FString Wanted = LanguageName.TrimStartAndEnd();
+	if (Wanted.Equals(TEXT("auto"), ESearchCase::IgnoreCase) || Wanted.Equals(TEXT("device"), ESearchCase::IgnoreCase))
+	{
+		USnorkelerLocalization::FollowDeviceLanguage();
+	}
+	else
+	{
+		ESnorkelerLanguage Parsed = ESnorkelerLanguage::English;
+		if (!USnorkelerLocalization::ParseLanguage(Wanted, Parsed))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("Language: unknown '%s' - use en, fr, es, de, nl, it, pt, tr, ja, zh, a language name, or auto"), *LanguageName);
+			return;
+		}
+		USnorkelerLocalization::SetLanguage(Parsed);
+	}
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::GameSpeed(const FString& SpeedText)
+{
+	FString Text = SpeedText.TrimStartAndEnd();
+	if (Text.IsEmpty())
+	{
+		UE_LOG(LogSnorkeler, Log, TEXT("GameSpeed: x%.2f (%s) - use 0.25 to 1.5, 1 is normal"),
+			USnorkelerPlayerProfile::GetGameSpeed(), USnorkelerPlayerProfile::GetGameSpeedWord(USnorkelerPlayerProfile::GetGameSpeed()));
+		return;
+	}
+	Text.RemoveFromStart(TEXT("x"), ESearchCase::IgnoreCase);
+	Text.RemoveFromEnd(TEXT("x"), ESearchCase::IgnoreCase);
+	if (Text.IsEmpty() || !Text.IsNumeric())
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("GameSpeed: '%s' is not a number - use 0.25 to 1.5, 1 is normal"), *SpeedText);
+		return;
+	}
+	USnorkelerPlayerProfile::SetGameSpeed(this, FCString::Atof(*Text), true);
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::EndGame()
+{
+	EndGameNow();
+}
+
+void ASnorkelerPlayerController::SetMenuPause(bool bPause)
+{
+	if (bPause == bPausedByMenu) { return; }
+	if (bPause)
+	{
+		// SetGamePaused can be refused (a game mode's CanPause); only a pause that took is ours to undo.
+		bPausedByMenu = UGameplayStatics::SetGamePaused(this, true);
+	}
+	else
+	{
+		UGameplayStatics::SetGamePaused(this, false);
+		bPausedByMenu = false;
+	}
+}
+
+void ASnorkelerPlayerController::EndGameNow()
+{
+	EndGameArmedUntil = 0.0;
+	bMenuRequested = false;
+	SetMenuPause(false);
+	const UWorld* World = GetWorld();
+	if (ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
+	{
+		// Awaiting a setup again, so UpdateMenuState keeps the menu open on its own.
+		GM->ReturnToSetupMenu();
+	}
+	MenuState.Page = ESnorkelerMenuPage::Main;
+	ReleaseAllTouches();
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::UpdateMenuState()
+{
+	const UWorld* World = GetWorld();
+	ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const bool bWantOpen = (GM && GM->IsAwaitingSetup()) || bMenuRequested;
+
+	if (bWantOpen != MenuState.bOpen)
+	{
+		MenuState.bOpen = bWantOpen;
+		// Every open (and every close) starts over on the home page, with END GAME disarmed and no slider held.
+		MenuState.Page = ESnorkelerMenuPage::Main;
+		EndGameArmedUntil = 0.0;
+		EndMenuSliderDrag();
+		// No finger may stay latched on a control across the menu (a held DIVE would keep diving).
+		ReleaseAllTouches();
+#if !PLATFORM_IOS && !PLATFORM_ANDROID
+		bShowMouseCursor = bWantOpen;
+#endif
+		// Opened over a running game it is the pause menu: the world stops until RESUME, a new game or
+		// END GAME. The setup menu at level start (awaiting a setup) never pauses - the pool lives on
+		// behind it, as it always has.
+		if (bWantOpen)
+		{
+			if (GM && GM->HasChosenSetup() && !GM->IsAwaitingSetup()) { SetMenuPause(true); }
+		}
+		else
+		{
+			SetMenuPause(false);
+		}
+	}
+	if (MenuState.bOpen)
+	{
+		UpdateMenuLayout(GM);
+	}
+}
+
+void ASnorkelerPlayerController::ResetMenuPage(float PointPx)
+{
+	const bool bWasOpen = MenuState.bOpen;
+	const ESnorkelerMenuPage PageNow = MenuState.Page;
+	MenuState = FSnorkelerMenuState();
+	MenuState.bOpen = bWasOpen;
+	MenuState.Page = PageNow;
+	MenuState.PointScale = PointPx;
+}
+
+float ASnorkelerPlayerController::AddMenuHeader(const FString& PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY)
+{
+	const float PointPx = MenuState.PointScale;
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	const float HeaderMidY = Safe.Top + 26.f * PointPx;
+
+	// BACK where iOS puts it: top-left, a 44 pt tall chip.
+	FSnorkelerMenuItem BackItem;
+	BackItem.Style = ESnorkelerMenuItemStyle::Back;
+	BackItem.Label = SnkText(ESnorkelerText::MenuBack);
+	BackItem.Action = SnorkelerMenuAction_Back;
+	BackItem.HalfSize = FVector2D(46.f * PointPx, 22.f * PointPx);
+	BackItem.Centre = FVector2D(Safe.Left + 46.f * PointPx, HeaderMidY);
+	MenuState.Items.Add(BackItem);
+
+	MenuState.Title = PageTitle;
+	MenuState.TitleSize = 24.f;
+	// Top of a Roboto line sits 0.585 of its size above the line's middle.
+	MenuState.TitleAnchor = FVector2D(Safe.Left + (92.f + 16.f) * PointPx, HeaderMidY - 24.f * PointPx * 0.585f);
+	MenuState.Note = PageNote;
+	MenuState.NoteAnchor = FVector2D(static_cast<float>(SizeX) - Safe.Right, HeaderMidY);
+	return Safe.Top + 60.f * PointPx;
+}
+
+void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
+{
+	int32 SizeX = 0;
+	int32 SizeY = 0;
+	GetViewportSize(SizeX, SizeY);
+	if (SizeX <= 0 || SizeY <= 0) { return; }
+
+	if (MenuState.Page == ESnorkelerMenuPage::Settings)
+	{
+		UpdateSettingsLayout(SizeX, SizeY);
+		return;
+	}
+	if (MenuState.Page == ESnorkelerMenuPage::Player)
+	{
+		UpdatePlayerLayout(SizeX, SizeY);
+		return;
+	}
+	if (MenuState.Page == ESnorkelerMenuPage::Language)
+	{
+		UpdateLanguageLayout(SizeX, SizeY);
+		return;
+	}
+
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+
+	const float AreaLeft = Safe.Left;
+	const float AreaTop = Safe.Top;
+	const float AreaRight = static_cast<float>(SizeX) - Safe.Right;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = AreaRight - AreaLeft;
+	const float AreaHeight = AreaBottom - AreaTop;
+	const float Gap = 12.f * PointPx;
+
+	const bool bCanResume = GM && GM->HasChosenSetup() && !GM->IsAwaitingSetup();
+	const int32 CurrentSetup = bCanResume ? static_cast<int32>(GM->GetSetup()) : -100;
+
+	// Left: the name, then (paused) the score, RESUME and END GAME, with the GAME SETTINGS and PLAYER rows
+	// at the bottom. Right: the five games, three across the top row and two across the bottom, filling
+	// the rest of the safe area (the bottom tiles are wider, so 6 v 6's twelve pips and CAMERA RIG's
+	// longer detail get the room).
+	const float ColumnW = FMath::Min(240.f * PointPx, AreaWidth * 0.32f);
+	const float ColumnCentreX = AreaLeft + ColumnW * 0.5f;
+	const float GridLeft = AreaLeft + ColumnW + 28.f * PointPx;
+	const float GridTop = AreaTop + 20.f * PointPx;
+	const float GridW = AreaRight - GridLeft;
+	const float TileH = (AreaBottom - GridTop - Gap) * 0.5f;
+
+	struct FSetupTile { EUwhGameSetup Setup; ESnorkelerText Label; ESnorkelerText Detail; int32 OwnTeam; int32 OtherTeam; ESnorkelerText Caption; bool bShowYou; };
+	static const FSetupTile Tiles[] =
+	{
+		{ EUwhGameSetup::FreeSwim,    ESnorkelerText::SetupFreeSwim,    ESnorkelerText::HomeFreeSwimDetail,    1, 0, ESnorkelerText::HomeFreeSwimCaption,  true },
+		{ EUwhGameSetup::OneVOne,     ESnorkelerText::SetupOneVOne,     ESnorkelerText::HomeOneVOneDetail,     1, 1, ESnorkelerText::Count,                true },
+		{ EUwhGameSetup::ThreeVThree, ESnorkelerText::SetupThreeVThree, ESnorkelerText::HomeThreeVThreeDetail, 3, 3, ESnorkelerText::Count,                true },
+		{ EUwhGameSetup::SixVSix,     ESnorkelerText::SetupSixVSix,     ESnorkelerText::HomeSixVSixDetail,     6, 6, ESnorkelerText::Count,                true },
+		// CAMERA RIG (docs/camera_rig.md): the player films a 3 v 3 between bots, so no pip is "you".
+		{ EUwhGameSetup::CameraRig,   ESnorkelerText::SetupCameraRig,   ESnorkelerText::HomeCameraRigDetail,   3, 3, ESnorkelerText::HomeCameraRigCaption, false },
+	};
+	constexpr int32 TopRowCount = 3;
+	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Tiles)); ++Index)
+	{
+		const int32 Row = (Index < TopRowCount) ? 0 : 1;
+		const int32 Col = (Index < TopRowCount) ? Index : Index - TopRowCount;
+		const int32 RowCount = (Row == 0) ? TopRowCount : static_cast<int32>(UE_ARRAY_COUNT(Tiles)) - TopRowCount;
+		const float TileW = (GridW - Gap * (RowCount - 1)) / RowCount;
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::GameTile;
+		Item.Label = SnkText(Tiles[Index].Label);
+		Item.Action = static_cast<int32>(Tiles[Index].Setup);
+		Item.bCurrent = (Item.Action == CurrentSetup);
+		// Choosing the game being played starts it again from 0 : 0 (StartSetup -> ResetMatch).
+		Item.Detail = SnkText(Item.bCurrent ? ESnorkelerText::HomeRestartDetail : Tiles[Index].Detail);
+		Item.Badge = SnkText(ESnorkelerText::MenuPlaying);
+		Item.PipsOwnTeam = Tiles[Index].OwnTeam;
+		Item.PipsOtherTeam = Tiles[Index].OtherTeam;
+		Item.PipsCaption = (Tiles[Index].Caption != ESnorkelerText::Count) ? FString(SnkText(Tiles[Index].Caption)) : FString();
+		Item.bPipsShowYou = Tiles[Index].bShowYou;
+		Item.HalfSize = FVector2D(TileW * 0.5f, TileH * 0.5f);
+		Item.Centre = FVector2D(GridLeft + TileW * 0.5f + Col * (TileW + Gap), GridTop + TileH * 0.5f + Row * (TileH + Gap));
+		MenuState.Items.Add(Item);
+	}
+
+	// GAME SETTINGS and PLAYER rows, from the bottom of the column up, each saying what is chosen now.
+	const float RowH = 44.f * PointPx;
+	FSnorkelerMenuItem PlayerRow;
+	PlayerRow.Style = ESnorkelerMenuItemStyle::Row;
+	PlayerRow.Label = SnkText(ESnorkelerText::HomePlayer);
+	PlayerRow.Detail = USnorkelerPlayerProfile::GetSummary();
+	PlayerRow.Action = SnorkelerMenuAction_OpenPlayer;
+	PlayerRow.HalfSize = FVector2D(ColumnW * 0.5f, RowH * 0.5f);
+	PlayerRow.Centre = FVector2D(ColumnCentreX, AreaBottom - RowH * 0.5f);
+
+	const ASnorkelerVenue* VenueNow = GetVenueActor();
+	const EUwhVenue VenueInUse = VenueNow ? VenueNow->GetVenue() : ASnorkelerVenue::LoadSavedVenue();
+	FSnorkelerMenuItem SettingsRow;
+	SettingsRow.Style = ESnorkelerMenuItemStyle::Row;
+	SettingsRow.Label = SnkText(ESnorkelerText::HomeGameSettings);
+	const FString VenueWords(ASnorkelerVenue::GetVenueShortLabel(VenueInUse));
+	const FString FormationWords(UwhFormationName(USnorkelerPlayerProfile::GetPreferredFormation()));
+	const float SpeedInUse = USnorkelerPlayerProfile::GetGameSpeed();
+	// The speed only shows when it is not normal (and then "formation" goes, so the line still fits).
+	SettingsRow.Detail = FMath::IsNearlyEqual(SpeedInUse, 1.f, 0.001f)
+		? USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummary, { VenueWords, FormationWords })
+		: USnorkelerLocalization::Format(ESnorkelerText::HomeSettingsSummarySpeed,
+			{ VenueWords, FormationWords, FString::Printf(TEXT("x%.2f"), SpeedInUse) });
+	SettingsRow.Action = SnorkelerMenuAction_OpenSettings;
+	SettingsRow.HalfSize = PlayerRow.HalfSize;
+	SettingsRow.Centre = FVector2D(ColumnCentreX, PlayerRow.Centre.Y - RowH - 6.f * PointPx);
+	MenuState.Items.Add(SettingsRow);
+	MenuState.Items.Add(PlayerRow);
+
+	// The wordmark: the App Store name, the second line in the accent colour. A little smaller on the
+	// pause menu (the score and two buttons share the column) and on a short screen.
+	const bool bShortScreen = AreaHeight < 330.f * PointPx;
+	MenuState.TitleSize = bCanResume ? (bShortScreen ? 24.f : 28.f) : (bShortScreen ? 28.f : 34.f);
+	MenuState.Title = SnkText(ESnorkelerText::HomeWordmarkTop);
+	MenuState.TitleAccent = SnkText(ESnorkelerText::HomeWordmarkBottom);
+	MenuState.TitleMaxWidth = ColumnW;
+	MenuState.EyebrowAnchor = FVector2D(AreaLeft, GridTop + 6.f * PointPx);
+	MenuState.TitleAnchor = FVector2D(AreaLeft, GridTop + 20.f * PointPx);
+	// Two lines: the second starts 1.06 sizes down, and a Roboto line is 1.17 sizes tall.
+	const float TitleBottom = static_cast<float>(MenuState.TitleAnchor.Y) + MenuState.TitleSize * PointPx * (1.06f + 1.17f);
+
+	if (!bCanResume)
+	{
+		MenuState.Eyebrow = SnkText(ESnorkelerText::HomeEyebrow);
+		MenuState.Subtitle = SnkText(ESnorkelerText::HomeSubtitle);
+		MenuState.SubtitleAnchor = FVector2D(AreaLeft, TitleBottom + 14.f * PointPx);
+		return;
+	}
+
+	// Over a running game this is the pause menu: the score, RESUME as the one filled button and END GAME
+	// under it. END GAME needs a second press within EndGameConfirmSeconds - the first only arms it - so a
+	// stray tap next to RESUME cannot throw a game away.
+	MenuState.Eyebrow = SnkText(ESnorkelerText::HomePaused);
+	MenuState.bShowScore = true;
+	MenuState.ScoreWhite = GM->ScoreWhite;
+	MenuState.ScoreBlack = GM->ScoreBlack;
+	MenuState.bPlayerIsWhite = (GM->PlayerTeam == EUwhTeam::White);
+	MenuState.ScoreAnchor = FVector2D(AreaLeft, TitleBottom + 16.f * PointPx);
+
+	const bool bArmed = FPlatformTime::Seconds() <= EndGameArmedUntil;
+	FSnorkelerMenuItem EndItem;
+	EndItem.Style = ESnorkelerMenuItemStyle::Danger;
+	EndItem.Label = SnkText(bArmed ? ESnorkelerText::HomeEndGameArmed : ESnorkelerText::HomeEndGame);
+	EndItem.Detail = bArmed ? FString(SnkText(ESnorkelerText::HomeEndGameArmedDetail)) : FString();
+	EndItem.Action = SnorkelerMenuAction_EndGame;
+	EndItem.bCurrent = bArmed;
+	EndItem.HalfSize = FVector2D(ColumnW * 0.5f, 22.f * PointPx);
+	const float SettingsTop = static_cast<float>(SettingsRow.Centre.Y) - RowH * 0.5f;
+	EndItem.Centre = FVector2D(ColumnCentreX, SettingsTop - 12.f * PointPx - static_cast<float>(EndItem.HalfSize.Y));
+
+	FSnorkelerMenuItem Resume;
+	Resume.Style = ESnorkelerMenuItemStyle::Primary;
+	Resume.Label = SnkText(ESnorkelerText::HomeResume);
+	Resume.Action = SnorkelerMenuAction_Resume;
+	Resume.HalfSize = FVector2D(ColumnW * 0.5f, 26.f * PointPx);
+	Resume.Centre = FVector2D(ColumnCentreX, EndItem.Centre.Y - EndItem.HalfSize.Y - 8.f * PointPx - Resume.HalfSize.Y);
+	MenuState.Items.Add(Resume);
+	MenuState.Items.Add(EndItem);
+}
+
+void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+	// The header's right-hand end holds the LANGUAGE chip, so the "changes apply" / keys note moves down
+	// beside the VENUE heading.
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::HomeGameSettings), FString(), SizeX, SizeY);
+
+	// LANGUAGE: a Row chip (label, the language in use, a chevron) opening its own page. Same height and
+	// vertical centre as BACK (AddMenuHeader).
+	const ESnorkelerLanguage LanguageNow = USnorkelerLocalization::GetLanguage();
+	FSnorkelerMenuItem LanguageRow;
+	LanguageRow.Style = ESnorkelerMenuItemStyle::Row;
+	LanguageRow.Label = SnkText(ESnorkelerText::SettingsLanguage);
+	LanguageRow.Detail = USnorkelerLocalization::GetLanguageName(LanguageNow, LanguageNow);
+	LanguageRow.Action = SnorkelerMenuAction_OpenLanguage;
+	LanguageRow.HalfSize = FVector2D(95.f * PointPx, 22.f * PointPx);
+	LanguageRow.Centre = FVector2D(static_cast<float>(SizeX) - Safe.Right - 95.f * PointPx, Safe.Top + 26.f * PointPx);
+	MenuState.Items.Add(LanguageRow);
+	// The title stops short of the chip.
+	MenuState.TitleMaxWidth = FMath::Max(40.f * PointPx,
+		static_cast<float>(LanguageRow.Centre.X - LanguageRow.HalfSize.X - MenuState.TitleAnchor.X) - 16.f * PointPx);
+
+	const ASnorkelerVenue* VenueNow = GetVenueActor();
+	const EUwhVenue VenueInUse = VenueNow ? VenueNow->GetVenue() : ASnorkelerVenue::LoadSavedVenue();
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 12.f * PointPx;
+	const float HeadingH = 18.f * PointPx;
+
+	// Venue row first, the GAME SPEED slider (no heading of its own) along the bottom, and the formation row
+	// takes what is left (the dot diagrams like the height).
+	const float SpeedH = 52.f * PointPx;
+	// The SIGNAL row (docs/signals.md) sits between the formation dots and the speed slider.
+	const float SignalH = 44.f * PointPx;
+	const float Available = AreaBottom - CursorY - HeadingH * 2.f - Gap * 3.f - SpeedH - SignalH;
+	const float VenueH = FMath::Clamp(Available * 0.48f, 84.f * PointPx, 118.f * PointPx);
+	const float FormationH = FMath::Max(60.f * PointPx, Available - VenueH);
+
+	// --- VENUE: choosing one applies it at once (the dimmed world behind the menu changes); the page stays.
+	FSnorkelerMenuHeading VenueHeading;
+	VenueHeading.Text = SnkText(ESnorkelerText::SettingsVenue);
+	VenueHeading.Detail = SnkText(bTouchControlsEnabled ? ESnorkelerText::MenuChangesApply : ESnorkelerText::SettingsKeys);
+	VenueHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
+	MenuState.Headings.Add(VenueHeading);
+	CursorY += HeadingH;
+
+	const int32 VenueCount = static_cast<int32>(EUwhVenue::Count);
+	const float VenueW = (AreaWidth - Gap * (VenueCount - 1)) / VenueCount;
+	for (int32 Index = 0; Index < VenueCount; ++Index)
+	{
+		const EUwhVenue TileVenue = static_cast<EUwhVenue>(Index);
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+		Item.Art = ESnorkelerMenuArt::Venue;
+		Item.ArtValue = Index;
+		Item.Label = ASnorkelerVenue::GetVenueLabel(TileVenue);
+		Item.Detail = ASnorkelerVenue::GetVenueDetail(TileVenue);
+		Item.Action = SnorkelerMenuAction_VenueFirst + Index;
+		Item.bCurrent = (TileVenue == VenueInUse);
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+		Item.HalfSize = FVector2D(VenueW * 0.5f, VenueH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + VenueW * 0.5f + Index * (VenueW + Gap), CursorY + VenueH * 0.5f);
+		MenuState.Items.Add(Item);
+	}
+	CursorY += VenueH + Gap;
+
+	// --- FORMATION (docs/player_profile.md): the shape the player's own team plays in 3 v 3 and 6 v 6, drawn
+	// as dots. Choosing one saves it and, in a running 3 v 3 / 6 v 6, re-shapes the team at once.
+	FSnorkelerMenuHeading FormationHeading;
+	FormationHeading.Text = SnkText(ESnorkelerText::SettingsFormation);
+	FormationHeading.Detail = SnkText(ESnorkelerText::SettingsFormationDetail);
+	FormationHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
+	MenuState.Headings.Add(FormationHeading);
+	CursorY += HeadingH;
+
+	const EUwhFormation FormationPreferred = USnorkelerPlayerProfile::GetPreferredFormation();
+	const int32 FormationCount = USnorkelerPlayerProfile::GetFormationCount();
+	const float FormationGap = 10.f * PointPx;
+	const float FormationW = (AreaWidth - FormationGap * (FormationCount - 1)) / FormationCount;
+	for (int32 Index = 0; Index < FormationCount; ++Index)
+	{
+		const EUwhFormation TileFormation = static_cast<EUwhFormation>(Index);
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+		Item.Art = ESnorkelerMenuArt::Formation;
+		Item.ArtValue = Index;
+		Item.Label = USnorkelerPlayerProfile::GetFormationLabel(TileFormation);
+		Item.Action = SnorkelerMenuAction_FormationFirst + Index;
+		Item.bCurrent = (TileFormation == FormationPreferred);
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+		Item.HalfSize = FVector2D(FormationW * 0.5f, FormationH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + FormationW * 0.5f + Index * (FormationW + FormationGap), CursorY + FormationH * 0.5f);
+		MenuState.Items.Add(Item);
+	}
+	CursorY += FormationH + Gap;
+
+	// --- SIGNAL (docs/signals.md): what starts and stops play under water - the electronic underwater
+	// buzzer, or the deck referee striking the half-submerged pipe. There are only two, so the row is a
+	// toggle rather than a page: pressing it switches, saves, and the deck referee re-dresses at once.
+	const EUwhSignalMode SignalNow = USnorkelerSettings::GetSignalMode();
+	FSnorkelerMenuItem SignalRow;
+	SignalRow.Style = ESnorkelerMenuItemStyle::Row;
+	SignalRow.Label = SnkText(ESnorkelerText::SettingsSignal);
+	SignalRow.Detail = USnorkelerSettings::GetSignalModeLabel(SignalNow);
+	SignalRow.Action = SnorkelerMenuAction_Signal;
+	SignalRow.HalfSize = FVector2D(AreaWidth * 0.5f, SignalH * 0.5f);
+	SignalRow.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + SignalH * 0.5f);
+	MenuState.Items.Add(SignalRow);
+	CursorY += SignalH + Gap;
+
+	// --- GAME SPEED (slow motion): x0.25 .. x1.50 of the normal speed, as the world's time dilation. Dragging
+	// applies it at once (behind the setup menu the pool visibly slows; over a paused game it takes hold on
+	// RESUME) and letting go saves it. Tapping the label / value on the left puts it back to x1.
+	const float SpeedNow = USnorkelerPlayerProfile::GetGameSpeed();
+	FSnorkelerMenuItem SpeedItem;
+	SpeedItem.Style = ESnorkelerMenuItemStyle::Slider;
+	SpeedItem.Label = SnkText(ESnorkelerText::SettingsGameSpeed);
+	SpeedItem.Detail = USnorkelerPlayerProfile::GetGameSpeedLabel(SpeedNow);
+	SpeedItem.Action = SnorkelerMenuAction_GameSpeed;
+	SpeedItem.bCurrent = !FMath::IsNearlyEqual(SpeedNow, 1.f, 0.001f);
+	SpeedItem.SliderValue = SpeedNow;
+	SpeedItem.SliderMin = USnorkelerPlayerProfile::GetMinGameSpeed();
+	SpeedItem.SliderMax = USnorkelerPlayerProfile::GetMaxGameSpeed();
+	SpeedItem.SliderMarkStep = 0.25f;
+	SpeedItem.HalfSize = FVector2D(AreaWidth * 0.5f, SpeedH * 0.5f);
+	SpeedItem.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + SpeedH * 0.5f);
+	SpeedItem.SliderTrackLeft = AreaLeft + 176.f * PointPx;
+	SpeedItem.SliderTrackRight = AreaLeft + AreaWidth - 28.f * PointPx;
+	MenuState.Items.Add(SpeedItem);
+}
+
+void ASnorkelerPlayerController::UpdateLanguageLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+	const bool bChosen = USnorkelerLocalization::HasChosenLanguage();
+	ESnorkelerText NoteText = ESnorkelerText::LanguageKeys;
+	if (bTouchControlsEnabled)
+	{
+		NoteText = bChosen ? ESnorkelerText::MenuChangesApply : ESnorkelerText::LanguageFollowingDevice;
+	}
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::SettingsLanguage), SnkText(NoteText), SizeX, SizeY) + 8.f * PointPx;
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 12.f * PointPx;
+
+	// Two rows of five. Each tile names its language in that language, and underneath in the language the
+	// menu is in now, so a player who lands in a language they cannot read still finds their own. Choosing
+	// one applies it at once (the page redraws in it) and remembers it; the page stays open.
+	const int32 LanguageCount = static_cast<int32>(ESnorkelerLanguage::Count);
+	const int32 Columns = 5;
+	const int32 Rows = (LanguageCount + Columns - 1) / Columns;
+	const float TileW = (AreaWidth - Gap * (Columns - 1)) / Columns;
+	const float TileH = FMath::Clamp((AreaBottom - CursorY - Gap * (Rows - 1)) / Rows, 56.f * PointPx, 130.f * PointPx);
+	const ESnorkelerLanguage LanguageNow = USnorkelerLocalization::GetLanguage();
+	for (int32 Index = 0; Index < LanguageCount; ++Index)
+	{
+		const ESnorkelerLanguage TileLanguage = static_cast<ESnorkelerLanguage>(Index);
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+		Item.Label = USnorkelerLocalization::GetNativeLabel(TileLanguage);
+		Item.Detail = USnorkelerLocalization::GetLanguageName(TileLanguage, LanguageNow);
+		Item.Action = SnorkelerMenuAction_LanguageFirst + Index;
+		Item.bCurrent = (TileLanguage == LanguageNow);
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+		Item.HalfSize = FVector2D(TileW * 0.5f, TileH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + TileW * 0.5f + (Index % Columns) * (TileW + Gap),
+			CursorY + TileH * 0.5f + (Index / Columns) * (TileH + Gap));
+		MenuState.Items.Add(Item);
+	}
+}
+
+void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::HomePlayer),
+		SnkText(bTouchControlsEnabled ? ESnorkelerText::MenuChangesApply : ESnorkelerText::PlayerKeys),
+		SizeX, SizeY);
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 12.f * PointPx;
+	const float HeadingH = 18.f * PointPx;
+
+	// The skill strip only exists with a swimmer to read it from.
+	const ASnorkelerCharacter* Swimmer = GetSnorkeler();
+	const bool bStats = (Swimmer != nullptr);
+	const float StatsH = 48.f * PointPx;
+	const float Available = AreaBottom - CursorY - HeadingH * (bStats ? 3.f : 2.f) - Gap * (bStats ? 2.f : 1.f) - (bStats ? StatsH : 0.f);
+	const float ChoiceH = FMath::Clamp(Available * 0.5f, 56.f * PointPx, 110.f * PointPx);
+
+	// Choosing a tile applies it at once through the player profile - the swimmer behind the menu re-rigs,
+	// the team's positions are re-dealt - and remembers it; the page stays open.
+	// Row 1: BODY and STICK HAND, two tiles each, the pairs a wider gap apart.
+	{
+		const float PairGap = 24.f * PointPx;
+		const float PairTileW = (AreaWidth - Gap * 2.f - PairGap) / 4.f;
+		const float SecondPairLeft = AreaLeft + PairTileW * 2.f + Gap + PairGap;
+		const ESnorkelerBodyType BodyNow = USnorkelerPlayerProfile::GetBodyType();
+		const ESnorkelerHandedness HandNow = USnorkelerPlayerProfile::GetHandedness();
+		for (int32 Pair = 0; Pair < 2; ++Pair)
+		{
+			const float PairLeft = (Pair == 0) ? AreaLeft : SecondPairLeft;
+			FSnorkelerMenuHeading PairHeading;
+			PairHeading.Text = SnkText((Pair == 0) ? ESnorkelerText::PlayerBody : ESnorkelerText::PlayerStickHand);
+			PairHeading.Anchor = FVector2D(PairLeft, CursorY + 8.f * PointPx);
+			MenuState.Headings.Add(PairHeading);
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				FSnorkelerMenuItem Item;
+				Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+				if (Pair == 0)
+				{
+					const ESnorkelerBodyType TileBody = static_cast<ESnorkelerBodyType>(Index);
+					Item.Label = USnorkelerPlayerProfile::GetBodyTypeLabel(TileBody);
+					Item.Detail = USnorkelerPlayerProfile::GetBodyTypeDetail(TileBody);
+					Item.Action = SnorkelerMenuAction_BodyFirst + Index;
+					Item.bCurrent = (TileBody == BodyNow);
+				}
+				else
+				{
+					const ESnorkelerHandedness TileHand = static_cast<ESnorkelerHandedness>(Index);
+					Item.Label = USnorkelerPlayerProfile::GetHandednessLabel(TileHand);
+					Item.Detail = USnorkelerPlayerProfile::GetHandednessDetail(TileHand);
+					Item.Action = SnorkelerMenuAction_HandFirst + Index;
+					Item.bCurrent = (TileHand == HandNow);
+				}
+				Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+				Item.HalfSize = FVector2D(PairTileW * 0.5f, ChoiceH * 0.5f);
+				Item.Centre = FVector2D(PairLeft + PairTileW * 0.5f + Index * (PairTileW + Gap), CursorY + HeadingH + ChoiceH * 0.5f);
+				MenuState.Items.Add(Item);
+			}
+		}
+		CursorY += HeadingH + ChoiceH + Gap;
+	}
+
+	// Row 2: PREFERRED POSITION, one tile per choice. With a match to ask, each tile's second line says
+	// which position that choice gives the player in their team's formation right now.
+	{
+		const UWorld* const World = GetWorld();
+		const ASnorkelerGameMode* const GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		EUwhPosition ResolvedNow = EUwhPosition::LF;
+		EUwhFormation FormationNow = EUwhFormation::F_3_3;
+		const bool bHaveFormation = USnorkelerPlayerProfile::GetResolvedPosition(this, ResolvedNow, FormationNow);
+		FSnorkelerMenuHeading PositionHeading;
+		PositionHeading.Text = SnkText(ESnorkelerText::PlayerPreferredPosition);
+		if (GM && GM->IsFreeSwim())
+		{
+			PositionHeading.Detail = SnkText(ESnorkelerText::PlayerNoTeamInFreeSwim);
+		}
+		else if (bHaveFormation)
+		{
+			PositionHeading.Detail = USnorkelerLocalization::Format(ESnorkelerText::PlayerTeamPlays, { FString(UwhFormationName(FormationNow)) });
+		}
+		PositionHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
+		MenuState.Headings.Add(PositionHeading);
+
+		const EUwhPreferredPosition PreferenceNow = USnorkelerPlayerProfile::GetPreferredPosition();
+		const int32 PreferenceCount = static_cast<int32>(EUwhPreferredPosition::Count);
+		const float PositionW = (AreaWidth - Gap * (PreferenceCount - 1)) / PreferenceCount;
+		for (int32 Index = 0; Index < PreferenceCount; ++Index)
+		{
+			const EUwhPreferredPosition TilePreference = static_cast<EUwhPreferredPosition>(Index);
+			FSnorkelerMenuItem Item;
+			Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+			Item.Label = USnorkelerPlayerProfile::GetPreferredPositionLabel(TilePreference);
+			Item.Detail = bHaveFormation
+				? USnorkelerLocalization::Format(ESnorkelerText::PlayerPlays,
+					{ FString(UwhPositionName(ASnorkelerAIController::ResolvePreferredPosition(FormationNow, TilePreference))) })
+				: FString(USnorkelerPlayerProfile::GetPreferredPositionDetail(TilePreference));
+			Item.Action = SnorkelerMenuAction_PositionFirst + Index;
+			Item.bCurrent = (TilePreference == PreferenceNow);
+			Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+			Item.HalfSize = FVector2D(PositionW * 0.5f, ChoiceH * 0.5f);
+			Item.Centre = FVector2D(AreaLeft + PositionW * 0.5f + Index * (PositionW + Gap), CursorY + HeadingH + ChoiceH * 0.5f);
+			MenuState.Items.Add(Item);
+		}
+		CursorY += HeadingH + ChoiceH + Gap;
+	}
+
+	// Row 3: this game's skill profile (it used to be a caption under the in-game score).
+	if (bStats)
+	{
+		const FSnorkelerSkills Profile = Swimmer->GetSkills();
+		FSnorkelerMenuHeading StatsHeading;
+		StatsHeading.Text = SnkText(ESnorkelerText::PlayerSkills);
+		StatsHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
+		MenuState.Headings.Add(StatsHeading);
+		CursorY += HeadingH;
+
+		// The units (cm, cm/s, s) are SI symbols and read the same in every language.
+		auto AddStat = [this](ESnorkelerText StatLabel, const FString& StatValue)
+		{
+			FSnorkelerMenuStat Stat;
+			Stat.Label = SnkText(StatLabel);
+			Stat.Value = StatValue;
+			MenuState.Stats.Add(Stat);
+		};
+		AddStat(ESnorkelerText::StatSwim, FString::Printf(TEXT("%.0f cm/s"), Profile.SwimSpeed));
+		AddStat(ESnorkelerText::StatSprint, FString::Printf(TEXT("x%.2f"), Profile.SprintMultiplier));
+		AddStat(ESnorkelerText::StatFlick, FString::Printf(TEXT("%.0f cm"), Profile.FlickDistance));
+		AddStat(ESnorkelerText::StatBump, FString::Printf(TEXT("%.0f cm"), Profile.BumpDistance));
+		AddStat(ESnorkelerText::StatBreathHold, FString::Printf(TEXT("%.0f s"), Profile.LungCapacitySeconds));
+		AddStat(ESnorkelerText::StatRecovery, FString::Printf(TEXT("%.1f s"), Profile.AirRecoverySeconds));
+		MenuState.StatsTopLeft = FVector2D(AreaLeft, CursorY);
+		MenuState.StatsSize = FVector2D(AreaWidth, FMath::Clamp(AreaBottom - CursorY, 40.f * PointPx, 56.f * PointPx));
+	}
+}
+
+bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos, int32 PointerId)
+{
+	if (!MenuState.bOpen) { return false; }
+	for (const FSnorkelerMenuItem& Item : MenuState.Items)
+	{
+		if (FMath::Abs(ScreenPos.X - Item.Centre.X) <= Item.HalfSize.X
+			&& FMath::Abs(ScreenPos.Y - Item.Centre.Y) <= Item.HalfSize.Y)
+		{
+			if (Item.Style == ESnorkelerMenuItemStyle::Slider)
+			{
+				EndGameArmedUntil = 0.0;
+				if (ScreenPos.X < Item.SliderTrackLeft - 16.f * MenuState.PointScale)
+				{
+					// The label and value left of the track: back to normal speed.
+					USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+					UpdateMenuState();
+					return true;
+				}
+				// Mouse-as-touch in PIE reports a press as both a touch and a mouse click; a finger that already
+				// holds the slider keeps it.
+				if (PointerId != SnorkelerMenuMousePointer || MenuSliderPointer == INDEX_NONE)
+				{
+					MenuSliderPointer = PointerId;
+				}
+				DragMenuSlider(ScreenPos.X);
+				return true;
+			}
+			ChooseMenuItem(Item.Action);
+			return true;
+		}
+	}
+	return false;
+}
+
+void ASnorkelerPlayerController::DragMenuSlider(double ScreenX)
+{
+	for (const FSnorkelerMenuItem& Item : MenuState.Items)
+	{
+		if (Item.Style != ESnorkelerMenuItemStyle::Slider) { continue; }
+		const float Wanted = USnorkelerPlayerProfile::SanitizeGameSpeed(SnorkelerMenuSliderValueAt(Item, ScreenX));
+		if (!FMath::IsNearlyEqual(Wanted, USnorkelerPlayerProfile::GetGameSpeed(), 0.001f))
+		{
+			// Live but not flushed; EndMenuSliderDrag writes the file once. UpdateMenuState rebuilds Items, so
+			// nothing reads Item after it.
+			USnorkelerPlayerProfile::SetGameSpeed(this, Wanted, false);
+			UpdateMenuState();
+		}
+		return;
+	}
+}
+
+void ASnorkelerPlayerController::EndMenuSliderDrag()
+{
+	if (MenuSliderPointer == INDEX_NONE) { return; }
+	MenuSliderPointer = INDEX_NONE;
+	USnorkelerPlayerProfile::SetGameSpeed(this, USnorkelerPlayerProfile::GetGameSpeed(), true);
+}
+
+void ASnorkelerPlayerController::StepGameSpeed(int32 Direction)
+{
+	// To the next quarter in that direction, so x0.80 steps to x0.75 or x1.00.
+	const float Quarter = 0.25f;
+	const float Now = USnorkelerPlayerProfile::GetGameSpeed();
+	const float Next = (Direction < 0)
+		? FMath::FloorToFloat((Now - 0.001f) / Quarter) * Quarter
+		: FMath::CeilToFloat((Now + 0.001f) / Quarter) * Quarter;
+	USnorkelerPlayerProfile::SetGameSpeed(this, Next, true);
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
+{
+	// Page turns and settings keep the menu open; only RESUME and a game setup close it, and END GAME
+	// drops back to the setup menu. Any other press disarms a pending END GAME.
+	if (Action == SnorkelerMenuAction_EndGame)
+	{
+		const double Now = FPlatformTime::Seconds();
+		if (Now > EndGameArmedUntil)
+		{
+			EndGameArmedUntil = Now + FMath::Max(0.5f, EndGameConfirmSeconds);
+			UpdateMenuState();
+			return;
+		}
+		EndGameNow();
+		return;
+	}
+	EndGameArmedUntil = 0.0;
+	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
+		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_Back)
+	{
+		switch (Action)
+		{
+		case SnorkelerMenuAction_OpenSettings: MenuState.Page = ESnorkelerMenuPage::Settings; break;
+		case SnorkelerMenuAction_OpenPlayer:   MenuState.Page = ESnorkelerMenuPage::Player; break;
+		case SnorkelerMenuAction_OpenLanguage: MenuState.Page = ESnorkelerMenuPage::Language; break;
+		default:
+			// BACK: LANGUAGE sits under GAME SETTINGS; every other page is one step from home.
+			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language) ? ESnorkelerMenuPage::Settings : ESnorkelerMenuPage::Main;
+			break;
+		}
+		UpdateMenuState();
+		return;
+	}
+	if (Action == SnorkelerMenuAction_Signal)
+	{
+		// Two modes, so the row toggles. Saved at once, like the venue; the deck referee's station
+		// re-dresses itself on its next tick and the next signal sounds in the new mode.
+		const EUwhSignalMode Next = (USnorkelerSettings::GetSignalMode() == EUwhSignalMode::Buzzer)
+			? EUwhSignalMode::Pipe : EUwhSignalMode::Buzzer;
+		USnorkelerSettings::SetSignalMode(Next, true);
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_LanguageFirst && Action < SnorkelerMenuAction_LanguageFirst + static_cast<int32>(ESnorkelerLanguage::Count))
+	{
+		// Every string is looked up as it is drawn, so the relaid page and the HUD are in the new language
+		// from this frame on.
+		USnorkelerLocalization::SetLanguage(static_cast<ESnorkelerLanguage>(Action - SnorkelerMenuAction_LanguageFirst));
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_FormationFirst && Action < SnorkelerMenuAction_FormationFirst + USnorkelerPlayerProfile::GetFormationCount())
+	{
+		USnorkelerPlayerProfile::SetPreferredFormation(this, static_cast<EUwhFormation>(Action - SnorkelerMenuAction_FormationFirst));
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_VenueFirst && Action < SnorkelerMenuAction_VenueFirst + static_cast<int32>(EUwhVenue::Count))
+	{
+		const EUwhVenue Chosen = static_cast<EUwhVenue>(Action - SnorkelerMenuAction_VenueFirst);
+		if (ASnorkelerVenue* VenueNow = GetVenueActor())
+		{
+			VenueNow->SetVenue(Chosen, true);
+		}
+		else
+		{
+			ASnorkelerVenue::SaveVenueChoice(Chosen);
+		}
+		UpdateMenuState();
+		return;
+	}
+	// PLAYER choices: persisted and applied now by the player profile; the page stays open and redraws
+	// with the new "current" tile (and the swimmer behind the menu already re-rigged).
+	if (Action >= SnorkelerMenuAction_BodyFirst && Action < SnorkelerMenuAction_BodyFirst + static_cast<int32>(ESnorkelerBodyType::Count))
+	{
+		USnorkelerPlayerProfile::SetBodyType(this, static_cast<ESnorkelerBodyType>(Action - SnorkelerMenuAction_BodyFirst));
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_HandFirst && Action < SnorkelerMenuAction_HandFirst + static_cast<int32>(ESnorkelerHandedness::Count))
+	{
+		USnorkelerPlayerProfile::SetHandedness(this, static_cast<ESnorkelerHandedness>(Action - SnorkelerMenuAction_HandFirst));
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_PositionFirst && Action < SnorkelerMenuAction_PositionFirst + static_cast<int32>(EUwhPreferredPosition::Count))
+	{
+		USnorkelerPlayerProfile::SetPreferredPosition(this, static_cast<EUwhPreferredPosition>(Action - SnorkelerMenuAction_PositionFirst));
+		UpdateMenuState();
+		return;
+	}
+
+	bMenuRequested = false;
+	if (Action >= 0)
+	{
+		// A new game from the pause menu starts in a running world.
+		SetMenuPause(false);
+		const UWorld* World = GetWorld();
+		if (ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
+		{
+			GM->StartSetup(static_cast<EUwhGameSetup>(Action));
+		}
+	}
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
+{
+	if (!MenuState.bOpen) { return; }
+
+	if (MenuState.Page == ESnorkelerMenuPage::Language)
+	{
+		// LANGUAGE: 1-9 the first nine languages and 0 the tenth, in the order of the keyboard's top row. 0 is
+		// not BACK on this page; BackSpace is.
+		const int32 LanguageIndex = (Number == 0) ? 9 : Number - 1;
+		if (LanguageIndex >= 0 && LanguageIndex < static_cast<int32>(ESnorkelerLanguage::Count))
+		{
+			ChooseMenuItem(SnorkelerMenuAction_LanguageFirst + LanguageIndex);
+		}
+		return;
+	}
+
+	if (MenuState.Page == ESnorkelerMenuPage::Settings)
+	{
+		// GAME SETTINGS: 1-3 venue, 4 steps through the formations, 5 / 6 game speed down / up, 7 language, 0 back.
+		if (Number == 0)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_Back);
+		}
+		else if (Number == 5 || Number == 6)
+		{
+			StepGameSpeed(Number == 5 ? -1 : 1);
+		}
+		else if (Number == 7)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_OpenLanguage);
+		}
+		else if (Number >= 1 && Number <= static_cast<int32>(EUwhVenue::Count))
+		{
+			ChooseMenuItem(SnorkelerMenuAction_VenueFirst + Number - 1);
+		}
+		else if (Number == 4)
+		{
+			const int32 NextFormation = (static_cast<int32>(USnorkelerPlayerProfile::GetPreferredFormation()) + 1)
+				% USnorkelerPlayerProfile::GetFormationCount();
+			ChooseMenuItem(SnorkelerMenuAction_FormationFirst + NextFormation);
+		}
+		return;
+	}
+
+	if (MenuState.Page == ESnorkelerMenuPage::Player)
+	{
+		// PLAYER: 1 toggles the body, 2 the stick hand, 3 steps through the preferred positions, 0 back.
+		if (Number == 0)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_Back);
+		}
+		else if (Number == 1)
+		{
+			const bool bFemaleNow = (USnorkelerPlayerProfile::GetBodyType() == ESnorkelerBodyType::Female);
+			ChooseMenuItem(SnorkelerMenuAction_BodyFirst + static_cast<int32>(bFemaleNow ? ESnorkelerBodyType::Male : ESnorkelerBodyType::Female));
+		}
+		else if (Number == 2)
+		{
+			const bool bLeftNow = (USnorkelerPlayerProfile::GetHandedness() == ESnorkelerHandedness::Left);
+			ChooseMenuItem(SnorkelerMenuAction_HandFirst + static_cast<int32>(bLeftNow ? ESnorkelerHandedness::Right : ESnorkelerHandedness::Left));
+		}
+		else if (Number == 3)
+		{
+			const int32 NextPreference = (static_cast<int32>(USnorkelerPlayerProfile::GetPreferredPosition()) + 1)
+				% static_cast<int32>(EUwhPreferredPosition::Count);
+			ChooseMenuItem(SnorkelerMenuAction_PositionFirst + NextPreference);
+		}
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const bool bGameRunning = GM && GM->HasChosenSetup() && !GM->IsAwaitingSetup();
+	switch (Number)
+	{
+	case 1: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::FreeSwim)); break;
+	case 2: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::OneVOne)); break;
+	case 3: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::ThreeVThree)); break;
+	case 4: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::SixVSix)); break;
+	case 5: ChooseMenuItem(SnorkelerMenuAction_OpenSettings); break;
+	case 6: ChooseMenuItem(SnorkelerMenuAction_OpenPlayer); break;
+	case 7: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::CameraRig)); break;
+	// END GAME only exists over a running game, and needs pressing twice like the tile.
+	case 9: if (bGameRunning) { ChooseMenuItem(SnorkelerMenuAction_EndGame); } break;
+	default: break;
+	}
+}
+
+void ASnorkelerPlayerController::OnMenuKey0() { HandleMenuNumberKey(0); }
+void ASnorkelerPlayerController::OnMenuKey1() { HandleMenuNumberKey(1); }
+void ASnorkelerPlayerController::OnMenuKey2() { HandleMenuNumberKey(2); }
+void ASnorkelerPlayerController::OnMenuKey3() { HandleMenuNumberKey(3); }
+void ASnorkelerPlayerController::OnMenuKey4() { HandleMenuNumberKey(4); }
+void ASnorkelerPlayerController::OnMenuKey5() { HandleMenuNumberKey(5); }
+void ASnorkelerPlayerController::OnMenuKey6() { HandleMenuNumberKey(6); }
+void ASnorkelerPlayerController::OnMenuKey7() { HandleMenuNumberKey(7); }
+void ASnorkelerPlayerController::OnMenuKey8() { HandleMenuNumberKey(8); }
+void ASnorkelerPlayerController::OnMenuKey9() { HandleMenuNumberKey(9); }
+
+void ASnorkelerPlayerController::OnMenuBack()
+{
+	if (MenuState.bOpen && MenuState.Page != ESnorkelerMenuPage::Main)
+	{
+		ChooseMenuItem(SnorkelerMenuAction_Back);
+	}
+}
+
+void ASnorkelerPlayerController::OnMenuMouseClick()
+{
+	if (!MenuState.bOpen) { return; }
+	float MouseX = 0.f;
+	float MouseY = 0.f;
+	if (GetMousePosition(MouseX, MouseY))
+	{
+		HandleMenuPress(FVector2D(MouseX, MouseY), SnorkelerMenuMousePointer);
+	}
+}
+
 void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 {
 	// The cvar is polled rather than watched so `snorkeler.TouchControls 1` takes effect live in PIE.
 	RefreshEnabled();
+	UpdateMenuState();
+
+	// A mouse drag on the GAME SPEED slider: the LMB binding only reports the press, so the held button is polled.
+	if (MenuSliderPointer == SnorkelerMenuMousePointer)
+	{
+		float MouseX = 0.f;
+		float MouseY = 0.f;
+		if (MenuState.bOpen && IsInputKeyDown(EKeys::LeftMouseButton) && GetMousePosition(MouseX, MouseY))
+		{
+			DragMenuSlider(MouseX);
+		}
+		else
+		{
+			EndMenuSliderDrag();
+		}
+	}
 
 	if (bTouchControlsEnabled)
 	{
 		int32 SizeX = 0;
 		int32 SizeY = 0;
 		GetViewportSize(SizeX, SizeY);
-		if (SizeX != LayoutViewportX || SizeY != LayoutViewportY)
+		// Relaid for a new viewport, and when the pawn under the controller changes kind (the CAMERA RIG
+		// swaps the swimmer's cluster for AUTO + ZOOM, EnterCameraRig / LeaveCameraRig swap it back).
+		if (SizeX != LayoutViewportX || SizeY != LayoutViewportY || (GetCameraRig() != nullptr) != bLayoutForCameraRig)
 		{
 			UpdateLayout();
 		}
 		// Injected *before* Super, so ProcessInputStack (which Super::PlayerTick drives) consumes it
-		// on this frame instead of the next one.
-		InjectTouchInput();
+		// on this frame instead of the next one. The touch table it reads is one frame old, though:
+		// the BindTouch delegates that fill it fire inside that same ProcessInputStack. Taps shorter
+		// than a frame survive that through FSnorkelerTouchPoint::bReleasePending.
+		// Nothing is injected while the setup menu is up.
+		if (!MenuState.bOpen)
+		{
+			InjectTouchInput();
+		}
 	}
 
 	Super::PlayerTick(DeltaTime);

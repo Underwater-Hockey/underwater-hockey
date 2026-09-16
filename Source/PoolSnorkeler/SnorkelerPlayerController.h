@@ -18,6 +18,7 @@
 #include "SnorkelerPlayerController.generated.h"
 
 class ASnorkelerCharacter;
+class ASnorkelerCameraRigPawn;
 class UInputAction;
 class UEnhancedInputLocalPlayerSubsystem;
 
@@ -29,45 +30,10 @@ enum class ESnorkelerTouchButton : uint8
 	Rise    UMETA(DisplayName = "RISE (hold to ascend)"),
 	Stick   UMETA(DisplayName = "STICK (tap = bump, hold = flick)"),
 	View    UMETA(DisplayName = "VIEW (first / third person)"),
-	Menu    UMETA(DisplayName = "MENU (settings)"),
+	Menu    UMETA(DisplayName = "MENU (game setup)"),
+	/** CAMERA RIG only (docs/camera_rig.md): takes STICK's spot; DIVE / RISE / STICK / VIEW get radius 0. */
+	Auto    UMETA(DisplayName = "AUTO (track the puck)"),
 	Count   UMETA(Hidden),
-};
-
-/** The rows of the in-game settings panel, top to bottom. */
-enum class ESnorkelerMenuRow : uint8
-{
-	SignalMode,
-	TestStart,
-	TestStop,
-	Resume,
-	Count,
-};
-
-/** One row's hit box, in viewport pixels. Plain struct: the HUD draws it, nothing reflects it. */
-struct FSnorkelerMenuRowRect
-{
-	ESnorkelerMenuRow Row = ESnorkelerMenuRow::Resume;
-	FVector2D Min = FVector2D::ZeroVector;
-	FVector2D Max = FVector2D::ZeroVector;
-
-	bool Contains(const FVector2D& Point) const
-	{
-		return Point.X >= Min.X && Point.X <= Max.X && Point.Y >= Min.Y && Point.Y <= Max.Y;
-	}
-};
-
-/** Everything ASnorkelerHUD needs to draw the settings panel; the controller owns the layout, the
-    selection and the input, exactly as it owns the touch overlay. */
-struct FSnorkelerSettingsMenuState
-{
-	bool bOpen = false;
-	/** Index into Rows of the highlighted row. */
-	int32 Selected = 0;
-	FVector2D PanelMin = FVector2D::ZeroVector;
-	FVector2D PanelMax = FVector2D::ZeroVector;
-	/** Viewport pixels per 1280x720 reference pixel. */
-	float UiScale = 1.f;
-	TArray<FSnorkelerMenuRowRect> Rows;
 };
 
 /** One on-screen button, in viewport pixels, as the HUD needs to draw it. */
@@ -83,6 +49,187 @@ struct FSnorkelerTouchButtonState
 	/** A finger is on it right now. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bPressed = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") ESnorkelerTouchButton Button = ESnorkelerTouchButton::Dive;
+};
+
+/** Which page of the home menu is showing. */
+UENUM(BlueprintType)
+enum class ESnorkelerMenuPage : uint8
+{
+	/** RESUME, the four game setups, SETTINGS. */
+	Main,
+	/** GAME SETTINGS: VENUE (indoor / outdoor / beach) and FORMATION (3 v 3 / 6 v 6), the LANGUAGE chip, BACK. */
+	Settings,
+	/** PLAYER: BODY / STICK HAND and PREFERRED POSITION (docs/player_profile.md), then BACK. */
+	Player,
+	/** LANGUAGE, under GAME SETTINGS: one tile per language (docs/localization.md); BACK returns to GAME SETTINGS. */
+	Language,
+};
+
+/** FSnorkelerMenuItem::Action values. 0..4 are EUwhGameSetup values; everything else is listed here.
+    A plain (non-UENUM) enum so it converts to the int32 Action field without casts. Each choice group
+    owns a block of ten, so a group can grow without renumbering the next. */
+enum ESnorkelerMenuAction : int32
+{
+	SnorkelerMenuAction_Resume = -1,
+	SnorkelerMenuAction_OpenSettings = 100,
+	SnorkelerMenuAction_Back = 101,
+	/** Home page: the PLAYER page. */
+	SnorkelerMenuAction_OpenPlayer = 102,
+	/** Pause menu: END GAME. The first press arms it, a second within a few seconds ends the game. */
+	SnorkelerMenuAction_EndGame = 103,
+	/** GAME SETTINGS: the LANGUAGE page. */
+	SnorkelerMenuAction_OpenLanguage = 104,
+	/** SnorkelerMenuAction_VenueFirst + EUwhVenue value. */
+	SnorkelerMenuAction_VenueFirst = 200,
+	/** SnorkelerMenuAction_BodyFirst + ESnorkelerBodyType value (300 male, 301 female). */
+	SnorkelerMenuAction_BodyFirst = 300,
+	/** SnorkelerMenuAction_HandFirst + ESnorkelerHandedness value (310 right, 311 left). */
+	SnorkelerMenuAction_HandFirst = 310,
+	/** SnorkelerMenuAction_PositionFirst + EUwhPreferredPosition value (320 any .. 324 back). */
+	SnorkelerMenuAction_PositionFirst = 320,
+	/** SnorkelerMenuAction_FormationFirst + EUwhFormation value (330 3-3 .. 334 2-2-2). */
+	SnorkelerMenuAction_FormationFirst = 330,
+	/** GAME SETTINGS: the GAME SPEED slider. Its value comes from where it is pressed, not from the action. */
+	SnorkelerMenuAction_GameSpeed = 340,
+	/** SnorkelerMenuAction_LanguageFirst + ESnorkelerLanguage value (350 English .. 359 Chinese). */
+	SnorkelerMenuAction_LanguageFirst = 350,
+	/** GAME SETTINGS: toggles the underwater signal between the electronic buzzer and the deck
+	    referee's pipe (docs/signals.md). There are only two, so the row is a toggle, not a page. */
+	SnorkelerMenuAction_Signal = 360,
+};
+
+/** How ASnorkelerHUD draws a menu item. */
+UENUM(BlueprintType)
+enum class ESnorkelerMenuItemStyle : uint8
+{
+	/** Home page game tile: big label, wrapped detail, team pips along the bottom. */
+	GameTile,
+	/** Settings / player choice: optional art on top (venue swatch, formation dots), label and detail. */
+	ChoiceTile,
+	/** Slim row: small label, the current value underneath, a chevron. */
+	Row,
+	/** The filled, accent-coloured main action (RESUME). */
+	Primary,
+	/** Outlined destructive action (END GAME); filled while bCurrent (armed). */
+	Danger,
+	/** BACK chip at the top-left of a sub-page. */
+	Back,
+	/** Full-width slider (GAME SPEED): label and value on the left, a draggable track with value marks. */
+	Slider,
+};
+
+/** Optional picture on a ChoiceTile. */
+UENUM(BlueprintType)
+enum class ESnorkelerMenuArt : uint8
+{
+	None,
+	/** Colour bands of the venue; ArtValue is an EUwhVenue. */
+	Venue,
+	/** Rows of dots, forwards at the top; ArtValue is an EUwhFormation. */
+	Formation,
+};
+
+/** One tile, row or button of the menu, in viewport pixels. */
+USTRUCT(BlueprintType)
+struct FSnorkelerMenuItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Label;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Detail;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D Centre = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D HalfSize = FVector2D::ZeroVector;
+	/** An ESnorkelerMenuAction: -1 resume, 0..4 an EUwhGameSetup, 100 settings, 101 back, 200+ a venue,
+	    300+ a body type, 310+ a stick hand, 320+ a preferred position, 330+ a formation. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 Action = -1;
+	/** The setup being played / the choice in use right now (for Danger: armed). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bCurrent = false;
+	/** Pill drawn in the top-right corner of a bCurrent tile ("PLAYING", "CURRENT"). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Badge;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") ESnorkelerMenuItemStyle Style = ESnorkelerMenuItemStyle::ChoiceTile;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") ESnorkelerMenuArt Art = ESnorkelerMenuArt::None;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 ArtValue = 0;
+	/** GameTile: team pips along the bottom, the player's side first (the first pip is "you"). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 PipsOwnTeam = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 PipsOtherTeam = 0;
+	/** Small words after the pips ("solo practice"). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString PipsCaption;
+	/** GameTile: ring the first own-team pip as "you". Off for CAMERA RIG, where the player films and swims for nobody. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bPipsShowYou = true;
+	/** Slider: the value, its range, and the track's left / right ends in viewport pixels. The controller
+	    hit-tests and the HUD draws against the same ends, so the thumb is always under the finger. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderValue = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMin = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMax = 1.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderTrackLeft = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderTrackRight = 0.f;
+	/** Slider: a value mark (and its label) every this much. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMarkStep = 0.f;
+};
+
+/** A section heading on a menu page ("VENUE"), left-aligned; Anchor is its left edge and vertical centre. */
+USTRUCT(BlueprintType)
+struct FSnorkelerMenuHeading
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Text;
+	/** Plain-case explanation drawn after the heading ("Your team in 3 v 3 and 6 v 6"). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Detail;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D Anchor = FVector2D::ZeroVector;
+};
+
+/** One value on the PLAYER page's skill strip. */
+USTRUCT(BlueprintType)
+struct FSnorkelerMenuStat
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Label;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Value;
+};
+
+/** The menu as ASnorkelerHUD draws it. Laid out by the controller, which also hit-tests it. Every
+    position is in viewport pixels; text anchors are left edge + vertical centre unless noted. */
+USTRUCT(BlueprintType)
+struct FSnorkelerMenuState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bOpen = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") ESnorkelerMenuPage Page = ESnorkelerMenuPage::Main;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") TArray<FSnorkelerMenuItem> Items;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") TArray<FSnorkelerMenuHeading> Headings;
+	/** Small caps line above the title ("PAUSED"). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Eyebrow;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D EyebrowAnchor = FVector2D::ZeroVector;
+	/** Title; TitleAccent, when set, is a second line in the accent colour (the home wordmark). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Title;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString TitleAccent;
+	/** Top-left of the title's first line. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D TitleAnchor = FVector2D::ZeroVector;
+	/** Title size, pt. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float TitleSize = 24.f;
+	/** Widest the title (both lines), the eyebrow and the subtitle may be, viewport px; 0 = no limit. The HUD
+	    shrinks the title to fit (a translated wordmark can be twice as long) before it ellipsises. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float TitleMaxWidth = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Subtitle;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D SubtitleAnchor = FVector2D::ZeroVector;
+	/** Right-aligned header note; NoteAnchor is its RIGHT edge and vertical centre. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString Note;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D NoteAnchor = FVector2D::ZeroVector;
+	/** Pause menu: the score line. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bShowScore = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 ScoreWhite = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 ScoreBlack = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") bool bPlayerIsWhite = true;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D ScoreAnchor = FVector2D::ZeroVector;
+	/** PLAYER page: this game's skill profile, drawn as one strip. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") TArray<FSnorkelerMenuStat> Stats;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D StatsTopLeft = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D StatsSize = FVector2D::ZeroVector;
+	/** Viewport pixels per point (ASnorkelerPlayerController::GetPointScale). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float PointScale = 1.f;
 };
 
 /** Everything ASnorkelerHUD needs to draw the touch overlay. Rebuilt every PlayerTick, all in
@@ -120,12 +267,63 @@ struct FSnorkelerTouchState
 	    HUD can draw the filling arc that tells the player when a release becomes a flick. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") float StickHoldFraction = 0.f;
 
+	/** The finger holding STICK has slid past FlickAimDeadZone and its horizontal drag is turning the
+	    view (flick aim); StickAimPoint is where that finger is now. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bStickAiming = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") FVector2D StickAimPoint = FVector2D::ZeroVector;
+
+	/** A STICK press right now would take the puck off the swimmer carrying it
+	    (ASnorkelerCharacter::CanStealNow), so the HUD outlines the button green. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bStealAvailable = false;
+
+	/** The human is subbed off (docs/substitutions.md): STICK is the CALL SUB button... */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bStickCallsSub = false;
+	/** ...and a press right now would call the stand-in back (false once it is already on its way). */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bSubCallAvailable = false;
+
 	/** The pawn is on auto-pilot (a dead-ball restart): input is being ignored, so the HUD greys the
 	    "active" tint out rather than lying about what the buttons are doing. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") bool bAutoPilot = false;
 
-	/** Viewport pixels per 1280x720 reference pixel, so the HUD draws labels at the same scale. */
+	// ---- camera rig (docs/camera_rig.md) ---------------------------------------
+	/** The possessed pawn is the belt camera rig: the HUD draws AUTO and the ZOOM slider instead of the
+	    swimmer's cluster (those buttons have radius 0), and none of the swimmer flags above mean anything. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bCameraRig = false;
+	/** AUTO is on (ASnorkelerCameraRigPawn::IsAutoTracking), so the button is lit. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bAutoTracking = false;
+	/** The vertical ZOOM track's centre line, top (3x) to bottom (1x), viewport pixels; zero-length off the rig. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") FVector2D ZoomTrackTop = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") FVector2D ZoomTrackBottom = FVector2D::ZeroVector;
+	/** The track's touch target width, viewport pixels (the drawn track is narrower). */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float ZoomTrackWidth = 0.f;
+	/** 0..1 up the track: 0 = 1x at the bottom, 1 = MaxZoom at the top. The rig's own zoom when no finger holds it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float ZoomFraction = 0.f;
+	/** A finger is on the slider right now. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") bool bZoomActive = false;
+	/** The zoom at the top of the track (FSnorkelerRigStatus::MaxZoom), for the "3x" end label. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float MaxZoom = 3.f;
+
+	/** Viewport pixels per 1280x720 reference pixel. Only the look drag and the flick-aim dead zone are
+	    still measured in these, so the look feel is unchanged. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") float UiScale = 1.f;
+	/** Viewport pixels per point (ASnorkelerPlayerController::GetPointScale); every button size is in points. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch") float PointScale = 1.f;
+
+	// ---- snorkeler.TouchDebug -------------------------------------------------
+	/** Draw where the engine says each finger is, so a coordinate-space mismatch is visible on device. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") bool bDebug = false;
+	/** Every tracked finger this frame, after TouchLocationScale, in viewport pixels. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") TArray<FVector2D> DebugFingers;
+	/** Where the most recent finger landed: raw engine location, and after TouchLocationScale. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") FVector2D DebugLastRaw = FVector2D(-1.0, -1.0);
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") FVector2D DebugLastScaled = FVector2D(-1.0, -1.0);
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") FVector2D DebugViewport = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") FVector2D DebugTouchScale = FVector2D(1.0, 1.0);
+	/** Flat cm from my stick point to the nearest puck another swimmer carries (-1 = none), the steal
+	    radius it is compared against, and whether I count as on the bottom (a steal needs both). */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") float DebugStealDistance = -1.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") float DebugStealRadius = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Debug") bool bDebugAtBottom = false;
 };
 
 /** Safe-area insets in viewport pixels. Plain struct on purpose - no reflection, no allocation; it
@@ -147,6 +345,8 @@ enum class ESnorkelerTouchRole : uint8
 	MoveStick,
 	Look,
 	Button,
+	/** CAMERA RIG: the finger on the vertical ZOOM track; its Y sets the zoom directly (not a button, not a look). */
+	ZoomSlider,
 };
 
 /** One tracked finger. Plain struct, file scope rather than nested in the UCLASS so UHT never has
@@ -161,6 +361,13 @@ struct FSnorkelerTouchPoint
 	FVector2D Current = FVector2D::ZeroVector;
 	/** Position at the end of the previous tick; the look drag is the difference. */
 	FVector2D Previous = FVector2D::ZeroVector;
+	/** InjectTouchInput has fed this finger to Enhanced Input at least once. */
+	bool bInjected = false;
+	/** STICK finger only: it has slid past FlickAimDeadZone, so its horizontal drag now aims. */
+	bool bAiming = false;
+	/** The finger lifted before it was ever injected (a tap shorter than a frame). The point is kept
+	    for exactly one InjectTouchInput so the press still reaches the pawn, then dropped. */
+	bool bReleasePending = false;
 };
 
 /**
@@ -171,9 +378,10 @@ struct FSnorkelerTouchPoint
  *     once the deflection passes SprintThreshold, because there is no fourth finger for a sprint
  *     button on a phone);
  *   - the rest: a free look drag -> IA_Look;
- *   - up the right edge, bottom to top: DIVE (IA_Descend, held), RISE (IA_Ascend, held) and a large
- *     STICK button (IA_Stick - tap bumps, hold past FlickHoldTime and release flicks);
- *   - small VIEW button top-right (IA_ToggleView).
+ *   - bottom-right, a thumb cluster: a large STICK button (IA_Stick - tap bumps, hold past FlickHoldTime
+ *     and release flicks) where the right thumb rests, with DIVE (IA_Descend, held) to its left and
+ *     RISE (IA_Ascend, held) above it;
+ *   - VIEW top-right (IA_ToggleView) and MENU top-left, 48 pt each.
  *
  * All four buttons, the stick and the look can be held at once (MaxTouchPoints fingers).
  */
@@ -196,21 +404,35 @@ public:
 	const FSnorkelerTouchState& GetTouchState() const { return TouchState; }
 	UFUNCTION(BlueprintPure, Category = "Touch") bool AreTouchControlsEnabled() const { return bTouchControlsEnabled; }
 
-	// ---- settings menu ------------------------------------------------------
-	// A canvas panel drawn by ASnorkelerHUD (no UMG, like everything else here). Opening it pauses
-	// the game, shows the cursor and pushes an input component of its own, so the swimmer's own
-	// bindings are untouched: O / Escape / the gamepad menu button toggle it, arrows or WASD move,
-	// Enter or A choose, the mouse hovers and clicks, and a finger works on the phone (MENU button).
-	UFUNCTION(Exec, BlueprintCallable, Category = "Settings") void ToggleSettingsMenu();
-	UFUNCTION(BlueprintCallable, Category = "Settings") void OpenSettingsMenu();
-	UFUNCTION(BlueprintCallable, Category = "Settings") void CloseSettingsMenu();
-	UFUNCTION(BlueprintPure, Category = "Settings") bool IsSettingsMenuOpen() const { return SettingsMenu.bOpen; }
+	/** The game setup menu (Free swim / 1v1 / 3v3 / 6v6 and Resume), for the HUD. */
+	const FSnorkelerMenuState& GetMenuState() const { return MenuState; }
+	/** Console `ToggleMenu`, the M key, gamepad Start and the touch MENU button. The menu cannot be
+	    closed before a game has been chosen. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Menu") void ToggleMenu();
+	UFUNCTION(BlueprintCallable, Category = "Menu") void OpenMenu();
+	UFUNCTION(BlueprintCallable, Category = "Menu") void CloseMenu();
+	/** Opens the menu on its SETTINGS page (key 5 on the home page, or the SETTINGS tile). */
+	UFUNCTION(BlueprintCallable, Category = "Menu") void OpenSettings();
 
-	/** What the HUD draws. Like GetTouchState, deliberately not a UFUNCTION (reference return). */
-	const FSnorkelerSettingsMenuState& GetSettingsMenu() const { return SettingsMenu; }
-	/** Re-layout for the current viewport and update the mouse hover. Called from ASnorkelerHUD every
-	    frame, because a paused controller does not run PlayerTick at all - only its input. */
-	void TickSettingsMenu();
+	/** Console: `Venue indoor` / `Venue outdoor` / `Venue beach`. Applies now and is remembered. */
+	UFUNCTION(Exec) void Venue(const FString& VenueName);
+	/** Console: `PlayerBody male` / `PlayerBody female`. Applies now and is remembered (USnorkelerPlayerProfile). */
+	UFUNCTION(Exec) void PlayerBody(const FString& BodyName);
+	/** Console: `PlayerHand right` / `PlayerHand left`. */
+	UFUNCTION(Exec) void PlayerHand(const FString& HandName);
+	/** Console: `PlayerPosition any|forward|wing|centre|back`. */
+	UFUNCTION(Exec) void PlayerPosition(const FString& PositionName);
+	/** Console: `PlayerFormation 2-3-1` (3-3, 2-3-1, 3-2-1, 3-1-2, 2-2-2). */
+	UFUNCTION(Exec) void PlayerFormation(const FString& FormationName);
+	/** Console: `Language fr` / `Language japanese` / `Language auto` (follow the device again). Applies now
+	    and is remembered (USnorkelerLocalization). */
+	UFUNCTION(Exec) void Language(const FString& LanguageName);
+	/** Console: `GameSpeed 0.5` (or `x0.5`): slow motion down to 0.25, up to 1.5, 1 is normal. Saved. */
+	UFUNCTION(Exec) void GameSpeed(const FString& SpeedText);
+	/** Console: `EndGame` - END GAME without the confirmation tap. */
+	UFUNCTION(Exec) void EndGame();
+	/** This world's ASnorkelerVenue, spawned on first use. Null in a render-less process. */
+	class ASnorkelerVenue* GetVenueActor();
 
 	/** Safe-area insets for a viewport of this size, in viewport pixels: the platform's own title-safe
 	    padding (the Dynamic Island / home indicator on an iPhone) scaled from display pixels into
@@ -219,14 +441,22 @@ public:
 	    can call it for the scoreboard without going through a controller cast. */
 	static FSnorkelerSafeArea GetSafeAreaPadding(int32 ViewportX, int32 ViewportY, float FallbackFraction);
 
+	/** Viewport pixels per point. On iOS it is measured from the game view's frame (which is in points),
+	    so 11 pt text is 11 pt on every iPhone whatever r.MobileContentScaleFactor renders at; elsewhere
+	    it treats the window as an 874 x 402 pt phone (min(X / 874, Y / 402), clamped). Cached. */
+	static float GetPointScale(int32 ViewportX, int32 ViewportY);
+	/** The safe area every piece of UI lays out in: the platform's insets (GetSafeAreaPadding with no
+	    fallback) floored at 16 pt left / right and 10 pt top / bottom, in viewport pixels. */
+	static FSnorkelerSafeArea GetUiSafeArea(int32 ViewportX, int32 ViewportY);
+
 	// ---- tunables -----------------------------------------------------------
-	// Every pixel size below is quoted at the same 1280x720 reference the breath bar uses and is
-	// multiplied by min(ViewportX / 1280, ViewportY / 720) before it is drawn or hit-tested.
+	// Sizes are in points (see GetPointScale), except LookSensitivity and FlickAimDeadZone, which keep
+	// the 1280x720 reference pixels they were tuned in.
 
 	/** Fraction of the screen width that belongs to the move stick. The rest is the look area. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float LeftSplitFraction = 0.45f;
-	/** Full deflection of the floating thumbstick, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float StickRadius = 70.f;
+	/** Full deflection of the floating thumbstick, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch") float StickRadius = 40.f;
 	/** Deflection below this is thrown away and the remainder rescaled to 0..1, so resting a thumb
 	    on the glass does not creep the swimmer forward. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float StickDeadZone = 0.12f;
@@ -239,32 +469,56 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Touch") float LookSensitivity = 0.15f;
 	/** Drag up looks up by default (the mouse convention, see BuildInputAssets' negate on Mouse2D). */
 	UPROPERTY(EditAnywhere, Category = "Touch") bool bInvertLookY = false;
-	/** Radius of the DIVE and RISE buttons, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonRadius = 46.f;
-	/** Radius of the big STICK button, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float StickButtonRadius = 62.f;
-	/** Radius of the small VIEW button, top-right, reference px. The MENU button beside it matches. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float ViewButtonRadius = 28.f;
-	/** Gap between stacked buttons, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonSpacing = 22.f;
-	/** Distance from the (safe) right edge to the centre of the button column, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonMarginX = 62.f;
-	/** Distance from the (safe) bottom edge to the bottom of the DIVE button, reference px. */
-	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonMarginY = 34.f;
-	/** How much bigger than the drawn disc a button's touch target is. Fingers are not cursors. */
+	/** Radius of the DIVE and RISE buttons, pt (60 pt across). */
+	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonRadius = 30.f;
+	/** Radius of the big STICK button, pt (84 pt across). */
+	UPROPERTY(EditAnywhere, Category = "Touch") float StickButtonRadius = 42.f;
+	/** Radius of the VIEW and MENU buttons, pt (48 pt across; Apple's minimum target is 44). */
+	UPROPERTY(EditAnywhere, Category = "Touch") float ViewButtonRadius = 24.f;
+	/** Gap between STICK and the DIVE / RISE discs around it, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonSpacing = 10.f;
+	/** Gap from the safe right edge to the STICK disc, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonMarginX = 8.f;
+	/** Gap from the safe bottom edge to the STICK disc, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonMarginY = 8.f;
+	/** Where DIVE sits around STICK, degrees counter-clockwise from screen-right (190 = left, a little low). */
+	UPROPERTY(EditAnywhere, Category = "Touch") float DiveButtonAngle = 190.f;
+	/** Where RISE sits around STICK, degrees counter-clockwise from screen-right (100 = up, a little left). */
+	UPROPERTY(EditAnywhere, Category = "Touch") float RiseButtonAngle = 100.f;
+	/** How much bigger than the drawn disc a button's touch target is. Fingers are not cursors. Where two
+	    targets overlap, the press goes to the button whose centre is nearest relative to its size. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonHitSlop = 1.2f;
-	/** Floor on the safe-area inset as a fraction of the corresponding viewport dimension, used when
-	    the platform reports no safe zone (every desktop monitor). */
-	UPROPERTY(EditAnywhere, Category = "Touch") float SafeAreaFallbackFraction = 0.04f;
 	/** How many fingers are tracked at once. Stick + look + two buttons is the realistic worst case. */
 	UPROPERTY(EditAnywhere, Category = "Touch") int32 MaxTouchPoints = 5;
+	/** Flick aim: how far (reference px) the finger holding STICK must slide from where it landed before
+	    its horizontal drag turns the view, so a tap (a bump) never nudges the aim. The drag then yaws at
+	    LookSensitivity, exactly like the look drag. */
+	UPROPERTY(EditAnywhere, Category = "Touch") float FlickAimDeadZone = 14.f;
+	/** Pause menu: how long the armed END GAME tile waits for its confirming second press (s). */
+	UPROPERTY(EditAnywhere, Category = "Menu") float EndGameConfirmSeconds = 4.f;
+
+	// ---- camera rig (docs/camera_rig.md) --------------------------------------
+	/** Length of the vertical ZOOM track, pt (1x at the bottom, MaxZoom at the top). */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderLength = 150.f;
+	/** Touch-target width of the ZOOM track, pt; the drawn track is a quarter of it. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderWidth = 34.f;
+	/** Gap from the safe right edge to the ZOOM track's centre line, pt. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderMarginX = 22.f;
 
 protected:
 	// ---- touch plumbing ------------------------------------------------------
 	void OnTouchBegin(ETouchIndex::Type FingerIndex, FVector Location);
 	void OnTouchMoved(ETouchIndex::Type FingerIndex, FVector Location);
 	void OnTouchEnd(ETouchIndex::Type FingerIndex, FVector Location);
+	/** The live (not release-pending) point for this finger, or null. */
 	FSnorkelerTouchPoint* FindTouch(int32 FingerIndex);
+	/** Clears the stick / look / sprint state a finger with this role was holding. */
+	void ClearRoleState(ESnorkelerTouchRole Role);
+	/** Multiplier from the Location a BindTouch delegate receives to GetViewportSize() pixels.
+	    snorkeler.TouchScale overrides it; otherwise (1, 1) unless the platform says otherwise. */
+	FVector2D GetTouchLocationScale() const;
+	/** Location from a touch delegate, in the viewport pixels the layout is built in. */
+	FVector2D TouchToViewport(const FVector& Location) const;
 
 	/** Reads the cvar / platform and flips the scheme on or off, including the editor's mouse-as-touch
 	    emulation so the overlay can be driven with the mouse in PIE. */
@@ -274,47 +528,86 @@ protected:
 	/** Turns the tracked fingers into injected input. Called before Super::PlayerTick so the
 	    injection is consumed by the same frame's ProcessInputStack. */
 	void InjectTouchInput();
+	/** The CAMERA RIG half of InjectTouchInput: belt stick, pan / tilt drag, the ZOOM slider finger and AUTO,
+	    into the rig pawn's own actions (docs/camera_rig.md). */
+	void InjectRigTouchInput(ASnorkelerCameraRigPawn* Rig);
 	/** Drops every finger and stops injecting (cvar turned off, possession lost, level ended). */
 	void ReleaseAllTouches();
 
+	// ---- game setup menu -------------------------------------------------------
+	/** Opens / closes the menu off the game mode (waiting for a choice) and the player's own request,
+	    and lays it out while it is open. Called every PlayerTick. */
+	void UpdateMenuState();
+	void UpdateMenuLayout(const class ASnorkelerGameMode* GM);
+	/** The GAME SETTINGS page: a VENUE row, a FORMATION row and the GAME SPEED slider; BACK at the top-left. */
+	void UpdateSettingsLayout(int32 SizeX, int32 SizeY);
+	/** The PLAYER page: BODY + STICK HAND row, a PREFERRED POSITION row and this game's skills; BACK at the top-left. */
+	void UpdatePlayerLayout(int32 SizeX, int32 SizeY);
+	/** The LANGUAGE page: two rows of five language tiles; BACK at the top-left. */
+	void UpdateLanguageLayout(int32 SizeX, int32 SizeY);
+	/** Clears the laid-out page, keeping bOpen / Page, and sets the point scale. */
+	void ResetMenuPage(float PointPx);
+	/** Sub-page header: BACK chip at the top-left, the title beside it, Note right-aligned. Returns the
+	    viewport Y where the page's content starts. */
+	float AddMenuHeader(const FString& PageTitle, const FString& PageNote, int32 SizeX, int32 SizeY);
+	/** Pauses the game while the menu is up over a running game, and undoes only a pause it made. */
+	void SetMenuPause(bool bPause);
+	/** END GAME, confirmed: unpause, ASnorkelerGameMode::ReturnToSetupMenu, home page. */
+	void EndGameNow();
+	/** Hit-tests a press (viewport pixels) against the menu tiles; true if it landed on one. PointerId is the
+	    finger index, or SnorkelerMenuMousePointer for the mouse; a press on a slider track starts a drag with it. */
+	bool HandleMenuPress(const FVector2D& ScreenPos, int32 PointerId);
+	/** Moves the slider being dragged to ScreenX (live, not yet written to disk). */
+	void DragMenuSlider(double ScreenX);
+	/** Lets go of the slider, if one is held, and saves its value. */
+	void EndMenuSliderDrag();
+	/** Keys 5 / 6 on GAME SETTINGS: the next quarter down (-1) or up (+1). */
+	void StepGameSpeed(int32 Direction);
+	/** An ESnorkelerMenuAction (see FSnorkelerMenuItem::Action). */
+	void ChooseMenuItem(int32 Action);
+	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 7 camera rig, 9 end game (twice); GAME SETTINGS 1-3
+	    venue, 4 next formation, 5 / 6 game speed down / up, 7 language, 0 back; PLAYER 1 body, 2 stick hand,
+	    3 next position, 0 back; LANGUAGE 1-9 and 0 the ten languages in order (BackSpace is back there).
+	    Home key 7 is the CAMERA RIG tile. */
+	void HandleMenuNumberKey(int32 Number);
+	void OnMenuKey7();
+	void OnMenuKey8();
+	void OnMenuKey9();
+	void OnMenuKey0();
+	void OnMenuKey1();
+	void OnMenuKey2();
+	void OnMenuKey3();
+	void OnMenuKey4();
+	void OnMenuKey5();
+	void OnMenuKey6();
+	/** BackSpace: SETTINGS -> home page. */
+	void OnMenuBack();
+	void OnMenuMouseClick();
+
+	/** The venue actor (weak: the world owns it). */
+	TWeakObjectPtr<class ASnorkelerVenue> VenueActor;
+
 	ASnorkelerCharacter* GetSnorkeler() const;
+	/** The possessed pawn as the belt camera rig, or null while the player is a swimmer. */
+	ASnorkelerCameraRigPawn* GetCameraRig() const;
 	UEnhancedInputLocalPlayerSubsystem* GetEnhancedSubsystem() const;
 	/** InjectInputVectorForAction with empty modifier / trigger lists, null-safe on the action. */
 	void InjectVector(const UInputAction* Action, const FVector& Value);
 	/** A boolean action: injecting (1,0,0) for one frame is a press, not injecting is a release. */
 	void InjectButton(const UInputAction* Action) { InjectVector(Action, FVector(1.f, 0.f, 0.f)); }
 
-	// ---- settings menu -------------------------------------------------------
-	/** Rebuild the panel and row rectangles for a viewport of this size. */
-	void UpdateSettingsMenuLayout(int32 SizeX, int32 SizeY);
-	/** Key / button handlers, bound on SettingsMenuInput while the menu is open. */
-	void Menu_Up();
-	void Menu_Down();
-	void Menu_Left();
-	void Menu_Right();
-	void Menu_Accept();
-	void Menu_Back();
-	void Menu_Click();
-	/** Do what row RowIndex says (change the mode, test a signal, resume). */
-	void ActivateMenuRow(int32 RowIndex);
-	/** Buzzer <-> pipe, saved to the user settings straight away. */
-	void CycleSignalMode();
-	/** Ask the deck referee's station for a test signal; no-op without one. */
-	void PreviewSignal(bool bStopSignal);
-
-	FSnorkelerSettingsMenuState SettingsMenu;
-	/** Pushed on top of the input stack while the menu is open, so none of the swimmer's own bindings
-	    have to know about it. Built on the first open. */
-	UPROPERTY(Transient) TObjectPtr<UInputComponent> SettingsMenuInput;
-	/** True when opening the menu is what paused the game (so closing it unpauses). */
-	bool bMenuPausedGame = false;
-	/** Last mouse position, so a mouse that has not moved does not fight the keyboard selection. */
-	FVector2D LastMenuMouse = FVector2D::ZeroVector;
-	int32 MenuLayoutX = 0;
-	int32 MenuLayoutY = 0;
-
 	/** Drawn state, handed to the HUD. */
 	UPROPERTY(VisibleInstanceOnly, Category = "Touch") FSnorkelerTouchState TouchState;
+	/** Drawn menu, handed to the HUD. */
+	UPROPERTY(VisibleInstanceOnly, Category = "Menu") FSnorkelerMenuState MenuState;
+	/** The player asked for the menu (MENU button / M key / Start); the game mode can also hold it open. */
+	bool bMenuRequested = false;
+	/** The menu paused the game (and is the one to unpause it). */
+	bool bPausedByMenu = false;
+	/** Real time (FPlatformTime::Seconds) until which END GAME is armed; a press before then ends the game. */
+	double EndGameArmedUntil = 0.0;
+	/** The finger (or SnorkelerMenuMousePointer) dragging the GAME SPEED slider; INDEX_NONE when none is. */
+	int32 MenuSliderPointer = INDEX_NONE;
 
 	TArray<FSnorkelerTouchPoint> Touches;
 	bool bTouchControlsEnabled = false;
@@ -326,10 +619,15 @@ protected:
 	/** The VIEW button is bound to ETriggerEvent::Started only, so it is injected for exactly one
 	    frame per press - a long hold must not toggle the camera twice. */
 	bool bViewInjectedThisPress = false;
+	/** The same latch for the rig's AUTO button: ToggleAutoTracking once per press, however long it is held. */
+	bool bAutoInjectedThisPress = false;
 
 	/** Viewport size the current layout was built for. */
 	int32 LayoutViewportX = 0;
 	int32 LayoutViewportY = 0;
+	/** The layout was built for the camera rig (AUTO + ZOOM) rather than the swimmer's cluster; the pawn
+	    class changing under the controller (EnterCameraRig / LeaveCameraRig) forces a relayout. */
+	bool bLayoutForCameraRig = false;
 
 	/** On desktop, forcing the controls on also switches Slate into mouse-as-touch mode; this is the
 	    setting we found so it can be put back. */

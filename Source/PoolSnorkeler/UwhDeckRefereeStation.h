@@ -99,7 +99,7 @@ protected:
 	// ---- geometry -----------------------------------------------------------------
 	/** Material slot of a part, resolved to a dynamic instance at BeginPlay. */
 	enum class EPartColor : uint8 { Skin, Shirt, Shorts, Shoe, Cap, Dark, ChairSeat, ChairFrame, TableTop,
-		Paper, Board, Display, PipeSteel, StrikerSteel, BuzzerBox, Button, Cable, Speaker, Grille, Count };
+		PipeSteel, StrikerSteel, BuzzerBox, Button, Cable, Speaker, Grille, Count };
 
 	UStaticMeshComponent* MakePart(const TCHAR* Name, UStaticMesh* Mesh, EPartColor Color, USceneComponent* Parent,
 		const FVector& Loc, const FRotator& Rot, const FVector& Size);

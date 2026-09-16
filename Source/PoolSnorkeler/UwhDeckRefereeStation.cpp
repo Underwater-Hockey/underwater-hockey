@@ -2,6 +2,7 @@
 #include "PoolSnorkeler.h"
 #include "PuckActor.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerLocalization.h"
 #include "SnorkelerSettings.h"
 #include "UwhSignalSynth.h"
 
@@ -107,19 +108,14 @@ AUwhDeckRefereeStation::AUwhDeckRefereeStation()
 	Segment(TEXT("ChairUprightR"), Cyl, EPartColor::ChairFrame, FVector(-20.f, SY - 27.f, 43.f), FVector(-20.f, SY - 31.f, 88.f), 2.5f, 2.5f, false);
 	Segment(TEXT("ChairUprightL"), Cyl, EPartColor::ChairFrame, FVector(20.f, SY - 27.f, 43.f), FVector(20.f, SY - 31.f, 88.f), 2.5f, 2.5f, false);
 
-	// ---- referees' table, on the referee's left ------------------------------------------------
-	MakePart(TEXT("TableTop"), Cube, EPartColor::TableTop, nullptr, FVector(100.f, SY - 25.f, 73.5f), NoRot, FVector(140.f, 70.f, 3.f));
-	for (int32 Leg = 0; Leg < 4; ++Leg)
-	{
-		const float LegX = 100.f + ((Leg % 2 == 0) ? -64.f : 64.f);
-		const float LegY = SY - 25.f + ((Leg < 2) ? -29.f : 29.f);
-		Segment(*FString::Printf(TEXT("TableLeg%d"), Leg), Cyl, EPartColor::ChairFrame,
-			FVector(LegX, LegY, 0.f), FVector(LegX, LegY, 72.f), 3.f, 3.f, false);
-	}
-	MakePart(TEXT("Clipboard"), Cube, EPartColor::Board, nullptr, FVector(80.f, SY - 38.f, 75.75f), NoRot, FVector(22.f, 30.f, 1.5f));
-	MakePart(TEXT("ScoreSheet"), Cube, EPartColor::Paper, nullptr, FVector(80.f, SY - 39.f, 76.7f), NoRot, FVector(19.f, 26.f, 0.4f));
-	MakePart(TEXT("GameClock"), Cube, EPartColor::Dark, nullptr, FVector(132.f, SY - 22.f, 79.f), NoRot, FVector(15.f, 8.f, 8.f));
-	MakePart(TEXT("GameClockFace"), Cube, EPartColor::Display, nullptr, FVector(132.f, SY - 17.8f, 80.f), NoRot, FVector(11.f, 0.5f, 4.f));
+	// ---- control stand, on the referee's left ---------------------------------------------------
+	// Deliberately NOT a table: the officials' table proper is ASnorkelerRefTable (docs/ref_table.md)
+	// with its own scoreboard and its two officials, and its reserved deck box is left alone. This is
+	// the small stand beside the chair that the buzzer's control box sits on, within reach of the
+	// seated chief referee. Its top is Z 75, which is what the box and the button heights assume.
+	MakePart(TEXT("StandTop"), Cube, EPartColor::TableTop, nullptr, FVector(46.f, SY - 4.f, 73.5f), NoRot, FVector(38.f, 34.f, 3.f));
+	Segment(TEXT("StandPost"), Cyl, EPartColor::ChairFrame, FVector(46.f, SY - 4.f, 2.f), FVector(46.f, SY - 4.f, 72.f), 5.f, 5.f, false);
+	MakePart(TEXT("StandFoot"), Cube, EPartColor::ChairFrame, nullptr, FVector(46.f, SY - 4.f, 1.5f), NoRot, FVector(30.f, 26.f, 3.f));
 
 	// ---- the seated deck referee: white polo, navy shorts and cap, sunglasses -------------------------
 	MakePart(TEXT("RefHips"), Cube, EPartColor::Shorts, nullptr, FVector(0.f, SY - 6.f, 55.f), NoRot, FVector(36.f, 28.f, 18.f));
@@ -170,10 +166,11 @@ AUwhDeckRefereeStation::AUwhDeckRefereeStation()
 		FVector(StationButtonTop.X, StationButtonTop.Y, 78.5f), NoRot, FVector(12.f, 9.f, 7.f)));
 	BuzzerParts.Add(MakePart(TEXT("BuzzerButton"), Cyl, EPartColor::Button, nullptr,
 		FVector(StationButtonTop.X, StationButtonTop.Y, StationButtonTop.Z - 1.f), NoRot, FVector(4.5f, 4.5f, 2.f)));
+	// Down the stand's post, then across the deck and the grate to the wall.
 	BuzzerParts.Add(Segment(TEXT("BuzzerCableDesk"), Cyl, EPartColor::Cable,
-		FVector(StationButtonTop.X, SY + 6.5f, 76.f), FVector(StationButtonTop.X, SY + 11.f, 75.f), 1.2f, 1.2f, false));
+		FVector(StationButtonTop.X, SY + 4.f, 75.f), FVector(44.f, SY - 6.f, 4.f), 1.2f, 1.2f, false));
 	BuzzerParts.Add(Segment(TEXT("BuzzerCableDeck"), Cyl, EPartColor::Cable,
-		FVector(StationButtonTop.X, SY + 11.f, 75.f), FVector(StationSpeakerX + 2.f, -36.f, 1.f), 1.2f, 1.2f, false));
+		FVector(44.f, SY - 6.f, 4.f), FVector(StationSpeakerX + 2.f, -36.f, 1.f), 1.2f, 1.2f, false));
 	CableCoping = MakePart(TEXT("BuzzerCableCoping"), Cyl, EPartColor::Cable, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
 	CableDrop = MakePart(TEXT("BuzzerCableDrop"), Cyl, EPartColor::Cable, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
 	SpeakerBody = MakePart(TEXT("UnderwaterSpeaker"), Cyl, EPartColor::Speaker, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
@@ -320,9 +317,6 @@ void AUwhDeckRefereeStation::ApplyMaterials()
 		{ FLinearColor(0.05f, 0.22f, 0.55f), 0.50f, false },   // ChairSeat
 		{ FLinearColor(0.35f, 0.36f, 0.38f), 0.40f, true  },   // ChairFrame
 		{ FLinearColor(0.88f, 0.88f, 0.85f), 0.60f, false },   // TableTop
-		{ FLinearColor(0.95f, 0.95f, 0.95f), 0.90f, false },   // Paper
-		{ FLinearColor(0.35f, 0.22f, 0.10f), 0.70f, false },   // Board
-		{ FLinearColor(0.20f, 0.90f, 0.40f), 0.30f, false },   // Display
 		{ FLinearColor(0.62f, 0.63f, 0.62f), 0.35f, true  },   // PipeSteel
 		{ FLinearColor(0.50f, 0.50f, 0.52f), 0.30f, true  },   // StrikerSteel
 		{ FLinearColor(0.95f, 0.72f, 0.04f), 0.50f, false },   // BuzzerBox
@@ -609,17 +603,14 @@ bool AUwhDeckRefereeStation::GetCaption(FString& OutText, float& OutPulse) const
 	const float LastEnd = HitOffsets.Last() + HitLengths.Last();
 	if (Since > LastEnd + 0.6f) { return false; }
 
-	const TCHAR* What = (ActiveKind == EUwhSignalKind::Start) ? TEXT("START PLAY") : TEXT("STOP PLAY");
-	if (ActiveMode == EUwhSignalMode::Buzzer)
-	{
-		OutText = FString::Printf(TEXT("UNDERWATER BUZZER  -  %s"), What);
-	}
-	else
-	{
-		OutText = (HitOffsets.Num() > 1)
-			? FString::Printf(TEXT("PIPE  x%d  -  %s"), HitOffsets.Num(), What)
-			: FString::Printf(TEXT("PIPE  -  %s"), What);
-	}
+	// In the language the rest of the HUD is in (docs/localization.md): the rig's own name, then
+	// START / STOP, and for a hammered series how many strikes it is.
+	const TCHAR* const What = SnkText((ActiveKind == EUwhSignalKind::Start)
+		? ESnorkelerText::HudSignalStart : ESnorkelerText::HudSignalStop);
+	const TCHAR* const Rig = USnorkelerSettings::GetSignalModeLabel(ActiveMode);
+	OutText = (ActiveMode == EUwhSignalMode::Pipe && HitOffsets.Num() > 1)
+		? FString::Printf(TEXT("%s  x%d   %s"), Rig, HitOffsets.Num(), What)
+		: FString::Printf(TEXT("%s   %s"), Rig, What);
 
 	for (int32 Hit = 0; Hit < HitOffsets.Num(); ++Hit)
 	{
@@ -754,7 +745,8 @@ void AUwhDeckRefereeStation::UpdateReferee(float DeltaSeconds)
 
 	// ---- left arm: forearm on the table edge, over to the buzzer button when a blast is due ------------
 	{
-		const FVector RestWrist(30.0, StationSeatY - 6.0, 78.0);
+		// Forearm resting on the control stand beside the chair.
+		const FVector RestWrist(36.0, StationSeatY - 6.0, 78.0);
 		const FVector RestDir = FVector(0.4, 0.9, -0.1).GetSafeNormal();
 		const FVector PressDir = (StationHorizontal(StationButtonTop - StationShoulderL) * 0.6 + FVector(0.0, 0.0, -0.8)).GetSafeNormal();
 		const FVector Fingertip = FMath::Lerp(StationButtonTop + FVector(0.0, 0.0, 6.0), StationButtonTop + FVector(0.0, 0.0, 0.5),

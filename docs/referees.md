@@ -50,7 +50,7 @@ Name "Ref-1..3", SwimSpeed 165, SprintMultiplier 1.6, LungCapacitySeconds 30, Ai
 referees (like spectators), so no roster, formation or threat scan ever sees them.
 
 Roles by index: 0 = `West` (watches the West goal, X 1250), 1 = `East` (X 3750), 2 = `Side` (the sideline referee).
-Restart spots (rule 15.1.4, arena X 1214..3786 / Y 500..2000, 5 m from the end line and 2 m off the sideline): West (1750, 700), East (3250, 700), Side (2500, 1940) —
+**Restart spots are now the cover-triangle vertices around the centre spot** (`ASnorkelerRefereeController::KickoffVertex`: West (1937, 925), East (3063, 925), Side (2500, 1880)), and `TickCover` holds them from the buzzer until the puck is played (`bHoldKickoff`), because the rule layout below is a different shape from the triangle the referees cover from and they visibly swam into a new formation at every buzzer. Original restart spots (rule 15.1.4, arena X 1214..3786 / Y 500..2000, 5 m from the end line and 2 m off the sideline): West (1750, 700), East (3250, 700), Side (2500, 1940) —
 the two goal referees on the south sideline, the side referee at the centre of the north sideline, so the three already form a triangle around the centre spot.
 
 State machine (`ERefState`, `GetRefStateName()` / `GetRefDetail()` "State(sub)"):
