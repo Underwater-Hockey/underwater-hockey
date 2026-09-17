@@ -36,6 +36,13 @@
 // unity-builds the module into one translation unit, so a short name here would collide with
 // another .cpp's. Polled on every draw, so they take effect live from the PIE console.
 // ---------------------------------------------------------------------------
+static TAutoConsoleVariable<int32> CVarSnorkelerHudHide(
+	TEXT("snorkeler.HudHide"),
+	0,
+	TEXT("1 hides the whole canvas HUD (score, gauges, touch controls, menu) for clean art captures\n")
+	TEXT("(docs/app_store_assets.md 5.2). Never for store screenshots: those show the HUD."),
+	ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarSnorkelerCoachOverlay(
 	TEXT("snorkeler.CoachOverlay"),
 	-1,
@@ -186,6 +193,7 @@ void ASnorkelerHUD::DrawHUD()
 {
 	Super::DrawHUD();
 
+	if (CVarSnorkelerHudHide.GetValueOnGameThread() > 0) { return; }
 	if (!Canvas) { return; }
 	UWorld* World = GetWorld();
 	if (!World) { return; }
@@ -198,6 +206,7 @@ void ASnorkelerHUD::DrawHUD()
 
 	// The menu covers everything else: the pause menu carries its own score line.
 	const ASnorkelerPlayerController* SnorkelerPC = Cast<ASnorkelerPlayerController>(PlayerOwner);
+	bPhotoSession = SnorkelerPC && SnorkelerPC->IsPhotoSession();
 	if (SnorkelerPC && SnorkelerPC->GetMenuState().bOpen)
 	{
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
@@ -322,7 +331,7 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 	// The game being played, as a caption under the plate, plus the game speed whenever it is not normal
 	// ("3 v 3   SLOW MOTION x0.50"), so a slowed match never looks like a stutter.
 	const float GameSpeed = USnorkelerPlayerProfile::GetGameSpeed();
-	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f);
+	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f) && !bPhotoSession;
 	if (GM.HasChosenSetup() || bOffSpeed)
 	{
 		FString Caption = GM.HasChosenSetup() ? FString(SnorkelerHudSetupLabel(GM.GetSetup())) : FString();
@@ -338,7 +347,7 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 	// The chief referee's signal while it sounds (docs/signals.md): which rig it came from and whether
 	// it starts or stops play, pulsing on every blast / strike. Not optional: a player with the sound
 	// off would otherwise miss the one cue the whole restart turns on.
-	if (const AUwhDeckRefereeStation* Station = GM.GetSignalStation())
+	if (const AUwhDeckRefereeStation* Station = bPhotoSession ? nullptr : GM.GetSignalStation())
 	{
 		FString SignalText;
 		float SignalPulse = 0.f;
@@ -599,7 +608,7 @@ void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& Worl
 	// (free swim). The timestamps are floats and GetTimeSeconds() a double, so on the frame itself Since
 	// comes out at about -2e-5 and a "< 0" guard would swallow the first frame; the guard only exists to
 	// catch a genuinely stale / never-set timestamp, so it gets a small tolerance.
-	if (PlayFlashSeconds > 0.f)
+	if (PlayFlashSeconds > 0.f && !bPhotoSession)
 	{
 		const float SinceBuzzer = static_cast<float>(World.GetTimeSeconds() - GM.LastBuzzerTime);
 		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)

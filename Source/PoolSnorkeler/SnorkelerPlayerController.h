@@ -467,6 +467,28 @@ public:
 	UFUNCTION(Exec) void Language(const FString& LanguageName);
 	/** Console: `GameSpeed 0.5` (or `x0.5`): slow motion down to 0.25, up to 1.5, 1 is normal. Saved. */
 	UFUNCTION(Exec) void GameSpeed(const FString& SpeedText);
+	/** Console, Development builds only (docs/app_store_assets.md 5.2): `PhotoMode dive|mask|flick|six|goal|venues|player|setup`
+	    stages one store-screenshot moment - game setup, venue, a scenario through USimScenarioLibrary
+	    (bots placed, the puck on the human's stick), the human's spot and view, slow motion - and
+	    switches the touch crosshairs off; `PhotoMode off` restores speed x1 and the crosshairs;
+	    `PhotoMode list` prints the shots. Presentation only; a no-op in Shipping. */
+	UFUNCTION(Exec) void PhotoMode(const FString& ShotName);
+	/** PhotoMode's automated variant (`PhotoMode dive auto [scale=3.28]`, or the same text in
+	    `<Saved>/photoshot.txt` at launch): after staging, a per-shot script performs the action
+	    (dive, flick, bump) and takes HUD-inclusive engine screenshots at real-time offsets into
+	    Saved/Screenshots/<Platform>/photo_<shot>_<n>.png, so a shot can be taken and pulled off a
+	    phone from the Mac without touching it. Development builds only. */
+	void TickPhotoAuto();
+	/** True from a PhotoMode shot until `PhotoMode off`: the HUD then skips the SLOW MOTION caption, the
+	    signal caption and the fading PLAY! banner, which would sit in every store screenshot. */
+	bool IsPhotoSession() const { return bPhotoSession; }
+	bool bPhotoSession = false;
+	/** While a shot script runs: keep the human off auto-pilot (a goal would otherwise send it to the wall). */
+	bool bPhotoHoldHuman = false;
+	TArray<TPair<double, FString>> PhotoAutoSteps;
+	double PhotoAutoStart = 0.0;
+	int32 PhotoAutoNext = 0;
+	FString PhotoAutoShot;
 	/** Console: `EndGame` - END GAME without the confirmation tap. */
 	UFUNCTION(Exec) void EndGame();
 	/** This world's ASnorkelerVenue, spawned on first use. Null in a render-less process. */

@@ -51,6 +51,8 @@ public:
 	// Authored as sRGB bytes (FColor), which is how they are specified in the design; the canvas
 	// converts back on output.
 	/** Plates behind world-overlay readouts: score, AIR, FLICK, banners. */
+	/** Set every frame from the player controller's photo session (docs/app_store_assets.md 5.2). */
+	bool bPhotoSession = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Style") FLinearColor UiPlateColor = FLinearColor(FColor(6, 33, 58, 184));
 	/** Menu tiles and rows. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Style") FLinearColor UiTileColor = FLinearColor(FColor(11, 51, 80, 240));
