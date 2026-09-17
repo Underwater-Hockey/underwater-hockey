@@ -6,6 +6,8 @@ Binaries/
 !/Build/IOS/
 /Build/IOS/*
 !/Build/IOS/Resources/
+# The App Store export options (the engine's own upload plist marks every build TestFlight internal only).
+!/Build/Xcode/
 DerivedDataCache/
 Intermediate/
 Saved/
