@@ -455,8 +455,8 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Camera") float CameraBlendSpeed = 3.f;
 	UPROPERTY(EditAnywhere, Category = "Camera") float UnderwaterFOV = 80.f;
 	UPROPERTY(EditAnywhere, Category = "Camera") float SurfaceFOV = 90.f;
-	/** Persisted view choice: false = third-person boom (default), true = first-person mask camera. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera") bool bFirstPerson = false;
+	/** Persisted view choice: true = first-person mask camera (default), false = third-person boom. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera") bool bFirstPerson = true;
 
 	// ---- first-person (mask) camera -----------------------------------------
 	// Defaults are the recommended values from docs/fpv/fpv_reference.md section 2.1 (the
