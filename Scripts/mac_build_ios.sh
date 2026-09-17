@@ -313,7 +313,7 @@ cmd_upload() {
     "$RUNUAT" ExportAppleBuild \
         -project="$PROJECT" \
         -XcArchive="$xc" \
-        -Plist=ExportOptions_UploadTestFlight \
+        -Plist=ExportOptions_UploadAppStore \
         -nop4 -utf8output
     say "Uploaded."
     info "App Store Connect processes the build (usually 5-30 minutes), emails you, and then it"
