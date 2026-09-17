@@ -1203,18 +1203,48 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 		const float FittedLabelPt = FitUiTextSize(Item.Label, LabelPt, 17.f, true, LabelMaxW);
 		DrawUiText(FitUiText(Item.Label, FittedLabelPt, true, LabelMaxW), ItemLeft + Inset, ItemTop + Pt(16.f), FittedLabelPt, true, UiTextColor);
 		const float DetailTop = ItemTop + Pt(16.f) + Pt(LabelPt * SnorkelerHudLineHeight) + Pt(4.f);
-		DrawWrappedUiText(Item.Detail, ItemLeft + Inset, DetailTop, ItemW - Inset * 2.f, 13.f, false, UiSecondaryTextColor,
-			(ItemH >= Pt(130.f)) ? 2 : 1);
+		const float ContentW = ItemW - Inset * 2.f;
 
 		// Team pips along the bottom: the player's side first (the first pip is "you"), "v", the other side.
+		// A 6 v 6 row is wider than a phone's tile, so the pips and their gaps shrink together until the row
+		// fits, and a caption that no longer fits beside them moves up onto its own line.
 		const int32 PipTotal = Item.PipsOwnTeam + Item.PipsOtherTeam;
+		const float BottomRowY = ItemTop + ItemH - Pt(18.f) - Pt(5.5f);
+		const float CaptionW = Item.PipsCaption.IsEmpty() ? 0.f : static_cast<float>(MeasureUiText(Item.PipsCaption, 11.f, false).X);
+		float PipRadius = Pt((PipTotal > 6) ? 4.f : 5.5f);
+		float PipGap = Pt((PipTotal > 6) ? 4.f : 5.f);
+		float PipRowW = 0.f;
+		const float PipRowLeft = ItemLeft + Inset + Pt(2.f);
+		const float PipRowMaxW = ContentW - Pt(2.f);
+		const float VersusW = (Item.PipsOtherTeam > 0) ? static_cast<float>(MeasureUiText(SnkText(ESnorkelerText::Versus), 11.f, false).X) + Pt(7.f) : 0.f;
 		if (PipTotal > 0)
 		{
-			const bool bSmallPips = PipTotal > 6;
-			const float PipRadius = Pt(bSmallPips ? 4.f : 5.5f);
-			const float PipGap = Pt(bSmallPips ? 4.f : 5.f);
-			const float PipY = ItemTop + ItemH - Pt(18.f) - PipRadius;
-			float CursorX = ItemLeft + Inset + Pt(2.f);
+			const float PipsW = PipTotal * (PipRadius * 2.f + PipGap) - PipGap;
+			const float Squeeze = FMath::Clamp((PipRowMaxW - VersusW) / FMath::Max(PipsW, 1.f), 0.4f, 1.f);
+			PipRadius *= Squeeze;
+			PipGap *= Squeeze;
+			PipRowW = PipTotal * (PipRadius * 2.f + PipGap) - PipGap + VersusW;
+		}
+		const bool bCaptionBesidePips = !Item.PipsCaption.IsEmpty()
+			&& (PipTotal == 0 || PipRowW + Pt(6.f) + CaptionW <= PipRowMaxW);
+		const bool bCaptionAbovePips = !Item.PipsCaption.IsEmpty() && !bCaptionBesidePips;
+		const float CaptionAboveY = BottomRowY - Pt(5.5f) - Pt(11.f * SnorkelerHudLineHeight * 0.5f) - Pt(4.f);
+
+		// The description takes every line the tile has room for above the bottom row, so "You and two
+		// teammates against three" is not cut short while the tile below it sits empty.
+		float DetailBottom = ItemTop + ItemH - Pt(12.f);
+		if (PipTotal > 0 || !Item.PipsCaption.IsEmpty())
+		{
+			DetailBottom = (bCaptionAbovePips ? CaptionAboveY - Pt(11.f * SnorkelerHudLineHeight * 0.5f) : BottomRowY - Pt(5.5f)) - Pt(6.f);
+		}
+		const float DetailLineStep = Pt(13.f * SnorkelerHudLineHeight * 0.95f);
+		const int32 DetailLines = FMath::Clamp(FMath::FloorToInt((DetailBottom - DetailTop) / DetailLineStep), 1, 4);
+		DrawWrappedUiText(Item.Detail, ItemLeft + Inset, DetailTop, ContentW, 13.f, false, UiSecondaryTextColor, DetailLines);
+
+		if (PipTotal > 0)
+		{
+			const float PipY = BottomRowY;
+			float CursorX = PipRowLeft;
 			for (int32 Pip = 0; Pip < Item.PipsOwnTeam; ++Pip)
 			{
 				DrawTeamPip(FVector2D(CursorX + PipRadius, PipY), PipRadius, true, Pip == 0 && Item.bPipsShowYou);
@@ -1229,15 +1259,19 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 					CursorX += PipRadius * 2.f + PipGap;
 				}
 			}
-			if (!Item.PipsCaption.IsEmpty())
+			if (bCaptionBesidePips)
 			{
 				DrawUiText(Item.PipsCaption, CursorX + Pt(2.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 			}
 		}
-		else if (!Item.PipsCaption.IsEmpty())
+		else if (bCaptionBesidePips)
 		{
 			// No pips (COACH: the play decides the line-up): the caption alone, where the pips would start.
-			DrawUiText(Item.PipsCaption, ItemLeft + Inset, ItemTop + ItemH - Pt(18.f) - Pt(5.5f), 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+			DrawUiText(FitUiText(Item.PipsCaption, 11.f, false, ContentW), ItemLeft + Inset, BottomRowY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
+		}
+		if (bCaptionAbovePips)
+		{
+			DrawUiText(FitUiText(Item.PipsCaption, 11.f, false, ContentW), ItemLeft + Inset, CaptionAboveY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
 		if (bShowPill)
 		{
