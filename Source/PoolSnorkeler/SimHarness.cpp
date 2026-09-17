@@ -1334,6 +1334,8 @@ bool USimHarnessSubsystem::LoadBatchSpec(const FString& Path, const FString& Def
 	Hz = FMath::Max(1.0, SimHarnessNumber(Batch, TEXT("hz"), 30.0));
 	SampleHz = FMath::Max(0.01, SimHarnessNumber(Batch, TEXT("sample_hz"), 10.0));
 	WarmupSeconds = FMath::Max(0.0, SimHarnessNumber(Batch, TEXT("warmup"), 1.0));
+	StepJitter = FMath::Clamp(SimHarnessNumber(Batch, TEXT("step_jitter"), 0.0), 0.0, 0.9);
+	StepJitterRng.Initialize(0x51A7);
 
 	Runs.Reset();
 	const TArray<TSharedPtr<FJsonValue>>* RunsArray = nullptr;
@@ -1429,6 +1431,13 @@ bool USimHarnessSubsystem::TickHarness(float /*DeltaTime*/)
 		// One world tick passes between a run's last sample and the next run's setup.
 		StartNextRun(World);
 		return Phase != ESimHarnessPhase::Finished;
+	}
+
+	// A jittered step (batch "step_jitter") applies to the NEXT engine frame; the harness's own
+	// clocks are world time, so sampling and run length are unaffected.
+	if (StepJitter > 0.0)
+	{
+		FApp::SetFixedDeltaTime((1.0 / Hz) * (1.0 + StepJitter * (2.0 * StepJitterRng.FRand() - 1.0)));
 	}
 
 	// Running: sample on world time, exactly as the Python sampler does (one row per tick at most).
@@ -1527,6 +1536,8 @@ void USimHarnessSubsystem::StartNextRun(UWorld* World)
 	RunName = SimHarnessString(RunSpec, TEXT("name"), FString::Printf(TEXT("run%d"), RunIndex + 1));
 	RunSeconds = FMath::Max(0.0, SimHarnessNumber(RunSpec, TEXT("seconds"), 60.0));
 	RunStopScore = static_cast<int32>(SimHarnessNumber(RunSpec, TEXT("stop_score"), 0.0));
+	// Per run, so a run's frame clock does not depend on where it sits in the batch.
+	StepJitterRng.Initialize(0x51A7 ^ static_cast<int32>(SimHarnessNumber(RunSpec, TEXT("seed"), 0.0)));
 	Rows.Reset();
 	BotsEcho.Reset();
 
@@ -1537,7 +1548,18 @@ void USimHarnessSubsystem::StartNextRun(UWorld* World)
 	FString Error;
 	if (!USimScenarioLibrary::SetupScenarioFromObject(World, RunSpec.ToSharedRef(), Error, &BotsEcho))
 	{
-		FinishBatch(false, FString::Printf(TEXT("%s: %s"), *RunName, *Error));
+		// One run that cannot be staged used to end the whole batch, so every run after it silently
+		// went missing and the caller read the batch as "nothing passed". Record it and carry on: the
+		// summary in done.json names the run and the reason.
+		UE_LOG(LogSnorkeler, Error, TEXT("[Sim] run %d/%d %s could not be staged: %s"),
+			RunIndex + 1, Runs.Num(), *RunName, *Error);
+		FSimHarnessRunSummary Summary;
+		Summary.Name = RunName;
+		Summary.Error = Error;
+		Summaries.Add(Summary);
+		++RunIndex;
+		Phase = ESimHarnessPhase::BetweenRuns;
+		WriteProgress();
 		return;
 	}
 
@@ -1723,6 +1745,7 @@ void USimHarnessSubsystem::FinishBatch(bool bOk, const FString& Error)
 		// Coach mode: 0 / 0 for a run with no play loaded.
 		Writer->WriteValue(TEXT("expect_pass"), S.ExpectPass);
 		Writer->WriteValue(TEXT("expect_total"), S.ExpectTotal);
+		if (!S.Error.IsEmpty()) { Writer->WriteValue(TEXT("error"), S.Error); }
 		Writer->WriteObjectEnd();
 	}
 	Writer->WriteArrayEnd();

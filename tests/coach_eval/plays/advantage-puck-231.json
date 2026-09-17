@@ -1,0 +1,272 @@
+{
+ "name": "advantage-puck-231",
+ "version": 1,
+ "description": "Advantage puck for us in the middle third: C takes it, carries forward and flicks it up to LF, who is on the bottom ahead of the line with RF; RW is on the bottom to C's right, LW stays on the surface on the left and FB sits deep in the middle.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "lfSpot": {
+   "u": 0.55,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.45,
+   "v": 0.55
+  },
+  "players": {
+   "C": {
+    "u": 0.42,
+    "v": 0.55,
+    "down": true
+   },
+   "LF": {
+    "u": 0.55,
+    "v": 0.5,
+    "down": true
+   },
+   "RF": {
+    "u": 0.52,
+    "v": 0.62,
+    "down": true
+   },
+   "RW": {
+    "u": 0.4,
+    "v": 0.65,
+    "down": true
+   },
+   "LW": {
+    "u": 0.4,
+    "v": 0.4,
+    "down": false
+   },
+   "FB": {
+    "u": 0.25,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "opponents": "static",
+  "opponent_start": "advantage_line",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "take",
+   "caption": "C takes the advantage puck",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.52,
+        "v": 0.62
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.4,
+        "v": 0.65
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.4,
+        "v": 0.4
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.25,
+        "v": 0.5
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "C": [
+     {
+      "do": "chase_puck"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "carry",
+     "when": "player(C).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "carry",
+   "caption": "C carries forward, then flicks it up to LF",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.52,
+        "v": 0.62
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.4,
+        "v": 0.65
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.4,
+        "v": 0.4
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.25,
+        "v": 0.5
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "C": [
+     {
+      "when": "me.carrying and t_in_phase > 0.8",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "lead": 0
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "lfSpot",
+       "style": "direct"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.pass_received(LF)"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "LF has it",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "possession",
+   "by": 5,
+   "when": "player(C).carrying"
+  },
+  {
+   "id": "flick",
+   "by": 9,
+   "when": "event.pass_received(LF)"
+  },
+  {
+   "id": "lw-up",
+   "never": true,
+   "when": "player(LW).down",
+   "until": "event.pass_received(LF)"
+  }
+ ],
+ "notes": ""
+}

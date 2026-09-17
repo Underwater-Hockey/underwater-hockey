@@ -35,6 +35,12 @@ three `expect` entries, `setup.opponents` stated, every point in our own `u` / `
   position, opponents `passive` for a shape lesson - is an **assumption**. Take it and list it in
   your final message.
 
+**Look at the nearest worked example first.** `tests/coach_eval/plays/*.json` are 47 verified conversions of real
+coaching instructions (`tests/coach_eval/scenarios.json` has the instruction each one came from). Find the one or two
+closest to what the coach just asked for and read them: they carry the ranges, triggers and margins that survive the
+simulator. `python3 -c "import sys; sys.path.insert(0,'Scripts'); import coach_convert as CC; print([s for s,_ in
+CC.related_conversions('<the coach's words>')])"` names them.
+
 ## 3. Write the play
 
 Write the JSON exactly in the format of the examples, to
@@ -66,20 +72,29 @@ again. The authority is the C++ validator, which the run in step 5 exercises for
 ## 5. Run it headlessly and read the report
 
 ```bash
-env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  python3 Scripts/coach_convert.py --provider file \
+python3 Scripts/coach_convert.py --provider file \
     --play Saved/Playbook/converted/<name>.json \
-    -i "<the coach's instruction, verbatim>" \
-    --config Development --timeout 420
+    -i "<the coach's instruction, verbatim>"
 ```
 
 The `file` provider skips the model and runs the rest of the loop: validate, stage the play's own
-`setup`, run it in the headless harness (about 90 s cold on a Mac, ~2 s against a warm
-`claude_sim.serve()` process with `--serve-dir`), score the `expect` list and print the verdicts.
-It never revises - that is your job. Exit codes: 0 all expectations met, 1 some failed, 4 the play
-did not validate.
+`setup`, run it on the warm headless server (`Scripts/coach_matrix.py` starts one if none is up:
+about 90 s the first time, a few seconds per check after that), score the `expect` list and print
+the verdicts. **A play is checked on 3 seeds x 2 frame clocks** (the fixed 30 Hz step and a jittered
+60 Hz phone clock, which is what the app runs on) and only passes when every expectation is met on
+every run; each verdict shows `(k/6 runs)`. It never revises - that is your job. Exit codes: 0 all
+expectations met on every run, 1 some failed, 4 the play did not validate.
 
-The report the loop builds (`claude_playbook.run_report`) gives you: every verdict with the time it
+For a faster inner loop, or more seeds:
+
+```bash
+python3 Scripts/coach_matrix.py Saved/Playbook/converted/<name>.json --seeds 3 --clocks 30,60j -v
+```
+
+`-v` prints the full report of every failing run. C++ changes reach the server with `--build`.
+
+The report the loop builds (`coach_matrix.consistency_report` over `claude_playbook.run_report`) gives
+you each expectation's pass rate over the runs, then for a failing run: every verdict with the time it
 was met, the **phase timeline**, who carried the puck when, the passes / steals / turnovers / goals
 inferred from the trace, and for each failure a snapshot of where all six of our swimmers were at
 the deadline, in `u` / `v`, with their breath and the rule they were running. Diagnose from that:
@@ -91,6 +106,9 @@ the deadline, in `u` / `v`, with their breath and the rule they were running. Di
 | The carrier is on the wrong wall | a `v` the wrong side of 0.5 |
 | `player(X)` never carrying | X is not on the roster this formation fields, or the rule that should pick the puck up is below a rule that always matches |
 | Everything passes but the goal | the finish is outside `ShootDistance`; pair `shoot` with a `carry_to` toward `their_goal` |
+| Passes on some seeds, fails on others | a deadline or phase timeout with no margin, or a pass landing where a live defender gets there first |
+| The phase after the pass fires at t 0.4 s | the trigger is true on the staged picture (`threat` is to the defender's BLADE, a metre ahead of it) |
+| An expectation about supporters fails right after a goal | a goal stops play; hold the shot until the supporters are there |
 
 ## 6. Revise, at most three times
 

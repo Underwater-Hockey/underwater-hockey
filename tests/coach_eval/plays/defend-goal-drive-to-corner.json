@@ -1,0 +1,379 @@
+{
+ "name": "defend-goal-drive-to-corner",
+ "version": 1,
+ "description": "They are on our goal. CB wins the puck in front of it and does not drive it into the middle where they can swarm it: he takes it out along the end wall to the near corner and hands it up the side wall to RF, while LB and RB cycle behind him so somebody is always between the puck and the goal.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "corner": {
+   "u": 0.07,
+   "v": 0.92
+  },
+  "endWall": {
+   "u": 0.06,
+   "v": 0.74
+  },
+  "rfSpot": {
+   "u": 0.26,
+   "v": 0.93
+  },
+  "goalGuard": {
+   "u": 0.04,
+   "v": 0.5
+  },
+  "cycleSpot": {
+   "u": 0.05,
+   "v": 0.66
+  },
+  "upWall": {
+   "u": 0.45,
+   "v": 0.93
+  },
+  "wideLeft": {
+   "u": 0.3,
+   "v": 0.78
+  },
+  "wideUp": {
+   "u": 0.45,
+   "v": 0.8
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.08,
+   "v": 0.5
+  },
+  "carrier": "CB",
+  "players": {
+   "CB": {
+    "u": 0.08,
+    "v": 0.5,
+    "down": true
+   },
+   "LB": {
+    "u": 0.05,
+    "v": 0.4,
+    "down": true
+   },
+   "RB": {
+    "u": 0.05,
+    "v": 0.62,
+    "down": false
+   },
+   "RF": {
+    "u": 0.26,
+    "v": 0.93,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CF": {
+    "u": 0.18,
+    "v": 0.4,
+    "down": true
+   },
+   "LF": {
+    "u": 0.2,
+    "v": 0.3,
+    "down": true
+   },
+   "RF": {
+    "u": 0.2,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 100,
+    "ReactionMin": 0.8,
+    "ReactionMax": 1.3
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seconds": 22,
+  "seed": 11
+ },
+ "phases": [
+  {
+   "id": "out",
+   "caption": "CB takes it out along the end wall to the near corner, never across the front of our own goal",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying and puck.v > 0.86",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and puck.v < 0.7",
+      "do": {
+       "carry_to": "endWall",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "corner",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 400",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 400",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "cycleSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "when": "me.carrying and puck.v > 0.86",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and puck.v < 0.7",
+      "do": {
+       "carry_to": "endWall",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "corner",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "goalGuard",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying and puck.v > 0.86",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and puck.v < 0.7",
+      "do": {
+       "carry_to": "endWall",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "corner",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 320",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 130,
+        "side": -110
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "wideUp",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "wideLeft",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "up",
+     "when": "event.pass_received(RF) or player(RF).carrying"
+    }
+   ]
+  },
+  {
+   "id": "up",
+   "caption": "RF takes it away up the side wall; the backs stay between the puck and our goal",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "goalGuard",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 400",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "cycleSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 150,
+        "side": -110
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "wideUp",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "wideLeft",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_play > 19"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Cleared: the puck is up the side wall and our goal was never opened",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "to-corner",
+   "by": 8,
+   "when": "puck.v > 0.85"
+  },
+  {
+   "id": "not-middle",
+   "never": true,
+   "when": "puck.carrier is teammate and puck.u > 0.15 and puck.v > 0.35 and puck.v < 0.65",
+   "until": "puck.v > 0.85"
+  },
+  {
+   "id": "up-side",
+   "by": 16,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "no-goal",
+   "never": true,
+   "when": "event.goal_against",
+   "until": "t_in_play > 16"
+  }
+ ],
+ "notes": "Two pieces of staging carry this one. Their three attackers are grouped in front of the goal on the far side from the corner we clear into (v 0.34-0.56) and run the demo profile with a 110 cm/s cruise and a 0.6-1.0 s reaction: the lesson is where the puck is taken, the near corner is by definition the one away from their strength, and on the raw profile with them spread across the mouth CB is robbed inside a second and the puck never leaves the goal. Second, RF waits 455 cm up the side wall, further than a flick carries, so the outlet lands about 150 cm short of him and he swims ONTO it: an aimed pass stops exactly on its receiver, and a receiver standing still ends up with the puck by his hip and his blade 90 cm off it, which loses the pick-up to any defender arriving with a blade on it (measured: four runs in six)."
+}

@@ -225,7 +225,8 @@
             "when": "me.carrying",
             "do": {
               "carry_to": "their_goal",
-              "style": "direct"
+              "style": "direct",
+              "speed": "sprint"
             }
           },
           {
@@ -267,7 +268,7 @@
         },
         {
           "to": "fail",
-          "when": "puck.carrier is opponent or t_in_phase > 12"
+          "when": "puck.carrier is opponent or t_in_phase > 16"
         }
       ]
     },
@@ -316,5 +317,5 @@
       "text": "we do not lose it before the finish"
     }
   ],
-  "notes": "The worked example of docs/coach_mode.md. Passive opponents: this is a shape lesson, not a contest. RW hugs the wall with carry style 'wall' (WallHugBodyDistance), and the swing is a flick because the cross-pool distance is past bump range. The swing receiver waits 2.5 m off the wall lane, inside the 3 m coach-mode flick; both defenders stack the wall so the swing trigger fires and the lane across is clear."
+  "notes": "The worked example of docs/coach_mode.md. Passive opponents: this is a shape lesson, not a contest. RW hugs the wall with carry style 'wall' (WallHugBodyDistance), and the swing is a flick because the cross-pool distance is past bump range. The swing receiver waits 2.5 m off the wall lane, inside the 3 m coach-mode flick; both defenders stack the wall so the swing trigger fires and the lane across is clear. LW sprints the finish and the phase allows 16 s: the swing is taken at u 0.45, so the carry to the goal is 13 m - 9 s of cruise before a single wobble, which a 12 s phase cut off on half the runs."
 }
