@@ -3,8 +3,8 @@
 # mac_build_ios.sh - build, package and install PoolSnorkeler for iPhone, on a Mac.
 #
 #   ./Scripts/mac_build_ios.sh devices     list connected iPhones and their identifiers
-#   ./Scripts/mac_build_ios.sh dev         Development .ipa (default) - the iteration build
-#   ./Scripts/mac_build_ios.sh install     install the newest .ipa onto the connected iPhone
+#   ./Scripts/mac_build_ios.sh dev         Development build (default) - a signed .app, the iteration build
+#   ./Scripts/mac_build_ios.sh install     install the newest build onto the paired iPhone (cable or wireless)
 #   ./Scripts/mac_build_ios.sh run         dev, then install
 #   ./Scripts/mac_build_ios.sh dist        Shipping + -distribution .xcarchive for TestFlight / App Store
 #   ./Scripts/mac_build_ios.sh upload [x]  export + upload the newest (or given) .xcarchive to App Store Connect
@@ -116,6 +116,29 @@ newest_ipa() {
     printf '%s' "$found"
 }
 
+# Pick the iPhone to install onto and print "<identifier>|<transportType>". devicectl's table
+# is not parseable (the State column reads "available (paired)"), so read the JSON: the first
+# iPhone whose tunnel is not "unavailable". transportType is "wired" or "localNetwork"; a
+# network-paired phone is fine for devicectl and impossible for ios-deploy. tunnelState is
+# routinely "disconnected" on a sleeping phone, which is why it is not a rejection here.
+select_device() {
+    local devjson out
+    devjson="$(mktemp -t devicectl)"
+    xcrun devicectl list devices --json-output "$devjson" >/dev/null 2>&1 || true
+    out="$(/usr/bin/python3 - "$devjson" <<'PY' 2>/dev/null || true
+import json, sys
+for d in json.load(open(sys.argv[1]))["result"]["devices"]:
+    conn = d.get("connectionProperties", {})
+    if d.get("hardwareProperties", {}).get("deviceType") == "iPhone" \
+       and conn.get("tunnelState") != "unavailable":
+        print("%s|%s" % (d["identifier"], conn.get("transportType", "")))
+        break
+PY
+)"
+    rm -f "$devjson"
+    printf '%s' "$out"
+}
+
 # ---------------------------------------------------------------------------- commands
 
 cmd_devices() {
@@ -188,10 +211,10 @@ run_buildcookrun() {
     ipa="$(newest_ipa)"
     say "Build finished"
     if [[ -n "$ipa" ]]; then
-        info "ipa: $ipa"
-        info "size: $(du -h "$ipa" | cut -f1)"
+        info "app: $ipa"
+        info "size: $(du -sh "$ipa" | cut -f1)"
     else
-        info "No .ipa found under $ARCHIVE_DIR - check the UAT log above."
+        info "No .ipa or .app found under $ARCHIVE_DIR - check the UAT log above."
     fi
 }
 
@@ -324,46 +347,48 @@ cmd_install() {
     preflight_common
     local ipa
     ipa="$(newest_ipa)"
-    [[ -n "$ipa" ]] || die "No .ipa found under $ARCHIVE_DIR or $PROJECT_ROOT/Binaries/IOS.
+    [[ -n "$ipa" ]] || die "No .ipa or .app found under $ARCHIVE_DIR or $PROJECT_ROOT/Binaries/IOS.
     Build one first:  $0 dev"
 
     say "Installing $(basename "$ipa")"
 
-    if command -v ios-deploy >/dev/null 2>&1; then
-        info "Using ios-deploy."
-        ios-deploy --bundle "$ipa" --no-wifi || die "ios-deploy failed.
-    Usual causes: phone locked, this Mac not trusted, Developer Mode off on the phone, or the
-    provisioning profile does not list this device's UDID. Run '$0 devices' first."
+    # devicectl first: it is the only one of the two that can install over the network, and on a
+    # network-paired phone (Settings > General > AirPlay & Handoff, or "Connect via network" in
+    # Xcode > Devices) it is the only one that works at all - ios-deploy's lockdown transport
+    # needs USB. ios-deploy stays as the fallback for an older Xcode without devicectl.
+    local dev="" udid="" transport=""
+    if command -v xcrun >/dev/null 2>&1 && xcrun devicectl list devices >/dev/null 2>&1; then
+        dev="$(select_device)"
+        udid="${dev%%|*}"
+        transport="${dev##*|}"
+    fi
+
+    if [[ -n "$udid" ]]; then
+        info "Using xcrun devicectl (Xcode 15+)."
+        info "Device: $udid (${transport:-unknown} transport)"
+        # tunnelState often reads "disconnected" while the phone is asleep or the network tunnel has
+        # timed out; the install itself re-acquires the tunnel, so a first failure is worth one retry.
+        if ! xcrun devicectl device install app --device "$udid" "$ipa"; then
+            info "First attempt failed - re-acquiring the tunnel and retrying once."
+            info "Unlock the phone and keep it on the same network as this Mac."
+            xcrun devicectl device install app --device "$udid" "$ipa" || die "Install failed.
+    Run '$0 devices' and check the troubleshooting section of docs/ios_mac_deploy.md."
+        fi
         say "Installed. Launch PoolSnorkeler from the home screen."
+        info "Four fingers on the screen opens the console in a Development build."
         return
     fi
 
-    command -v xcrun >/dev/null 2>&1 || die "Neither ios-deploy nor xcrun is available. Install Xcode."
-
-    info "ios-deploy not found; using xcrun devicectl (Xcode 15+)."
-    info "Detecting the connected device..."
-    local udid
-    # The State column reads "available (paired)" (two words) on current Xcode, so parse the JSON
-    # instead of the table: first iPhone whose tunnel is not "unavailable".
-    local devjson
-    devjson="$(mktemp -t devicectl)"
-    xcrun devicectl list devices --json-output "$devjson" >/dev/null 2>&1 || true
-    udid="$(/usr/bin/python3 - "$devjson" <<'PY' 2>/dev/null || true
-import json, sys
-for d in json.load(open(sys.argv[1]))["result"]["devices"]:
-    if d.get("hardwareProperties", {}).get("deviceType") == "iPhone" \
-       and d.get("connectionProperties", {}).get("tunnelState") != "unavailable":
-        print(d["identifier"]); break
-PY
-)"
-    rm -f "$devjson"
-    [[ -n "$udid" ]] || die "Could not identify a connected device.
+    command -v ios-deploy >/dev/null 2>&1 || die "devicectl could not identify a paired iPhone and ios-deploy is not installed.
     Run '$0 devices' to see what Xcode can see, then install by hand:
         xcrun devicectl device install app --device <identifier> \"$ipa\""
 
-    info "Device: $udid"
-    xcrun devicectl device install app --device "$udid" "$ipa" || die "Install failed.
-    Run '$0 devices' and check the troubleshooting section of docs/ios_mac_deploy.md."
+    info "devicectl found no paired iPhone; falling back to ios-deploy (USB only)."
+    ios-deploy --bundle "$ipa" --no-wifi || die "ios-deploy failed.
+    Usual causes: phone locked, this Mac not trusted, Developer Mode off on the phone, the phone is
+    paired over the network rather than by cable (ios-deploy cannot install that way - use Xcode 15+
+    so this script can use devicectl), or the provisioning profile does not list this device's UDID.
+    Run '$0 devices' first."
     say "Installed. Launch PoolSnorkeler from the home screen."
     info "Four fingers on the screen opens the console in a Development build."
 }
