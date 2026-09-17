@@ -265,7 +265,7 @@ listing text, age-rating and privacy answers and review notes are drafted in
 - **Shipping** is what `dist` builds. The console and `UFUNCTION(Exec)` commands are compiled out,
   and nothing is lost for players: game setup (Free swim / 1v1 / 3v3 / 6v6), venues and the camera
   are all in the in-game menu. `AddBot` / `SetFormation` tweaking remains a Development-build tool.
-  `snorkeler.TouchDebug` (the magenta touch crosshairs) defaults to 0 in Shipping.
+  `snorkeler.TouchDebug` (the magenta touch crosshairs) defaults to 0 in every build.
 - `bGeneratedSYMFile=True`: the dSYM goes into the archive so crash reports symbolicate.
 - `bEnableAdvertisingIdentifier=False`, `bEnableStoreKitSupport=False`: no AdSupport or StoreKit.
 - `AvfMedia` and `AudioCapture` plugins disabled: no camera / microphone APIs are linked, so no
