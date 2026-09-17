@@ -111,7 +111,7 @@ public:
 	static ASnorkelerVenue* FindOrSpawn(UWorld* World);
 
 	/** Persistence (GConfig, GGameUserSettingsIni). */
-	/** The engine sky-sphere actor spawned on mobile (see BeginPlay); null elsewhere. */
+	/** The IsSky sky dome spawned under the mobile renderer (see BeginPlay); null elsewhere. */
 	UPROPERTY() TWeakObjectPtr<AActor> MobileSkySphere;
 	static EUwhVenue LoadSavedVenue();
 	static void SaveVenueChoice(EUwhVenue ChosenVenue);

@@ -349,8 +349,10 @@ are taken in-engine at 2868 x 1320 on the 16 Pro (see "hands-free capture" below
   same in the game on the Mac (no build / install loop; desktop renderer, so lighting and sky differ
   from the phone, and it runs at a few fps at this resolution, so it is for framing, not timing).
 - **Sky on iOS**: the mobile renderer draws the SkyAtmosphere only through a sky mesh, so the phone
-  had a black sky. `ASnorkelerVenue::BeginPlay` now spawns the engine's `BP_Sky_Sphere` on iOS /
-  Android (deferred spawn, linked to the level's sun, `DirectoriesToAlwaysCook=/Engine/EngineSky`).
+  had a black sky. `ASnorkelerVenue::BeginPlay` now spawns the engine's `SM_SkySphere` with
+  `SkyAtmosphere_MaterialSkyDome` (an IsSky material, so the sky follows the atmosphere and the red
+  mobile warning is gone) whenever the world runs the mobile renderer (`DirectoriesToAlwaysCook=/Engine/EngineSky`;
+  it replaced a `BP_Sky_Sphere` first fix, 2026-09-17).
   Desktop keeps the atmosphere. This is a game fix, not just a screenshot fix.
 - **`mac_build_ios.sh dist`** runs `gen_store_assets.py check --build` before archiving.
 - **Signing note**: automatic signing now uses the wildcard development profile (App ID prefix
