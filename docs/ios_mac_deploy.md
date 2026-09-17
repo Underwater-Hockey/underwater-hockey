@@ -91,8 +91,10 @@ git lfs pull
 the repo. A clone with LFS pointers instead of real files cooks into a broken build with no
 obvious error.
 
-Optional but useful: `brew install ios-deploy` — the install step uses it if present and falls back
-to `xcrun devicectl` if not.
+`ios-deploy` (`brew install ios-deploy`) is optional and no longer the preferred path: the install
+step uses `xcrun devicectl` (Xcode 15+) and only falls back to ios-deploy when devicectl cannot see a
+paired iPhone. ios-deploy's lockdown transport is USB-only and does not work with a network-paired
+phone at all.
 
 ### 4. Apple Developer Program
 
@@ -155,7 +157,9 @@ time you upload, or you can create them in the portal and double-click to instal
 
 ### 7. Prepare the iPhone
 
-1. Connect it by cable, unlock it, tap **Trust This Computer**.
+1. Connect it by cable, unlock it, tap **Trust This Computer**. (After the first pairing you can
+   tick **Connect via network** in Xcode ▸ Window ▸ Devices and Simulators and work wirelessly —
+   `install` handles both; see Part 2.)
 2. **Settings → Privacy & Security → Developer Mode → On**, then reboot the phone and confirm.
    (Developer Mode only appears after the phone has been connected to a Mac running Xcode once.)
 3. Check the Mac can see it:
@@ -172,8 +176,8 @@ or the Trust prompt.
 ## Part 2 — Build and install
 
 ```bash
-./Scripts/mac_build_ios.sh dev        # Development .ipa into Archive/IOS
-./Scripts/mac_build_ios.sh install    # onto the connected iPhone
+./Scripts/mac_build_ios.sh dev        # Development .app into Archive/IOS
+./Scripts/mac_build_ios.sh install    # onto the paired iPhone, by cable or over the network
 # or both:
 ./Scripts/mac_build_ios.sh run
 ```
@@ -191,6 +195,23 @@ Budget an afternoon for the first build and do not interpret its duration as a p
 - **Later builds: single-digit minutes**, and a C++-only change is faster still.
 - **Output: a signed `Archive/IOS/PoolSnorkeler.app`, ~440 MB**, not an `.ipa`. A `-distribution`
   build on the Mac makes an `.xcarchive` instead (see Part 3); `install` takes the `.app` as-is.
+
+### Wireless install
+
+`install` picks the phone out of `xcrun devicectl list devices --json-output` and runs
+
+```bash
+xcrun devicectl device install app --device <identifier> Archive/IOS/PoolSnorkeler.app
+```
+
+which works over the network as well as by cable — a network-paired phone reports
+`transportType: localNetwork`, and the whole ~440 MB `.app` goes over Wi-Fi. Two things to know:
+
+- `tunnelState` usually reads `disconnected` when the phone is asleep. That is not a failure; the
+  install command re-acquires the tunnel itself, which is why the script retries once before giving
+  up. Unlock the phone and keep it on the same network as the Mac.
+- ios-deploy cannot do this. It is only used when devicectl finds no paired iPhone, and then only
+  over USB.
 
 Measured on an M2 (8 GB) with Xcode 26.4: the first full run was ~17 min (C++ 1 min, cook with
 ~3,200 cold Metal shaders 15 min); a rerun with a warm DDC was **3 min 12 s** end to end.
