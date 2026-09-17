@@ -1,0 +1,163 @@
+{
+ "name": "breakaway-cover",
+ "version": 1,
+ "description": "RF has a breakaway up the right. The backs do not watch it: CB and RB follow on the surface and stay within five metres of the puck the whole way, so that if he loses it there is no gap to push through. LB stays home.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "rightLane": {
+   "u": 0.9,
+   "v": 0.8
+  },
+  "home": {
+   "u": 0.15,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.8
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.48,
+    "v": 0.8,
+    "down": true
+   },
+   "CB": {
+    "u": 0.4,
+    "v": 0.6,
+    "down": false
+   },
+   "RB": {
+    "u": 0.4,
+    "v": 0.8,
+    "down": false
+   },
+   "LB": {
+    "u": 0.15,
+    "v": 0.5,
+    "down": false
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "passive",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 31,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "breakaway",
+   "caption": "RF drives up the right; CB and RB follow on the surface, LB stays home",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightLane",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 220
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 220,
+        "side": -150
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "home",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.85"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Breakaway covered all the way",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "drive",
+   "by": 10,
+   "when": "puck.u > 0.8"
+  },
+  {
+   "id": "cb-close",
+   "never": true,
+   "when": "player(CB).dist_to(puck) > 500",
+   "until": "puck.u > 0.8"
+  },
+  {
+   "id": "rb-close",
+   "never": true,
+   "when": "player(RB).dist_to(puck) > 500",
+   "until": "puck.u > 0.8"
+  },
+  {
+   "id": "lb-home",
+   "never": true,
+   "when": "player(LB).u > 0.35",
+   "until": "phase == end"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'breakaway-cover' (SECONN guide). CB and RB follow on the SURFACE with go_to depth 'surface' 2.2 m behind the puck (CB 1.5 m to the inside), which keeps both inside the catalogue's 5 m all the way; measured worst case 4.5 m, at the staged picture itself. LB holds (0.15, 0.5) so the 'lb-home' check (u <= 0.35) cannot be broken. Passive opponents: the coaching point is the backs' discipline, not a contest."
+}

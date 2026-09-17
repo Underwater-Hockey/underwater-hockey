@@ -103,6 +103,9 @@ public:
 		bounce and a decaying wobble, then it tips over flat. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideDistance = 30.5f;
 	/** Height of the single bounce at touchdown (cm). */
+	/** The landing skid stops within this many seconds even when the touchdown was slow (it then simply
+	    skids less far than LandingSlideDistance). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideSeconds = 0.5f;
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingBounceHeight = 5.f;
 	/** Peak side-to-side wobble while it skids on its edge (deg), decaying to nothing by the end. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingWobbleDegrees = 18.f;
@@ -114,6 +117,11 @@ public:
 	/** After a steal, the player the puck was taken FROM may not pick it up again for this long.
 		The thief is never blocked (TransferTo clears the pick-up lock for them). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float StealProtectSeconds = 1.0f;
+	/** Coach mode only (a play is running): a swimmer who has just won the puck cannot have it taken
+	    off them for this long. Both strikers reach a kick-off within 0.15 s of each other, so without
+	    it winning the puck meant holding it for 0.2 s - no coached first touch (a slide back, a curl,
+	    a square pass) was expressible. Match play is untouched. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float CoachCarryGraceSeconds = 0.7f;
 	/** Time taken to roll up onto the edge at the start of a flick. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float FlickRiseTime = 0.15f;
 	/** Time taken to settle flat again once a flick has landed. */
@@ -156,6 +164,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Puck") EPuckMotion GetMotionState() const { return Motion; }
 
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetRestZ() const;
+
+	/** Where the puck will come to rest if nobody touches it: exact for a bump (v^2 / 2a) and for a flick
+	    (launch point + range + landing skid), clamped to the basin like the motion itself; the current
+	    location when it is resting or carried. Coach-mode receivers run to this instead of guessing
+	    from the velocity. */
+	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetPredictedRestLocation() const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckMesh;
 

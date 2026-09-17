@@ -1,0 +1,439 @@
+{
+ "version": 1,
+ "description": "Backs in a seven: the strong-side back on the bottom on the puck, the centre back up between him and the middle of our goal, the weak-side back up in line behind him on the goal itself; when the strong back has had enough the centre back drops into his spot, the weak back goes down into the play behind them, and the strong back comes up into the centre spot.",
+ "team": "any",
+ "formation": "3-3",
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.85
+  },
+  "opponent_carrier": "CF",
+  "opponents": "default",
+  "breath": "real",
+  "referees": 0,
+  "seconds": 36,
+  "seed": 13,
+  "players": {
+   "RB": {
+    "at": {
+     "u": 0.46,
+     "v": 0.85
+    },
+    "down": true
+   },
+   "CB": {
+    "at": {
+     "u": 0.3,
+     "v": 0.7
+    },
+    "down": false
+   },
+   "LB": {
+    "at": {
+     "u": 0.12,
+     "v": 0.58
+    },
+    "down": false
+   }
+  }
+ },
+ "phases": [
+  {
+   "id": "rb_strong",
+   "caption": "RB on the puck; CB and LB up in a line to the goal",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": "default"
+     },
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "puck.u < 0.3",
+      "do": {
+       "go_to": {
+        "u": 0.14,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "when": "puck.v >= 0.5",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 380,
+        "side": -150
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 380,
+        "side": 150
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.01,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "cb_drops",
+     "when": "player(RB).breath < 0.65 or t_in_phase > 7"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 34"
+    }
+   ]
+  },
+  {
+   "id": "cb_drops",
+   "caption": "CB drops into the strong spot, LB goes down behind, RB holds the bottom",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": "default"
+     },
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 170
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.03,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "cb_strong",
+     "when": "player(CB).down"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 34"
+    }
+   ]
+  },
+  {
+   "id": "cb_strong",
+   "caption": "CB is the man on the puck; RB comes up into the centre spot",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": "default"
+     },
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "puck.u < 0.3",
+      "do": {
+       "go_to": {
+        "u": 0.14,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "when": "puck.v >= 0.5",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 380,
+        "side": -150
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 380,
+        "side": 150
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.01,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "rb_drops",
+     "when": "player(CB).breath < 0.65 or t_in_phase > 7"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 34"
+    }
+   ]
+  },
+  {
+   "id": "rb_drops",
+   "caption": "RB drops back into the strong spot, LB goes down behind, CB holds the bottom",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": "default"
+     },
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "puck.u < 0.26",
+      "do": {
+       "go_to": {
+        "u": 0.26,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 170
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.03,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "rb_strong",
+     "when": "player(RB).down"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 34"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "notes": "The relief is ordered so the two backs' times on the bottom overlap: the man coming down has to reach the tile BEFORE the man he relieves is allowed up (the phase only flips on player(X).down), and the weak back dives in behind them for the length of the hand-over, so a back is on the bottom at every tick. The hand-over starts at breath 0.65, not at the low mark, because the relieving back needs about five seconds to cross and dive and the tree's forced ascent at 0.25 beats any script. The diagonal is held by floors rather than by pure offsets - the weak back on the goal itself at u 0.01, the centre back never above... never deeper than u 0.14, the man on the puck never deeper than u 0.26 - because in our own goal area every puck-relative station clamps against the end wall and the line would invert there. The play stops at the whistle: after a goal the bots go to ReturnToWall and no script runs.",
+ "expect": [
+  {
+   "id": "one-down",
+   "never": true,
+   "when": "not (player(RB).down or player(CB).down or player(LB).down)",
+   "until": "t_in_play > 30",
+   "text": "a back is always on the bottom"
+  },
+  {
+   "id": "strong-down",
+   "by": 3,
+   "when": "player(RB).down and player(RB).dist_to(puck) < 350"
+  },
+  {
+   "id": "line",
+   "never": true,
+   "when": "player(LB).u > player(CB).u",
+   "until": "t_in_play > 30",
+   "text": "the weak back stays deeper than the centre back"
+  },
+  {
+   "id": "relief",
+   "by": 30,
+   "when": "player(CB).down and player(RB).surfaced",
+   "text": "the centre back has taken over at least once"
+  }
+ ],
+ "name": "seven-back-cycle"
+}

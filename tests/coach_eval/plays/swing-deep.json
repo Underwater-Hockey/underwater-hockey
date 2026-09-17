@@ -1,0 +1,321 @@
+{
+ "name": "swing-deep",
+ "version": 1,
+ "description": "Deep swing: RW, contained on the right wall, takes two kicks back and passes back-and-out to C; C passes across to FB deep in the middle; FB swims it across and up the left side with LW cutting up ahead of him, and RF stays back near the middle.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "kickBack": {
+   "u": 0.45,
+   "v": 0.9
+  },
+  "cSpot": {
+   "u": 0.44,
+   "v": 0.75
+  },
+  "fbSpot": {
+   "u": 0.36,
+   "v": 0.56
+  },
+  "leftUp": {
+   "u": 0.55,
+   "v": 0.15
+  },
+  "lwCut": {
+   "u": 0.7,
+   "v": 0.12
+  },
+  "rfBack": {
+   "u": 0.42,
+   "v": 0.6
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.55,
+   "v": 0.94
+  },
+  "carrier": "RW",
+  "players": {
+   "RW": {
+    "u": 0.53,
+    "v": 0.94,
+    "down": true
+   },
+   "C": {
+    "u": 0.42,
+    "v": 0.7,
+    "down": true
+   },
+   "FB": {
+    "u": 0.3,
+    "v": 0.45,
+    "down": true
+   },
+   "LW": {
+    "u": 0.45,
+    "v": 0.2,
+    "down": true
+   },
+   "RF": {
+    "u": 0.6,
+    "v": 0.7,
+    "down": true
+   },
+   "LF": {
+    "u": 0.65,
+    "v": 0.4,
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "LB": {
+    "u": 0.6,
+    "v": 0.94,
+    "down": true
+   },
+   "CB": {
+    "u": 0.57,
+    "v": 0.85,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 9,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "back",
+   "caption": "RW kicks back off the wall; C shows back-and-out",
+   "rules": {
+    "RW": [
+     {
+      "when": "me.carrying and t_in_phase > 1.0 and player(C).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "C",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "kickBack",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": "cSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.45,
+        "v": 0.2
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": "rfBack",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "across",
+     "when": "player(C).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "across",
+   "caption": "C across to FB, deep in the middle",
+   "rules": {
+    "C": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "FB",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "go_to": "lwCut",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": "rfBack",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "left",
+     "when": "player(FB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "left",
+   "caption": "FB swims it across and up the left; LW ahead of him",
+   "rules": {
+    "FB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leftUp",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "go_to": "lwCut",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": "rfBack",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.v < 0.22 and t_in_play > 14"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Swung to the left",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "kick-back",
+   "by": 4,
+   "when": "puck.u < 0.5"
+  },
+  {
+   "id": "first",
+   "by": 6,
+   "when": "event.pass_received(C)"
+  },
+  {
+   "id": "second",
+   "by": 10,
+   "when": "event.pass_received(FB)"
+  },
+  {
+   "id": "left-side",
+   "by": 16,
+   "when": "puck.v < 0.3"
+  },
+  {
+   "id": "cover",
+   "never": true,
+   "when": "player(RF).u > puck.u + 0.15",
+   "until": "t_in_play > 14",
+   "text": "one player stays back to defend"
+  }
+ ],
+ "notes": "Static defenders. The three passes are each inside the 3 m coach-mode flick, so C and FB show on the swing line rather than at their starting spots. RF goes back to the middle behind the ball from the start; the cover expectation is checked against the puck's u."
+}

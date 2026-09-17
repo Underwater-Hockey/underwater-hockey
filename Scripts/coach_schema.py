@@ -188,6 +188,8 @@ def _build():
         opponent_players: Optional[Dict[str, PlayerSetup]] = None
         opponent_carrier: Optional[str] = None
         opponent_count: Optional[int] = None
+        opponent_skills: Optional[Dict[str, Dict[str, float]]] = Field(
+            None, description='their position (or "*") -> skill values over the demo profile, e.g. {"CF": {"SwimSpeed": 190}}')
         opponent_start: Optional[str] = Field(None, description='mirror_surface | advantage_line | advantage_taker')
         breath: Optional[str] = Field(None, description='real | generous | off')
         referees: Optional[int] = Field(None, description='0..3')

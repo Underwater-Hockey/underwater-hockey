@@ -1,0 +1,354 @@
+{
+ "name": "advantage-puck-goal-33",
+ "version": 1,
+ "description": "Advantage puck on the edge of their 3 m arc: LB takes it and flicks it straight to CF in the middle of the goal, who puts it in; LF and RF sit on the near and far posts, CB backs up LB and RB stays out on the surface as the safety.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "nearPost": {
+   "u": 0.92,
+   "v": 0.42
+  },
+  "farPost": {
+   "u": 0.92,
+   "v": 0.58
+  },
+  "goalMiddle": {
+   "u": 0.93,
+   "v": 0.5
+  },
+  "safety": {
+   "u": 0.6,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.8,
+   "v": 0.45
+  },
+  "players": {
+   "LB": {
+    "u": 0.78,
+    "v": 0.44,
+    "down": true
+   },
+   "CB": {
+    "u": 0.74,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.92,
+    "v": 0.42,
+    "down": true
+   },
+   "CF": {
+    "u": 0.93,
+    "v": 0.5,
+    "down": true
+   },
+   "RF": {
+    "u": 0.92,
+    "v": 0.58,
+    "down": true
+   },
+   "RB": {
+    "u": 0.6,
+    "v": 0.5,
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "CB": {
+    "u": 0.95,
+    "v": 0.5,
+    "down": true
+   },
+   "*": {
+    "at": {
+     "u": 0.45,
+     "v": 0.5
+    },
+    "down": false
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "take",
+   "caption": "LB takes the advantage puck; the forwards wait on the goal",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "nearPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "farPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "safety",
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "LB": [
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "goalMiddle",
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "flick",
+     "when": "player(LB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "flick",
+   "caption": "LB flicks it straight to CF",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "nearPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "farPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "safety",
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CF",
+       "kind": "flick",
+       "lead": 0
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 150
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "goalMiddle",
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "finish",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "finish",
+   "caption": "CF puts it in",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "nearPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "farPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "safety",
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 160",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.8,
+        "v": 0.45
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "possession",
+   "by": 5,
+   "when": "player(LB).carrying"
+  },
+  {
+   "id": "flick",
+   "by": 8,
+   "when": "event.pass_received(CF)"
+  },
+  {
+   "id": "goal",
+   "by": 14,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "Static opponents: their CB is a cone on the goal line; the other five are parked mid-pool on the surface so none of them sits in front of the goal (an unplaced bot starts on its kick-off wall, which is this goal's end wall)."
+}

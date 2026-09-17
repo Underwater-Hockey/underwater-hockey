@@ -404,12 +404,15 @@ namespace
 		}
 		if (P == TEXT("puck.u_delta_abs") || P == TEXT("puck.v_delta_abs"))
 		{
-			// "never a lateral pass": how far the puck has moved across / up the pitch since the
-			// last pass left a stick. 0 until a pass has been sent.
+			// "never a lateral pass": how far this pass carries the puck across / up the pitch,
+			// measured from where it left the stick. While it is still travelling that is measured to
+			// where it WILL stop, so the question can be asked on the `event.pass_sent` tick itself -
+			// which is the only tick a condition like "pass_sent and v_delta_abs > u_delta_abs" gets to
+			// look, and where both used to read 0 (the reference point is set on that same tick).
 			if (!Scope.Frame || !Agg().bHasPassUV) { return UwhExpr::Value::MakeNumber(0.0); }
 			double U = 0.0;
 			double V = 0.0;
-			Scope.Frame->ToUV(Tick.PuckLoc, U, V);
+			Scope.Frame->ToUV((Tick.Puck && Tick.Puck->IsLoose()) ? Tick.PuckRest : Tick.PuckLoc, U, V);
 			return UwhExpr::Value::MakeNumber(P == TEXT("puck.u_delta_abs")
 				? FMath::Abs(U - Agg().PassU)
 				: FMath::Abs(V - Agg().PassV));
@@ -1730,6 +1733,14 @@ bool UUwhPlaybookSubsystem::IsPendingPasser(const ASnorkelerCharacter* Who) cons
 	return false;
 }
 
+bool UUwhPlaybookSubsystem::IsPassReservedAgainst(const ASnorkelerCharacter* Who) const
+{
+	if (!Who || !bStarted) { return false; }
+	const FTeamState& S = TeamState(Who->GetTeam());
+	return S.bLoaded && !S.bEnded && S.PendingPasser.IsValid() && S.PendingReceiver.IsValid()
+		&& S.PendingReceiver.Get() != Who && S.PlayTime <= S.PendingReceiverUntil;
+}
+
 void UUwhPlaybookSubsystem::NotifyPuckReleased(ASnorkelerCharacter* By, EUwhPuckRelease Kind)
 {
 	if (!bStarted) { return; }
@@ -2040,7 +2051,10 @@ void UwhPlaybookBuildTick(UWorld* World, ASnorkelerGameMode* GM, float DeltaSeco
 		GUwhPlaybookRuntime.bHasLastPuckLoc = true;
 
 		Out.PuckVel = GUwhPlaybookRuntime.PuckVelocity;
-		Out.PuckRest = Out.PuckLoc + Out.PuckVel * UwhPlaybookRestLookahead;
+		// Where it will actually stop while it is travelling (the puck knows its own bump / flick
+		// maths); the velocity lookahead is only the fallback for a puck nobody has released.
+		Out.PuckRest = Puck->IsLoose() ? Puck->GetPredictedRestLocation()
+			: Out.PuckLoc + Out.PuckVel * UwhPlaybookRestLookahead;
 		Out.PuckRest.Z = Out.PuckLoc.Z;
 	}
 

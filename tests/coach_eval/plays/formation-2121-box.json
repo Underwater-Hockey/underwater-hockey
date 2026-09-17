@@ -1,0 +1,306 @@
+{
+ "name": "formation-2121-box",
+ "version": 1,
+ "description": "The 2-1-2-1 box: two forwards ahead of the puck as a pair; C behind the puck in the middle off the wall; the strong-side half back drives the wall and the weak-side half back sits deepest as last man; FB holds the middle behind C, never commits to the wall, and is the swing option; support always behind the puck at 45 degrees.",
+ "team": "any",
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "breath": "real",
+  "referees": 0,
+  "seconds": 42,
+  "seed": 13
+ },
+ "phases": [
+  {
+   "id": "box",
+   "caption": "2-1-2-1: FB holds the middle behind C",
+   "rules": {
+    "FB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "me.breath < 0.75 or (me.surfaced and me.breath < 0.97)",
+      "rules": [
+       {
+        "when": "puck.u < 0.24",
+        "do": {
+         "go_to": {
+          "u": 0.07,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       },
+       {
+        "when": "puck.u < 0.36",
+        "do": {
+         "go_to": {
+          "u": 0.14,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       },
+       {
+        "when": "puck.u < 0.48",
+        "do": {
+         "go_to": {
+          "u": 0.25,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       },
+       {
+        "when": "puck.u < 0.6",
+        "do": {
+         "go_to": {
+          "u": 0.35,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       },
+       {
+        "when": "puck.u < 0.72",
+        "do": {
+         "go_to": {
+          "u": 0.46,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       },
+       {
+        "when": "puck.u < 9",
+        "do": {
+         "go_to": {
+          "u": 0.56,
+          "v": 0.5
+         },
+         "depth": "surface"
+        }
+       }
+      ]
+     },
+     {
+      "when": "puck.u < 0.24",
+      "do": {
+       "hold": {
+        "u": 0.07,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.u < 0.36",
+      "do": {
+       "hold": {
+        "u": 0.14,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.u < 0.48",
+      "do": {
+       "hold": {
+        "u": 0.25,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.u < 0.6",
+      "do": {
+       "hold": {
+        "u": 0.35,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.u < 0.72",
+      "do": {
+       "hold": {
+        "u": 0.46,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.u < 9",
+      "do": {
+       "hold": {
+        "u": 0.56,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_play > 41"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "six-positions",
+   "by": 1,
+   "when": "formation_override.positions == 6",
+   "text": "the override defines all six positions"
+  },
+  {
+   "id": "fb-middle",
+   "never": true,
+   "when": "player(FB).v < 0.25 or player(FB).v > 0.75",
+   "until": "t_in_play > 40"
+  },
+  {
+   "id": "support-behind",
+   "never": true,
+   "when": "teammates_within(puck, 400) == 0 and puck.carrier is teammate",
+   "until": "t_in_play > 40",
+   "text": "the carrier always has support within 4 m"
+  }
+ ],
+ "formation_override": {
+  "base": "custom",
+  "order": [
+   "LF",
+   "RF",
+   "C",
+   "LB",
+   "RB",
+   "FB"
+  ],
+  "positions": {
+   "LF": {
+    "loose": [
+     330,
+     -150
+    ],
+    "team": [
+     300,
+     -180
+    ],
+    "opp": [
+     280,
+     -130
+    ],
+    "class": "Forward"
+   },
+   "RF": {
+    "loose": [
+     360,
+     120
+    ],
+    "team": [
+     330,
+     150
+    ],
+    "opp": [
+     300,
+     110
+    ],
+    "class": "Forward"
+   },
+   "C": {
+    "loose": [
+     -150,
+     -150
+    ],
+    "team": [
+     -180,
+     -170
+    ],
+    "opp": [
+     -170,
+     -130
+    ],
+    "class": "Centre"
+   },
+   "RB": {
+    "loose": [
+     -80,
+     280
+    ],
+    "team": [
+     -100,
+     300
+    ],
+    "opp": [
+     -80,
+     250
+    ],
+    "class": "Wing",
+    "cycles": true
+   },
+   "LB": {
+    "loose": [
+     -600,
+     -250
+    ],
+    "team": [
+     -560,
+     -280
+    ],
+    "opp": [
+     -600,
+     -230
+    ],
+    "class": "Back",
+    "deep_swing": true
+   },
+   "FB": {
+    "loose": [
+     -420,
+     -180
+    ],
+    "team": [
+     -400,
+     -200
+    ],
+    "opp": [
+     -420,
+     -160
+    ],
+    "class": "FullBack",
+    "swing_receiver": true
+   }
+  }
+ },
+ "notes": "No built-in 2-1-2-1 table: a \"custom\" override with all six rows. Roles map onto position names LF RF (forwards) | C | RB = strong-side half back (Side + is always the wall side), LB = weak-side half back, deepest | FB. FB is scripted onto the centre line (v 0.5) a few metres behind the puck and breathes there, so he never commits to the wall."
+}

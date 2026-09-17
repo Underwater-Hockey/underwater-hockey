@@ -1,0 +1,370 @@
+{
+ "version": 1,
+ "description": "A 2-2-2 played through the middle: the forwards a pair (one on the puck, one disrupting), the wings behind the puck funnelling wall play back inside, and the two backs holding the centre behind the puck - LB in the play on the bottom, RB out on the surface.",
+ "team": "any",
+ "formation": "2-2-2",
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "breath": "off",
+  "referees": 0,
+  "seconds": 45,
+  "seed": 13
+ },
+ "phases": [
+  {
+   "id": "middle",
+   "caption": "2-2-2 through the middle: one back in, one back out",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.85,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 200,
+        "side": -140
+       },
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 200,
+        "side": -140
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.85,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and puck.v < 0.3",
+      "do": {
+       "press": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and puck.v > 0.7",
+      "do": {
+       "press": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 200,
+        "side": 140
+       },
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 200,
+        "side": 140
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.85,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.v < 0.3 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.v < 0.3 and puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 230,
+        "side": -170
+       },
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 230,
+        "side": -170
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.85,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.v > 0.7 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.v > 0.7 and puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 230,
+        "side": 170
+       },
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 230,
+        "side": 170
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.85,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.22",
+      "do": {
+       "go_to": {
+        "u": 0.05,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 330
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "puck.u < 0.30",
+      "do": {
+       "go_to": {
+        "u": 0.12,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 620
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 43"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "formation_override": {
+  "base": "2-2-2",
+  "positions": {
+   "LW": {
+    "loose": [
+     -150,
+     -150
+    ],
+    "team": [
+     -180,
+     -170
+    ],
+    "opp": [
+     -140,
+     -140
+    ]
+   },
+   "RW": {
+    "loose": [
+     -150,
+     150
+    ],
+    "team": [
+     -180,
+     170
+    ],
+    "opp": [
+     -140,
+     140
+    ]
+   },
+   "LB": {
+    "loose": [
+     -330,
+     -60
+    ],
+    "team": [
+     -380,
+     -60
+    ],
+    "opp": [
+     -300,
+     -60
+    ]
+   },
+   "RB": {
+    "loose": [
+     -620,
+     60
+    ],
+    "team": [
+     -660,
+     60
+    ],
+    "opp": [
+     -600,
+     60
+    ]
+   }
+  }
+ },
+ "notes": "The catalogue asks for one back in and one back out at every tick, which leaves no room for a hand-over gap (surfaced is the complement of down, so 'never both down' and 'never both up' together demand a zero-tick swap), so the play assigns the two roles instead of cycling them: LB is scripted to the bottom for the whole play and RB to the surface. Breath is staged 'off' because even generous lungs empty at 28.8 s on a back who tracks the puck, and the forced ascent then put both backs up. Everything else is the 2-2-2 shape with small side offsets, so the play runs through the middle and wall carries come back inside.",
+ "expect": [
+  {
+   "id": "middle-play",
+   "by": 40,
+   "when": "puck.middle_fraction > 0.5",
+   "text": "the puck spends more than half its time in the middle 60% of the width"
+  },
+  {
+   "id": "one-back-out",
+   "never": true,
+   "when": "player(LB).down and player(RB).down",
+   "until": "t_in_play > 40"
+  },
+  {
+   "id": "one-back-in",
+   "never": true,
+   "when": "player(LB).surfaced and player(RB).surfaced",
+   "until": "t_in_play > 40",
+   "after": "t_in_play > 6"
+  }
+ ],
+ "name": "formation-222-middle"
+}

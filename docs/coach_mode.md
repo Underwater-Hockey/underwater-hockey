@@ -757,6 +757,92 @@ Two runtime rules came out of it: the passer of a pending pass holds and cannot 
 phase / point / rule names must be identifiers (a hyphen parses as minus). The live `claude`
 provider has still never run.
 
+## Consistency (2026-09-17)
+
+The complaint that started this: *"when running the coach's simulations, objectives are often not met."* They were
+not, and the reason was not the plays. A play was written, run **once**, on one seed, at the harness's fixed 30 Hz
+step, and called good; in the app it runs on a phone's own frame clock, from a different starting draw, and half the
+objectives went red. Measured at the start: of the five example plays, **27 of 60** runs (5 plays x 4 seeds x 3 clocks)
+met every expectation, and two of the five never met theirs at all.
+
+### What "it works" now means
+
+`Scripts/coach_matrix.py` runs every play across **seeds x frame clocks** on one warm `-SimServe` process and prints a
+pass matrix, the per-expectation rates and the report of each failing run:
+
+```bash
+python3 Scripts/coach_matrix.py --examples --seeds 4 --clocks 30,60j,120j      # the shipped plays
+python3 Scripts/coach_matrix.py --catalogue --seeds 3 --clocks 30,60j          # the 47 reference conversions
+python3 Scripts/coach_matrix.py --baseline --seeds 1                           # the same scenarios with no script
+python3 Scripts/coach_matrix.py Saved/Playbook/converted/my-play.json -v --build
+```
+
+A clock of `60j` is 60 Hz with +/-35 % of per-tick jitter (the batch spec's new `step_jitter`), which is what the app's
+frame clock looks like to the game - coach mode in the app deliberately does **not** take the fixed step, because a
+120 Hz phone would otherwise run the play at double speed. `coach_convert.py` verifies the same way (`--seeds 3
+--clocks 30,60j` by default, `coach_matrix.consistency_report` folding the runs into one verdict list), so the
+converter's own loop only calls a play converted when it met every expectation on every run, and each verdict prints
+`(k/6 runs)`.
+
+The bar is deliberately all-or-nothing: the simulator is chaotic (see `docs/sim_harness.md` "Determinism"), so a play
+that passes 4 runs in 6 is a play that will embarrass the coach in front of the group.
+
+### Why the objectives were missed
+
+Every one of these was an engine fault, not a coaching fault:
+
+| # | Fault | Fix |
+|---|---|---|
+| 1 | Coach mode inherited the **match swim speed**, which was cut from 150 to 105 cm/s after device playtesting. Every deadline in the plays and in `tests/coach_eval` was written at 150: a kick-off striker needed 5.3 s to reach a spot the catalogue gives it 4 s to reach. | `UwhPlayApplyDemoSkills` pins 150 cm/s (x1.6 sprint) the way it already pinned the 3 m flick. Coach timing no longer follows match tuning. |
+| 2 | **Passive defenders body-blocked.** A cone on its way to its slot met our carrier head-on, both stopped dead, and the stuck watchdog lifted the carrier off the puck. | Coach-mode body avoidance: cones go round the side running the play, the play goes round anyone in its corridor. Clamped to `CoachBodyAvoidMaxAngle` 45 degrees off the intended line (unclamped it turned the wall swing's finisher through a full circle, carrying the puck back toward our own goal), only for a body inside `CoachBodyCorridor` 110 cm of the line, and faded out over the last metre so it never stops a swimmer reaching the puck. |
+| 3 | **A pass went to the wrong player.** A teammate on the normal tree ran through the lane and picked up a swing meant for the named receiver. | `IsPassReservedAgainst`: while a named pass is on its way, the pick-up refuses every teammate but the receiver (it already refused the passer). |
+| 4 | **The receiver could not collect it.** It chased the puck's *velocity* rather than its stopping place, sprinted past the landing spot and orbited it at its turn radius; a later version aimed the body a stick-length short and stalled 1.6-2.0 m away, because the stick sits ~35 degrees off the body axis. | `PredictPuckRest` asks the puck (`GetPredictedRestLocation`, exact for a bump and for a flick); the chase sprints in, brakes over the last stretch and **holds station** on the spot inside `CoachArriveStopDistance` 80 cm - which is inside ArmReach, so the pick-up fires whichever way the blade points. Holding there is not "stuck". |
+| 5 | **Whoever ticked first took the puck.** On the frame a landed pass became carriable, the pick-up went to the first swimmer to tick, even with a teammate 45 cm away and the defender 100. | The pick-up defers to any eligible swimmer nearer than itself: nearest wins, whatever the tick order. |
+| 6 | **A whole line surfaced at once.** Each bot checked "will enough teammates stay down if I go?" against a head count that did not know the others had already decided to go, in the same frame. | The count ignores teammates who are already on their way up; of a cycling pair of backs the **emptier** goes first; and the last back on the bottom never leaves for a top-up. |
+| 7 | **An aimed pass flew along the blade.** A scripted `pass_to` waited for the body to turn within 15 degrees, which at a strike is time nobody has (0.2 s before the other striker's blade arrives), so "slide it back to CB" slid 150 cm *forward*. | `ReleasePuckWithStickAlong`: a scripted pass travels along the aim. The body still turns to the receiver, so it reads as a pass. |
+| 8 | **A first touch was robbed 0.2 s after it was won.** Both strikers reach a kick-off within 0.15 s of each other, so no coached first touch was expressible. | `CoachCarryGraceSeconds` 0.7 s of possession for a fresh carrier, coach mode only. It also protects a staged carrier at t 0, which is what made the catalogue's "X drives the wall" pictures playable at all. |
+| 9 | **A pass took ~3 s to become collectable**: 1.1 s of flight, up to 1.5 s of landing skid (a soft touchdown decelerated at 26 cm/s^2) and the 0.25 s pick-up lock. | The skid also stops within `LandingSlideSeconds` 0.5 s; it simply skids less far when it lands slowly. |
+| 10 | A slide could **never end**: `SlideSpeed` kept a float epsilon, so the puck stayed `Sliding` - and un-carriable - on the spot for the rest of the run (twice in 1510 runs). | Under 1 cm/s it is stopped. |
+| 11 | **One bad run killed a batch.** A run that could not be staged ended the batch, so every run after it vanished and the caller read it as "nothing passed". A `face: "RF"` that the Python validator accepted and the C++ rejected was enough. | The harness records the run's error and carries on; and a bare position name is a point in C++ too, which is what the Python validator always allowed. |
+| 12 | `setup.opponent_skills` was **documented in M1 and never implemented**. | Implemented in both run-spec builders (`claude_playbook.run_spec_from_play` and `FUwhPlayLoader::BuildRunSpec`) and in the schema. |
+
+Two of these (5, 6) and the puck fixes (9, 10) are not coach-mode-only: they are how the game behaves everywhere.
+The rest are gated on a play being loaded, so match play is untouched.
+
+### What is still a race
+
+Nondeterminism did not go away. Bots now decide from one per-frame snapshot of the puck, which removed the biggest
+source (tick order deciding who reacts first), but two identical runs still diverge after a second or two on
+centimetre-scale differences, and a contested outcome can flip. The honest consequences:
+
+* **A kick-off strike is a coin toss.** Both strikers arrive within 0.15 s of each other and the flick lands in the
+  water their forwards are swimming into. `setup.opponent_skills` is the lever a coach's demo may pull ("their side
+  15 % slower"), and the example play says so in its `notes`; even so it is the least reliable of the five.
+* **A marginal play cannot be measured with 6 runs.** The same file scored 12/16 and 11/16 on two consecutive 16-run
+  checks; 6-run differences of one or two runs mean nothing. Certify with more seeds.
+* Anything phrased as `never ... until t_in_play > 40` over live play is a 40-second promise about an AI that is
+  allowed to make mistakes; those scenarios are converted by scripting the positions the expectation names.
+
+### Retrieval: the converter is shown what already works
+
+The dynamic half of the prompt now carries, besides the coach's words, the **one or two verified reference
+conversions whose own coach instruction is closest to this one** (`coach_convert.related_conversions`, word overlap
+against `tests/coach_eval/scenarios.json`, the play read from `tests/coach_eval/plays/`). The five static examples
+teach the format; a play that already works for "drive the wall and swing it" teaches the shape, the ranges and the
+margins. An `--eval` run never sees its own answer (`exclude_reference`).
+
+### The reference conversions
+
+`tests/coach_eval/plays/<id>.json` is a worked conversion of every one of the 47 catalogue instructions, carrying the
+catalogue's `expect` list verbatim (a test enforces that). They are three things at once: the evidence that the
+descriptions can produce their objectives, the regression suite for the runtime
+(`python3 Scripts/coach_matrix.py --catalogue`), and the bar a live converter is measured against
+(`python3 Scripts/coach_convert.py --eval --provider reference`). `tests/coach_eval/plays/_findings/*.md` record what
+the simulator could not be made to do, with the run files as evidence.
+
+Four catalogue rows were impossible as written and were corrected (the table is in `tests/coach_eval/README.md`);
+nothing else in the catalogue was weakened.
+
 ## In the app (2026-09-16)
 
 Coach mode no longer needs the console, which a Shipping / TestFlight build does not have.

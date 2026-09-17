@@ -182,6 +182,12 @@ public:
 	    window): the puck's pick-up refuses them, so their own tree cannot scoop the pass back. */
 	bool IsPendingPasser(const ASnorkelerCharacter* Who) const;
 
+	/** True while a pass of Who's team to a named receiver is on its way and Who is not that receiver
+	    (the passer included): the pick-up refuses them, so a teammate on the normal tree running
+	    through the lane cannot take a pass the coach gave to somebody else (the wall swing's RF took
+	    LW's swing). Opponents are unaffected - a live defence may still pick a loose pass off. */
+	bool IsPassReservedAgainst(const ASnorkelerCharacter* Who) const;
+
 	// ---- events (bound to APuckActor / ASnorkelerGameMode delegates) -------
 	void NotifyPuckReleased(ASnorkelerCharacter* By, EUwhPuckRelease Kind);
 	void NotifyPuckPickedUp(ASnorkelerCharacter* By);
@@ -193,7 +199,7 @@ public:
 	static FString ValidateJson(const FString& Json);
 
 	/** Seconds after a release within which a pick-up by a teammate counts as a received pass. */
-	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") float PassWindowSeconds = 3.f;
+	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") float PassWindowSeconds = 5.f;
 	/** Demo mode may take the engine onto a fixed 1/60 s step (Coach.Run in PIE). The menu's coach session
 	    turns this off: on a phone the frame rate is the display's, and a fixed step at 120 Hz is double speed. */
 	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") bool bDemoUsesFixedStep = true;

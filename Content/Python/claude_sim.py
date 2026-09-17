@@ -598,8 +598,12 @@ def serve_submit(spec, directory=None):
         except OSError:
             pass
     path = directory + '/' + name + '.spec.json'
-    with open(path, 'w', encoding='utf-8') as f:
+    # Write aside and rename: the server polls every 0.5 s and would otherwise read a half-written
+    # file, reject it as invalid JSON and mark it done, leaving the caller waiting for ever.
+    tmp = directory + '/' + name + '.spec.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(spec, f, indent=1)
+    os.replace(tmp, path)
     P['name'] = name
     P['out'] = spec['out']
     P['spec_path'] = path

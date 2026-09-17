@@ -1,0 +1,425 @@
+{
+ "name": "strike-wall-drive-corridor",
+ "version": 1,
+ "description": "After the strike we move the puck to the right side and take it up the wall: CF turns right off the strike and passes to RF, then RF, RB and CF pass it between them up a two-metre corridor along the right wall, never back into the middle, until we reach their third.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "rfWait": {
+   "u": 0.5,
+   "v": 0.84
+  },
+  "rightWall": {
+   "u": 0.5,
+   "v": 1.0
+  },
+  "wallLine": {
+   "u": 0.62,
+   "v": 0.92
+  },
+  "rbWait": {
+   "u": 0.75,
+   "v": 0.92
+  },
+  "upWall": {
+   "u": 1.0,
+   "v": 0.92
+  },
+  "wallUp": {
+   "u": 0.85,
+   "v": 0.93
+  },
+  "cfWall": {
+   "u": 0.6,
+   "v": 0.78
+  },
+  "lfHold": {
+   "u": 0.5,
+   "v": 0.3
+  },
+  "cbHold": {
+   "u": 0.36,
+   "v": 0.55
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "opponents": "passive",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 15,
+  "seconds": 30
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "CF strikes; RF and RB set off down the right",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "go_to": "puck",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.dist_to(rfWait) > 150",
+      "do": {
+       "go_to": "rfWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfWait",
+       "face": "rightWall"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.dist_to(rbWait) > 150",
+      "do": {
+       "go_to": "rbWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rbWait",
+       "face": "upWall"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "right",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 9"
+    }
+   ]
+  },
+  {
+   "id": "right",
+   "caption": "CF turns right and passes to RF",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and player(RF).dist_to(rfWait) < 90",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "face": "rfWait"
+      }
+     },
+     {
+      "do": {
+       "go_to": "cfWall",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.dist_to(rfWait) > 150",
+      "do": {
+       "go_to": "rfWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfWait",
+       "face": "rightWall"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.dist_to(rbWait) > 150",
+      "do": {
+       "go_to": "rbWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rbWait",
+       "face": "upWall"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "corridor",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "corridor",
+   "caption": "Up the corridor along the right wall: RF on to RB",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying and player(RB).dist_to(rbWait) < 90 and puck.u > 0.55",
+      "do": {
+       "pass_to": "RB",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallLine",
+       "style": "direct"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 220,
+        "side": -30
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": {
+       "hold": "rbWait",
+       "face": "upWall"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfWall",
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "up",
+     "when": "player(RB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "up",
+   "caption": "RB takes it on into their third",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 220,
+        "side": -30
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 60,
+        "side": -170
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbHold",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.8"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "In their third",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "to-right",
+   "by": 8,
+   "when": "puck.v > 0.85"
+  },
+  {
+   "id": "corridor",
+   "never": true,
+   "when": "puck.v < 0.82",
+   "until": "puck.u > 0.66",
+   "text": "the puck stays in the two-metre corridor once it is on the wall",
+   "after": "puck.v > 0.85"
+  },
+  {
+   "id": "their-third",
+   "by": 25,
+   "when": "puck.u > 0.66"
+  },
+  {
+   "id": "passes",
+   "by": 25,
+   "when": "pass_count >= 2"
+  }
+ ],
+ "notes": "Passive opponents, so this is the route rather than a contest. The kick-off runs through the game mode's own Ready and buzzer. CF takes the strike and turns to face RF, who has sprinted out to about 3.4 m right of the spot facing the right wall; the full flick drops at RF's body and his first touch puts the puck by the wall. RF carries a stroke up the corridor and flicks on to RB, waiting 3.4 m further up the wall, and RB takes it into their third. CF runs inside the corridor as its third option."
+}

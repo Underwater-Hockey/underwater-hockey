@@ -64,6 +64,7 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
   "batch": "kickoff_ab",
   "out": "C:/.../Saved/Experiments/sim/kickoff_ab",
   "hz": 30,                 // fixed engine tick rate (game seconds per tick = 1/hz)
+  "step_jitter": 0.0,       // optional: each tick is 1/hz x (1 +/- this), a stand-in for a phone's uneven frame clock
   "sample_hz": 10,          // sampler rate in world time
   "warmup": 1.0,            // world seconds after begin play before the first setup
   "runs": [ <run spec>, ... ]
@@ -156,7 +157,9 @@ With a play loaded the run file also carries the scored expectations and the sub
 
 `progress.json`: `{"batch": .., "total": N, "done": k, "current": "<name>", "wall_seconds": .., "sim_seconds": ..}`;
 `done.json`: same plus `"ok": true` and `"runs": [{"name", "sim_seconds", "wall_seconds", "rows", "expect_pass", "expect_total"}]`
-(the two expectation counts are 0 for a run with no play).
+(the two expectation counts are 0 for a run with no play). A run whose scenario could not be STAGED no longer ends the
+batch: it is logged, its summary carries `"error"` instead of rows, and the batch carries on with the next run. One
+unstageable run used to take every run after it with it, which read back as "nothing passed".
 
 ## Serve mode (`-SimServe=<dir>`)
 
@@ -167,6 +170,10 @@ starts idle. Every 0.5 s of **wall** time it looks in the directory:
 - otherwise the alphabetically first `*.spec.json` is read as a batch spec and run exactly like a command-line
   batch (its own `"out"` is honoured; without one the runs land in `<dir>/<batch name>`), and renamed
   `*.spec.done` when the batch finishes - after it, so a crash mid-batch leaves the spec to be retried.
+
+`claude_sim.serve_submit` writes the spec to `<name>.spec.tmp` and renames it into place, because the server polls
+often enough to read a half-written file, reject it as invalid JSON and mark it done - which left the caller waiting
+for a `done.json` that was never coming.
 
 Why: a fresh process costs ~55 s of boot, which the coach converter's convert -> validate -> run -> score loop
 cannot pay per check; a warm process verifies a play in about 2 s. Python side: `claude_sim.serve(dir)` launches
@@ -220,6 +227,19 @@ Things the Python half needs to know that the contract above leaves open, and th
   releases a forced ascend when the new value is above `RecoveredThreshold`), `USnorkelerMovementComponent::ResetToBottomAt(FVector)`
   (BlueprintCallable), and `Json` + `JsonUtilities` in `PoolSnorkeler.Build.cs`. `bSpectator` is a new UPROPERTY, so the editor
   needs a full rebuild (`setup.bat` / `rebuild_full`), not Live Coding.
+
+## Determinism (measured 2026-09-17, Mac)
+
+Two identical runs of one spec - same seed, same clock, same process - are **not** bit-identical. The first divergence
+used to be within half a second: the bots read the puck's carrier live, so whichever bot ticked first after a pick-up
+reacted a frame before the others, and actor tick order is not stable across the respawns each scenario setup does.
+Bots now decide from one per-frame snapshot of the puck (`SnorkelerAiFrameCarrier`), which pushes the divergence out to
+a second or two, where it comes from centimetre-scale differences in body geometry and contacts. It is enough to flip a
+contested outcome, so:
+
+* a play is judged over several seeds AND frame clocks, never one run (`Scripts/coach_matrix.py`);
+* a play that only just passes will flake - `docs/coach_mode.md` "Consistency" has the margins to build in;
+* an A/B of the AI still needs repeats, exactly as this document already said.
 
 ## Measured (2026-09-12, dev-pc, 8 cores, DebugGame DLL)
 

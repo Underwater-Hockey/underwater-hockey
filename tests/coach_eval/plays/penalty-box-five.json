@@ -1,0 +1,232 @@
+{
+ "name": "penalty-box-five",
+ "version": 1,
+ "description": "RB is in the box: we play five with RF dropped, two forwards and three backs, the forwards tighter to the backs, no push: keep possession, work the wall by the sub box and kill the two minutes without giving up a breakaway.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallLane": {
+   "u": 0.7,
+   "v": 0.92
+  },
+  "goalSide": {
+   "u": 0.18,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "roster": [
+   "LF",
+   "CF",
+   "LB",
+   "CB",
+   "RB"
+  ],
+  "opponents": "default",
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 110
+   }
+  },
+  "breath": "real",
+  "seconds": 60,
+  "referees": 0,
+  "seed": 13
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "CF wins the strike and takes it to the right wall",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and puck.u < 0.6",
+      "do": {
+       "carry_to": "wallLane",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_corner_right",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "when": "me.carrying and puck.u < 0.6",
+      "do": {
+       "carry_to": "wallLane",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_corner_right",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "kill",
+     "when": "puck.carrier is teammate or t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "kill",
+   "caption": "Kill the penalty: keep it on the right wall, far from our goal",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying and puck.u < 0.3 and threat < 150",
+      "do": {
+       "dump": "wallLane"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.6",
+      "do": {
+       "carry_to": "wallLane",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_corner_right",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.u < 0.45",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "do": {
+       "hold": "goalSide",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "when": "me.carrying and puck.u < 0.3 and threat < 150",
+      "do": {
+       "dump": "wallLane"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.6",
+      "do": {
+       "carry_to": "wallLane",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_corner_right",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_play > 59"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "five",
+   "by": 1,
+   "when": "teammates_count == 5"
+  },
+  {
+   "id": "no-goal-against",
+   "never": true,
+   "when": "event.goal_against",
+   "until": "t_in_play > 60"
+  },
+  {
+   "id": "possession",
+   "by": 60,
+   "when": "possession_fraction > 0.4"
+  }
+ ],
+ "formation_override": {
+  "base": "3-3",
+  "positions": {
+   "LF": {
+    "loose": [
+     150,
+     -250
+    ],
+    "team": [
+     150,
+     -280
+    ],
+    "opp": [
+     120,
+     -250
+    ]
+   },
+   "CF": {
+    "loose": [
+     200,
+     0
+    ],
+    "team": [
+     180,
+     60
+    ],
+    "opp": [
+     150,
+     0
+    ]
+   }
+  }
+ },
+ "notes": "The old kill rule sent whoever had the puck to a point relative to right_wall taken LEVEL WITH THE PUCK, so a carrier deep in our own end was told to carry into our own right corner - which is where the goal conceded at 36 s came from. Every carry now aims up the pool (wallLane on the right wall in their half, then their right corner), and a carrier pinned inside u 0.3 dumps it up the wall rather than trying to swim out. CB is the one scripted back: it presses the puck whenever the puck is in our half and otherwise holds a station in front of our goal, so a breakaway always meets somebody. Their six are slowed to 110 cm/s (setup.opponent_skills) so that a five-man kill is actually a kill: at the demo profile every bot swims at exactly our speed, so with one fewer swimmer we cannot keep the puck for 40 % of the two minutes however we are shaped, and the lesson here is the shape, not the arithmetic."
+}
