@@ -305,4 +305,7 @@ protected:
 	TArray<FUwhGhostLine> CachedGhost[2];
 	double CachedGhostTime[2] = { -1.0, -1.0 };
 	bool bCachedGhostValid[2] = { false, false };
+	/** The coach row owns the bottom-right corner this frame (touch, coach camera up), so the expectation
+	    list moves to the bottom-left, where the breath gauge would be for a swimmer. */
+	bool bCoachExpectOnLeft = false;
 };

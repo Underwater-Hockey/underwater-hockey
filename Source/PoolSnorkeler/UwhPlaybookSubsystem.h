@@ -194,6 +194,9 @@ public:
 
 	/** Seconds after a release within which a pick-up by a teammate counts as a received pass. */
 	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") float PassWindowSeconds = 3.f;
+	/** Demo mode may take the engine onto a fixed 1/60 s step (Coach.Run in PIE). The menu's coach session
+	    turns this off: on a phone the frame rate is the display's, and a fixed step at 120 Hz is double speed. */
+	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") bool bDemoUsesFixedStep = true;
 	/** Log every phase transition, rule change and expectation decision under LogSnorkeler. */
 	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") bool bVerboseLog = true;
 

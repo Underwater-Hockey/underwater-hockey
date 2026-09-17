@@ -756,3 +756,37 @@ wrong receiver in the live strike scrum). The converted plays are under `Saved/P
 Two runtime rules came out of it: the passer of a pending pass holds and cannot re-take it, and
 phase / point / rule names must be identifiers (a hyphen parses as minus). The live `claude`
 provider has still never run.
+
+## In the app (2026-09-16)
+
+Coach mode no longer needs the console, which a Shipping / TestFlight build does not have.
+
+* **Home menu → COACH** (sixth game tile, key 8) opens the **PLAYBOOK** page: one tile per `.json` in
+  `Content/Playbook`, titled from the play's `name` ("wall-swing" → WALL SWING) with its `description`
+  underneath (plays are the coach's own text and are not translated). Keys 1-9 pick a play, 0 is back.
+  The list is re-scanned on every visit.
+* **Picking a play** (`ASnorkelerPlayerController::StartCoachPlay`): the play is loaded for White first
+  (a broken file fails before anything is torn down and the page header says so), then
+  `ASnorkelerGameMode::StartSetup(EUwhGameSetup::Coach)` empties the pool, the demo profile goes on
+  **without** the fixed 1/60 s step (`UUwhPlaybookSubsystem::bDemoUsesFixedStep = false`: a 120 Hz phone
+  would otherwise run the play at double speed), `Restart` stages the play's setup (which parks the
+  swimmer as a spectator) and the overhead coach camera is possessed with follow-puck on.
+* **The coach row** (touch, bottom-right, where the swimmer's thumb cluster sits): REPLAY, PLAY / PAUSE
+  (larger), NEXT, SPEED (x1 → x0.5 → x0.25), CAMERA (TOP ↔ FOLLOW). Each acts on the press. PAUSE freezes
+  the world (`SetGamePaused`) as well as the play clock, so the picture really stops; the camera pawn
+  ticks while paused so the coach can still pan and zoom, and a menu opened over a frozen play leaves it
+  frozen when it closes. PLAY on a play that has ended replays it. The left of the screen pans, the right
+  orbits, a second right-hand finger zooms, MENU is unchanged; the expectation list moves to the
+  bottom-left while the row is up. On a desktop the same actions are **P / N / R / X / C**, with a hint
+  line along the bottom. The actions are also `Exec`s: `CoachPlayPause`, `CoachNext`, `CoachReplay`,
+  `CoachCycleSpeed`, `CoachCycleCamera`.
+* **Leaving** (`LeaveCoachMode`, from END GAME or by picking any other game): play unloaded, world
+  unfrozen, swimmer re-possessed and un-parked, the player's saved GAME SPEED re-applied.
+* **Packaging**: `Config/DefaultGame.ini` stages `Content/Playbook` with
+  `+DirectoriesToAlwaysStageAsNonUFS=(Path="Playbook")`; the plays are loose JSON, not cooked assets.
+* **Check**: `CoachSmokeTest [quit]` (dev builds only) walks the whole flow through the real menu and
+  touch handlers and logs `[CoachSmoke] PASS/FAIL` lines plus a screenshot per stage. Under `-nullrhi`
+  there is no viewport, so it opens the menu itself and calls the actions directly instead of
+  hit-testing: `UnrealEditor-Cmd <uproject> /Game/Pool/Maps/PoolLevel -game -nullrhi -nosound -unattended
+  -ExecCmds="CoachSmokeTest quit"` → 0 failures (2026-09-16). A rendered run from a shell on the Mac
+  stalls at Metal init, so the on-screen layout (menu tiles, coach row) has not been seen rendered from here.

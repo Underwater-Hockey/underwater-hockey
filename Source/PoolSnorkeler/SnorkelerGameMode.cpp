@@ -1113,6 +1113,8 @@ void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 	// The player films from the belt camera: a full bots-only line-up on both sides, referees, no benches
 	// (only the human subs, and the human is not in the water).
 	case EUwhGameSetup::CameraRig:   Opponents = CameraRigTeamSize; Teammates = CameraRigTeamSize; Refs = 3; Subs = 0; break;
+	// Nobody: the play's own setup (UUwhPlaybookSubsystem::Restart) spawns the line-up and the referees it asks for.
+	case EUwhGameSetup::Coach:       Opponents = 0; Teammates = 0; Refs = 0; Subs = 0; break;
 	default: break;
 	}
 	SubstitutesPerTeam = Subs;
@@ -1147,9 +1149,10 @@ void ASnorkelerGameMode::PlayMode(const FString& ModeName)
 	else if (Mode == TEXT("3v3") || Mode == TEXT("3"))  { StartSetup(EUwhGameSetup::ThreeVThree); }
 	else if (Mode == TEXT("6v6") || Mode == TEXT("6"))  { StartSetup(EUwhGameSetup::SixVSix); }
 	else if (Mode.StartsWith(TEXT("cam")) || Mode == TEXT("rig")) { StartSetup(EUwhGameSetup::CameraRig); }
+	else if (Mode.StartsWith(TEXT("coach")))            { StartSetup(EUwhGameSetup::Coach); }
 	else
 	{
-		UE_LOG(LogSnorkeler, Warning, TEXT("PlayMode: unknown mode '%s' (free, 1v1, 3v3, 6v6, camera)"), *ModeName);
+		UE_LOG(LogSnorkeler, Warning, TEXT("PlayMode: unknown mode '%s' (free, 1v1, 3v3, 6v6, camera, coach)"), *ModeName);
 	}
 }
 

@@ -210,6 +210,27 @@ enum class ESnorkelerText : uint16
 	/** Desktop key hints under the rig HUD when the touch controls are off. */
 	HudRigKeyHints,
 
+	// ---- coach mode (docs/coach_mode.md "In the app") ---------------------------------------------
+	/** The home page's COACH tile, its detail and the caption where a game tile has its team pips. */
+	SetupCoach,
+	HomeCoachDetail,
+	HomeCoachCaption,
+	/** The PLAYBOOK page: title, the header note, and what it says when no play could be found / started. */
+	CoachPageTitle,
+	CoachPageNote,
+	CoachNoPlays,
+	CoachPlayFailed,
+	/** The coach touch buttons (and the words the HUD draws on them). */
+	TouchCoachPlay,
+	TouchCoachPause,
+	TouchCoachNext,
+	TouchCoachReplay,
+	TouchCoachSpeed,
+	TouchCoachCamTop,
+	TouchCoachCamFollow,
+	/** Desktop key hints while the coach camera is up and the touch controls are off. */
+	HudCoachKeyHints,
+
 	Count,
 };
 
