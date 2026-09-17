@@ -259,6 +259,12 @@ verify_archive() {
 
 cmd_dist() {
     preflight_build
+    # The icon set and launch screen go into the archive: refuse to build with a broken one
+    # (Scripts/gen_store_assets.py check --build; regenerate with `icon` / `launch`).
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$SCRIPT_DIR/gen_store_assets.py" check --build \
+            || die "App icon / launch screen check failed - run: python3 Scripts/gen_store_assets.py icon  (then: launch)"
+    fi
     local version xcarchive
     version="$(grep -m1 '^VersionInfo=' "$PROJECT_ROOT/Config/DefaultEngine.ini" | cut -d= -f2 | tr -d '[:space:]')"
     xcarchive="$ARCHIVE_DIR/PoolSnorkeler-${version:-0}-$(date +%Y%m%d-%H%M).xcarchive"

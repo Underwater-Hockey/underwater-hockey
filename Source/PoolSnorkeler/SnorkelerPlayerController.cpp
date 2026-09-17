@@ -10,6 +10,13 @@
 #include "SnorkelerSettings.h"
 #include "CoachCameraPawn.h"
 #include "UwhPlaybookSubsystem.h"
+#include "PuckActor.h"
+#include "SimHarness.h"
+#include "SnorkelerMovementComponent.h"
+#include "EngineUtils.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformTime.h"
+#include "TimerManager.h"
 #include "GameFramework/GameModeBase.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
@@ -144,6 +151,23 @@ void ASnorkelerPlayerController::BeginPlay()
 	{
 		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 	}
+#if !UE_BUILD_SHIPPING
+	// Store-screenshot automation (docs/app_store_assets.md 5.2): a one-line trigger file dropped
+	// into the app's Saved dir runs one PhotoMode shot a few seconds after launch, then is deleted.
+	{
+		const FString TriggerPath = FPaths::ProjectSavedDir() / TEXT("photoshot.txt");
+		FString Trigger;
+		if (IsLocalController() && FFileHelper::LoadFileToString(Trigger, *TriggerPath))
+		{
+			IFileManager::Get().Delete(*TriggerPath);
+			Trigger = Trigger.TrimStartAndEnd();
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] trigger file: '%s'"), *Trigger);
+			FTimerHandle TriggerTimer;
+			GetWorldTimerManager().SetTimer(TriggerTimer,
+				FTimerDelegate::CreateWeakLambda(this, [this, Trigger]() { PhotoMode(Trigger); }), 3.0f, false);
+		}
+	}
+#endif
 }
 
 void ASnorkelerPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -2118,6 +2142,297 @@ void ASnorkelerPlayerController::SetMenuPause(bool bPause)
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Photo mode (docs/app_store_assets.md 5.2): repeatable store-screenshot moments, dev builds only
+// ---------------------------------------------------------------------------
+namespace
+{
+	void SnorkelerSetCVarInt(const TCHAR* Name, int32 Value)
+	{
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			Var->Set(Value, ECVF_SetByConsole);
+		}
+	}
+
+#if !UE_BUILD_SHIPPING
+	struct FSnorkelerPhotoShot
+	{
+		const TCHAR* Name;
+		EUwhGameSetup Setup;
+		const TCHAR* VenueName;
+		/** USimScenarioLibrary spec (bots, place, puck, referees), or empty for the setup as it is. */
+		const TCHAR* Spec;
+		bool bPlaceHuman;
+		FVector HumanAt;
+		float HumanYaw;
+		bool bHumanDown;
+		bool bCarry;
+		bool bFirstPerson;
+		/** Control pitch (deg) after placing: negative looks down. */
+		float Pitch;
+		/** Control yaw relative to the body's yaw: the boom camera then sees the swimmer three-quarter on. */
+		float ViewYawOffset;
+		float Speed;
+		/** The auto script: "<real seconds>:<descend|release|flick|bump|shot> ...". */
+		const TCHAR* Script;
+		const TCHAR* Hint;
+	};
+
+	// White attacks EAST (goal line X 3750, trough X 3750..3786); the court is X 1250..3750, Y 500..2000.
+	// Surface capsule Z = water -10 - SurfaceFloatDepth 55; bottom capsule Z = -260 (the 40 cm swim capsule on the tile).
+	const FSnorkelerPhotoShot GSnorkelerPhotoShots[] =
+	{
+		{ TEXT("dive"), EUwhGameSetup::FreeSwim, TEXT("outdoor"), TEXT(""),
+		  true, FVector(2150.0, 1250.0, -65.0), 0.f, false, false, false, -22.f, 38.f, 0.25f,
+		  TEXT("0.5:descend 1.6:shot 2.4:shot 3.2:shot 4.2:shot 5.2:shot 5.3:release"),
+		  TEXT("hold DIVE; capture on the way down with the puck in view below") },
+		{ TEXT("mask"), EUwhGameSetup::OneVOne, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1375}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2760,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2460,1250]}"),
+		  true, FVector(2400.0, 1250.0, -260.0), 0.f, true, true, true, -22.f, 0.f, 0.5f,
+		  TEXT("1.2:shot 2.0:shot 2.8:shot 3.6:shot"),
+		  TEXT("first person, puck on the stick, the opponent ahead; capture at once") },
+		{ TEXT("flick"), EUwhGameSetup::ThreeVThree, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1250},{\"team\":\"Black\",\"y\":625},{\"team\":\"Black\",\"y\":1875},")
+		  TEXT("{\"team\":\"White\",\"y\":800},{\"team\":\"White\",\"y\":1900}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2560,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2320,1250]}"),
+		  true, FVector(2260.0, 1250.0, -260.0), 0.f, true, true, true, -14.f, 0.f, 0.25f,
+		  TEXT("0.8:flick 1.0:shot 1.3:shot 1.6:shot 1.9:shot 2.2:shot 2.6:shot"),
+		  TEXT("mask view: a full flick from the script lifts the puck over the defender ahead") },
+		{ TEXT("flick2"), EUwhGameSetup::ThreeVThree, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1250},{\"team\":\"Black\",\"y\":625},{\"team\":\"Black\",\"y\":1875},")
+		  TEXT("{\"team\":\"White\",\"y\":800},{\"team\":\"White\",\"y\":1900}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2400,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2320,1250]}"),
+		  true, FVector(2260.0, 1250.0, -260.0), 0.f, true, true, false, -8.f, 80.f, 0.25f,
+		  TEXT("0.8:flick 1.2:shot 1.6:shot 2.0:shot 2.5:shot 3.0:shot"),
+		  TEXT("side view of the same flick, the arc in profile over the defender") },
+		{ TEXT("six"), EUwhGameSetup::SixVSix, TEXT("outdoor"), TEXT(""),
+		  true, FVector(2130.0, 1250.0, -260.0), 0.f, true, true, false, -14.f, 40.f, 0.5f,
+		  TEXT("14:shot 17:shot 20:shot 23:shot 26:shot"),
+		  TEXT("on the bottom with the puck; the kickoff scrum forms on the human") },
+		{ TEXT("goal"), EUwhGameSetup::OneVOne, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1375}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":1600,\"y\":1250,\"z\":-65,\"yaw\":0,\"down\":false}],\"puck\":[3660,1250]}"),
+		  true, FVector(3600.0, 1250.0, -260.0), 0.f, true, true, true, -16.f, 0.f, 0.5f,
+		  TEXT("0.6:bump 1.2:shot 1.5:shot 1.8:shot 2.2:shot 2.8:shot 3.5:shot"),
+		  TEXT("mask view: the script bumps the puck into the trough; capture the GOAL banner with the goal ahead") },
+		{ TEXT("venues"), EUwhGameSetup::FreeSwim, TEXT("beach"), TEXT(""),
+		  true, FVector(2500.0, 1950.0, -65.0), -90.f, false, false, false, -12.f, 25.f, 1.0f,
+		  TEXT("1.5:shot 2.5:shot"),
+		  TEXT("at the surface facing south: palms, parasols and the sea; capture at once") },
+		{ TEXT("player"), EUwhGameSetup::FreeSwim, nullptr, TEXT(""),
+		  false, FVector::ZeroVector, 0.f, false, false, false, 0.f, 0.f, 1.0f,
+		  TEXT("1.5:shot"),
+		  TEXT("the PLAYER page is open; capture at once") },
+		{ TEXT("setup"), EUwhGameSetup::FreeSwim, nullptr, TEXT(""),
+		  false, FVector::ZeroVector, 0.f, false, false, false, 0.f, 0.f, 1.0f,
+		  TEXT("1.5:shot"),
+		  TEXT("the home menu is open; capture at once") },
+	};
+#endif
+}
+
+void ASnorkelerPlayerController::PhotoMode(const FString& ShotName)
+{
+#if UE_BUILD_SHIPPING
+	UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode: development builds only"));
+#else
+	// "<shot> [auto] [scale=<content scale factor>]"
+	TArray<FString> Tokens;
+	ShotName.TrimStartAndEnd().ToLower().ParseIntoArrayWS(Tokens);
+	const FString Shot = Tokens.Num() > 0 ? Tokens[0] : FString();
+	bool bAuto = false;
+	float ContentScale = 0.f;
+	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
+	{
+		if (Tokens[Index] == TEXT("auto")) { bAuto = true; }
+		else if (Tokens[Index].StartsWith(TEXT("scale="))) { ContentScale = FCString::Atof(*Tokens[Index].Mid(6)); }
+	}
+
+	if (Shot.IsEmpty() || Shot == TEXT("list") || Shot == TEXT("help"))
+	{
+		for (const FSnorkelerPhotoShot& S : GSnorkelerPhotoShots)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s: %s"), S.Name, S.Hint);
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode <shot> auto [scale=3.28]: the shot's own script acts and captures; PhotoMode off: speed x1, crosshairs back, HUD shown"));
+		return;
+	}
+	if (Shot == TEXT("off"))
+	{
+		PhotoAutoSteps.Empty();
+		bPhotoSession = false;
+		bPhotoHoldHuman = false;
+		USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, false);
+		SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 1);
+		SnorkelerSetCVarInt(TEXT("snorkeler.HudHide"), 0);
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode: off"));
+		return;
+	}
+	const FSnorkelerPhotoShot* Found = nullptr;
+	for (const FSnorkelerPhotoShot& S : GSnorkelerPhotoShots)
+	{
+		if (Shot == FString(S.Name).ToLower()) { Found = &S; break; }
+	}
+	if (!Found)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode: unknown shot '%s' - PhotoMode list"), *ShotName);
+		return;
+	}
+	UWorld* World = GetWorld();
+	ASnorkelerGameMode* GM = World ? Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(World)) : nullptr;
+	if (!GM)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode: no game mode"));
+		return;
+	}
+
+	// Store screenshots show the game as it is played: the touch overlay stays, its debug crosshairs go.
+	SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 0);
+	SnorkelerSetCVarInt(TEXT("snorkeler.HudHide"), 0);
+	bPhotoSession = true;
+	// The engine's own on-screen warnings (the mobile sky-atmosphere notice among them) would sit in every frame.
+	ConsoleCommand(TEXT("DisableAllScreenMessages"));
+	if (ContentScale > 0.f)
+	{
+		// The phone renders at r.MobileContentScaleFactor 2 (1748 x 804 on a 16 Pro); the store wants
+		// 2868 x 1320. 3.28 x the 874-point width is exactly that, and a still does not care about fps.
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MobileContentScaleFactor")))
+		{
+			Var->Set(ContentScale, ECVF_SetByConsole);
+		}
+	}
+	if (Found->VenueName) { Venue(Found->VenueName); }
+
+	PhotoAutoSteps.Empty();
+	auto ArmScript = [this, Found, bAuto]()
+	{
+		if (!bAuto) { return; }
+		TArray<FString> Steps;
+		FString(Found->Script).ParseIntoArrayWS(Steps);
+		for (const FString& Step : Steps)
+		{
+			FString At, Action;
+			if (Step.Split(TEXT(":"), &At, &Action))
+			{
+				PhotoAutoSteps.Emplace(FCString::Atod(*At), Action.ToLower());
+			}
+		}
+		PhotoAutoSteps.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key < B.Key; });
+		PhotoAutoStart = FPlatformTime::Seconds();
+		PhotoAutoNext = 0;
+		PhotoAutoShot = Found->Name;
+		bPhotoHoldHuman = Found->bPlaceHuman;
+		UE_LOG(LogSnorkeler, Log, TEXT("[Photo] auto %s: %d steps"), Found->Name, PhotoAutoSteps.Num());
+	};
+
+	// The two menu shots: no game change, just the page.
+	if (Shot == TEXT("player") || Shot == TEXT("setup"))
+	{
+		bMenuRequested = true;
+		UpdateMenuState();
+		MenuState.Page = (Shot == TEXT("player")) ? ESnorkelerMenuPage::Player : ESnorkelerMenuPage::Main;
+		UpdateMenuState();
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s: %s"), Found->Name, Found->Hint);
+		ArmScript();
+		return;
+	}
+
+	GM->StartSetup(Found->Setup);
+	if (MenuState.bOpen) { CloseMenu(); }
+	if (Found->Spec && *Found->Spec)
+	{
+		FString Error;
+		if (!USimScenarioLibrary::SetupScenario(this, Found->Spec, Error))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode %s: scenario failed: %s"), Found->Name, *Error);
+		}
+	}
+
+	ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(GetPawn());
+	TActorIterator<APuckActor> PuckIt(World);
+	APuckActor* Puck = PuckIt ? *PuckIt : nullptr;
+	if (Human && Found->bPlaceHuman)
+	{
+		Human->SetAutoPilot(false);
+		if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
+		{
+			if (Found->bHumanDown) { MC->ResetToBottomAt(Found->HumanAt); }
+			else                   { MC->ResetToSurfaceAt(Found->HumanAt); }
+		}
+		else
+		{
+			Human->SetActorLocation(Found->HumanAt, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		Human->SetActorRotation(FRotator(0.f, Found->HumanYaw, 0.f));
+		SetControlRotation(FRotator(Found->Pitch, Found->HumanYaw + Found->ViewYawOffset, 0.f));
+		if (Puck && Found->bCarry)
+		{
+			// The spec re-spotted the puck just ahead of the stick; hand it over now. TransferTo is the
+			// steal path and can refuse (play not live yet, a lock-out); then set both sides directly,
+			// exactly what a pick-up does.
+			bool bTaken = Puck->TransferTo(Human);
+			if (!bTaken)
+			{
+				Puck->SetCarrier(Human);
+				Human->CarriedPuck = Puck;
+				bTaken = Puck->GetCarrier() == Human;
+			}
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] puck handed to the human: %s"), bTaken ? TEXT("yes") : TEXT("no"));
+		}
+		if (Puck && Shot == TEXT("dive"))
+		{
+			Puck->ResetTo(FVector(2500.0, 1250.0, -298.5));
+		}
+	}
+	if (Human)
+	{
+		Human->SetFirstPerson(Found->bFirstPerson);
+	}
+	USnorkelerPlayerProfile::SetGameSpeed(this, Found->Speed, false);
+	UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s (speed x%.2f): %s"), Found->Name, Found->Speed, Found->Hint);
+	ArmScript();
+#endif
+}
+
+void ASnorkelerPlayerController::TickPhotoAuto()
+{
+#if !UE_BUILD_SHIPPING
+	if (PhotoAutoNext >= PhotoAutoSteps.Num()) { return; }
+	if (bPhotoHoldHuman)
+	{
+		// A goal or a dead ball puts the human on auto-pilot (swim back to the wall); the shot wants it
+		// where it was placed, looking where it was pointed.
+		if (ASnorkelerCharacter* Held = Cast<ASnorkelerCharacter>(GetPawn())) { Held->SetAutoPilot(false); }
+	}
+	const double Elapsed = FPlatformTime::Seconds() - PhotoAutoStart;
+	while (PhotoAutoNext < PhotoAutoSteps.Num() && PhotoAutoSteps[PhotoAutoNext].Key <= Elapsed)
+	{
+		const FString Action = PhotoAutoSteps[PhotoAutoNext].Value;
+		const int32 StepIndex = PhotoAutoNext++;
+		ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(GetPawn());
+		USnorkelerMovementComponent* MC = Human ? Human->GetSnorkelerMovement() : nullptr;
+		if (Action == TEXT("descend") && MC)      { MC->SetDescendHeld(true); }
+		else if (Action == TEXT("release") && MC) { MC->SetDescendHeld(false); }
+		else if (Action == TEXT("flick") && Human) { Human->ReleasePuckWithStick(true, 1.f); }
+		else if (Action == TEXT("bump") && Human)  { Human->ReleasePuckWithStick(false); }
+		else if (Action == TEXT("shot"))
+		{
+			const FString Name = FString::Printf(TEXT("photo_%s_%d"), *PhotoAutoShot, StepIndex);
+			FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] shot %s at %.1f s -> %s"), *Name, Elapsed, *FPaths::ScreenShotDir());
+			// One capture per frame: the next step waits for the following tick.
+			break;
+		}
+	}
+	if (PhotoAutoNext >= PhotoAutoSteps.Num())
+	{
+		UE_LOG(LogSnorkeler, Log, TEXT("[Photo] auto %s done"), *PhotoAutoShot);
+	}
+#endif
+}
+
 void ASnorkelerPlayerController::EndGameNow()
 {
 	EndGameArmedUntil = 0.0;
@@ -3021,6 +3336,9 @@ void ASnorkelerPlayerController::OnMenuMouseClick()
 
 void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 {
+#if !UE_BUILD_SHIPPING
+	TickPhotoAuto();
+#endif
 	// The cvar is polled rather than watched so `snorkeler.TouchControls 1` takes effect live in PIE.
 	RefreshEnabled();
 	UpdateMenuState();

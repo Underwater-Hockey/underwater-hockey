@@ -106,6 +106,9 @@ gives **4+**.
 
 ## Screenshots
 
+The full plan for making these (icon, launch screen, shot list, compositor, preview video) is
+[`app_store_assets.md`](app_store_assets.md).
+
 - Required: **6.9-inch iPhone** set (e.g. iPhone 16 Pro Max / 17 Pro Max): **2868 × 1320 px
   landscape** (or 1320 × 2868 portrait). 1 to 10 images. Larger sets are scaled down for smaller
   devices, so this one set is enough.
@@ -114,9 +117,10 @@ gives **4+**.
 - Suggested shots: diving from the surface; carrying the puck along the bottom in first person; a
   flick over a defender; a 6 v 6 scrum with referees; the goal signal and scoreboard; the beach and
   indoor venues; the setup menu.
-- Capture on a 6.9-inch iPhone (side button + volume up), or in the iOS Simulator (File → Save
-  Screen, which saves at native resolution). Turn off `snorkeler.TouchDebug` first in a Development
-  build, or capture from the Shipping / TestFlight build.
+- Capture on the iPhone (side button + volume up) from a Development build after `PhotoMode <shot>`
+  in the on-device console (it stages the moment and turns `snorkeler.TouchDebug` off), then compose
+  the 6.9-inch set with `python3 Scripts/gen_store_assets.py shots`. There is no iOS Simulator build
+  with this engine install, and engine screenshots (`HighResShot`) drop the HUD.
 
 ## App Review information
 
