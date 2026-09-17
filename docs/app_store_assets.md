@@ -365,6 +365,17 @@ the 8 cm puck read too small), six (the
 kickoff scrum on the human), goal (mask view, GOAL banner, 1:0), venues (beach at the surface with
 the new sky), player, setup.
 
+### App Store Connect (2026-09-16, evening)
+
+Filled through Claude in Chrome: promotional text, description, keywords, copyright, review notes,
+contact name / email, manual release; App Information (subtitle, Games > Sports / Simulation,
+secondary Sports, content rights, age rating 4+); App Privacy published as Data Not Collected with
+the policy URL; the eight 6.9-inch screenshots uploaded in order through the Media Manager (the
+version page itself only shows the 6.5-inch slot). Support URL `https://underwater-hockey.vercel.app/support`,
+marketing URL the page root. Left for Cody: the review contact **phone number** (the version page
+will not save without it), **pricing and availability**, and a **new build** (the five builds
+listed are older than today's sky fix and legal rows; `mac_build_ios.sh dist` then `upload`).
+
 ### Still to do
 
 1. Review `Store/out/en/6.9` at full size; swap picks in `Store/picks.json` and re-run `shots`.

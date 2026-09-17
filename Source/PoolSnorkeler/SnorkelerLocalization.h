@@ -143,6 +143,9 @@ enum class ESnorkelerText : uint16
 	SignalPipeDetail,
 	HudSignalStart,
 	HudSignalStop,
+	/** Home menu: the two legal links (Privacy Policy, Terms of Use), which open the web page in Safari. */
+	HomePrivacy,
+	HomeTerms,
 
 	// ---- LANGUAGE page --------------------------------------------------------------------------
 	LanguageKeys,

@@ -291,6 +291,9 @@ protected:
 	float SafeAreaTop = 0.f;
 	float SafeAreaRight = 0.f;
 	float SafeAreaBottom = 0.f;
+	/** The whole viewport in pixels (the canvas's own SizeX / SizeY shrink with the safe zone). */
+	float ViewportFullX = 0.f;
+	float ViewportFullY = 0.f;
 	/** Where this frame's canvas origin sits in viewport pixels. UGameViewportClient wraps every HUD in
 	    UCanvas::ApplySafeZoneTransform, so on a phone the canvas starts at the safe-area inset, not at
 	    (0, 0). Everything handed over in viewport pixels (touch overlay, menu) subtracts this to draw. */
