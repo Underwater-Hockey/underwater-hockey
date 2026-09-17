@@ -35,6 +35,13 @@ enum class ESnorkelerTouchButton : uint8
 	Menu    UMETA(DisplayName = "MENU (game setup)"),
 	/** CAMERA RIG only (docs/camera_rig.md): takes STICK's spot; DIVE / RISE / STICK / VIEW get radius 0. */
 	Auto    UMETA(DisplayName = "AUTO (track the puck)"),
+	/** Coach camera only (docs/coach_mode.md "In the app"): a row along the bottom-right; the swimmer's
+	    DIVE / RISE / STICK / VIEW get radius 0 while it is up. Each is an action on press, not a held control. */
+	CoachReplay  UMETA(DisplayName = "REPLAY (stage the play again)"),
+	CoachPlay    UMETA(DisplayName = "PLAY / PAUSE"),
+	CoachNext    UMETA(DisplayName = "NEXT (step to the next phase)"),
+	CoachSpeed   UMETA(DisplayName = "SPEED (x1 / x0.5 / x0.25)"),
+	CoachCamera  UMETA(DisplayName = "CAMERA (top / follow)"),
 	Count   UMETA(Hidden),
 };
 
@@ -65,6 +72,8 @@ enum class ESnorkelerMenuPage : uint8
 	Player,
 	/** LANGUAGE, under GAME SETTINGS: one tile per language (docs/localization.md); BACK returns to GAME SETTINGS. */
 	Language,
+	/** PLAYBOOK, from the COACH tile: one tile per play in Content/Playbook (docs/coach_mode.md "In the app"). */
+	Coach,
 };
 
 /** FSnorkelerMenuItem::Action values. 0..4 are EUwhGameSetup values; everything else is listed here.
@@ -98,6 +107,11 @@ enum ESnorkelerMenuAction : int32
 	/** GAME SETTINGS: toggles the underwater signal between the electronic buzzer and the deck
 	    referee's pipe (docs/signals.md). There are only two, so the row is a toggle, not a page. */
 	SnorkelerMenuAction_Signal = 360,
+	/** Home page: the COACH tile, which opens the PLAYBOOK page. */
+	SnorkelerMenuAction_OpenCoach = 105,
+	/** PLAYBOOK: SnorkelerMenuAction_PlayFirst + index into the scanned play list (400 .. 499). */
+	SnorkelerMenuAction_PlayFirst = 400,
+	SnorkelerMenuAction_PlayLast = 499,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -305,6 +319,16 @@ struct FSnorkelerTouchState
 	/** The zoom at the top of the track (FSnorkelerRigStatus::MaxZoom), for the "3x" end label. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch|Camera rig") float MaxZoom = 3.f;
 
+	// ---- coach camera (docs/coach_mode.md "In the app") ------------------------------
+	/** The coach camera is possessed: the HUD draws the coach row instead of the swimmer's cluster. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Coach") bool bCoachControls = false;
+	/** The play is moving (started, not paused, not over), so the middle button offers PAUSE. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Coach") bool bCoachRunning = false;
+	/** Play speed, for the SPEED button's "x0.5". */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Coach") float CoachSpeed = 1.f;
+	/** The camera is in Follow (else Overhead), for the CAMERA button's word. */
+	UPROPERTY(BlueprintReadOnly, Category = "Touch|Coach") bool bCoachFollowCam = false;
+
 	/** Viewport pixels per 1280x720 reference pixel. Only the look drag and the flick-aim dead zone are
 	    still measured in these, so the look feel is unchanged. */
 	UPROPERTY(BlueprintReadOnly, Category = "Touch") float UiScale = 1.f;
@@ -375,6 +399,15 @@ struct FSnorkelerTouchPoint
 	bool bReleasePending = false;
 };
 
+/** One play on the PLAYBOOK page. File is the name under Content/Playbook, as LoadPlayFromFile takes it.
+    File scope and unreflected, like FSnorkelerTouchPoint. */
+struct FSnorkelerCoachPlayEntry
+{
+	FString File;
+	FString Title;
+	FString Description;
+};
+
 /**
  * Player controller with the touch control scheme. Set as ASnorkelerGameMode's PlayerControllerClass.
  *
@@ -434,6 +467,28 @@ public:
 	UFUNCTION(Exec) void Language(const FString& LanguageName);
 	/** Console: `GameSpeed 0.5` (or `x0.5`): slow motion down to 0.25, up to 1.5, 1 is normal. Saved. */
 	UFUNCTION(Exec) void GameSpeed(const FString& SpeedText);
+	/** Console, Development builds only (docs/app_store_assets.md 5.2): `PhotoMode dive|mask|flick|six|goal|venues|player|setup`
+	    stages one store-screenshot moment - game setup, venue, a scenario through USimScenarioLibrary
+	    (bots placed, the puck on the human's stick), the human's spot and view, slow motion - and
+	    switches the touch crosshairs off; `PhotoMode off` restores speed x1 and the crosshairs;
+	    `PhotoMode list` prints the shots. Presentation only; a no-op in Shipping. */
+	UFUNCTION(Exec) void PhotoMode(const FString& ShotName);
+	/** PhotoMode's automated variant (`PhotoMode dive auto [scale=3.28]`, or the same text in
+	    `<Saved>/photoshot.txt` at launch): after staging, a per-shot script performs the action
+	    (dive, flick, bump) and takes HUD-inclusive engine screenshots at real-time offsets into
+	    Saved/Screenshots/<Platform>/photo_<shot>_<n>.png, so a shot can be taken and pulled off a
+	    phone from the Mac without touching it. Development builds only. */
+	void TickPhotoAuto();
+	/** True from a PhotoMode shot until `PhotoMode off`: the HUD then skips the SLOW MOTION caption, the
+	    signal caption and the fading PLAY! banner, which would sit in every store screenshot. */
+	bool IsPhotoSession() const { return bPhotoSession; }
+	bool bPhotoSession = false;
+	/** While a shot script runs: keep the human off auto-pilot (a goal would otherwise send it to the wall). */
+	bool bPhotoHoldHuman = false;
+	TArray<TPair<double, FString>> PhotoAutoSteps;
+	double PhotoAutoStart = 0.0;
+	int32 PhotoAutoNext = 0;
+	FString PhotoAutoShot;
 	/** Console: `EndGame` - END GAME without the confirmation tap. */
 	UFUNCTION(Exec) void EndGame();
 	/** This world's ASnorkelerVenue, spawned on first use. Null in a render-less process. */
@@ -470,6 +525,23 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Coach|Camera") ACoachCameraPawn* GetCoachCamera() const { return CoachCamera; }
 	/** The coach camera is the possessed pawn right now (so the HUD can swap its overlay). */
 	UFUNCTION(BlueprintPure, Category = "Coach|Camera") bool IsCoachCameraActive() const;
+
+	/** The menu's coach session (docs/coach_mode.md "In the app"): the COACH setup, the play loaded for
+	    White and staged, the coach camera overhead. False (menu left open with the reason) if it fails. */
+	bool StartCoachPlay(int32 PlayIndex);
+	/** Ends a coach session started from the menu: play unloaded, world unfrozen, swimmer handed back and
+	    un-parked, the saved GAME SPEED re-applied. A no-op when none is running. */
+	void LeaveCoachMode();
+	/** The coach row's actions, shared by the touch buttons and the desktop keys. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachPlayPause();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachNext();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachReplay();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachCycleSpeed();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachCycleCamera();
+	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
+	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
+	    screenshot per stage. `CoachSmokeTest quit` exits when done. Used to check the flow on a desktop. */
+	UFUNCTION(Exec) void CoachSmokeTest(const FString& Options);
 
 	// ---- tunables -----------------------------------------------------------
 	// Sizes are in points (see GetPointScale), except LookSensitivity and FlickAimDeadZone, which keep
@@ -527,6 +599,11 @@ public:
 	/** Gap from the safe right edge to the ZOOM track's centre line, pt. */
 	UPROPERTY(EditAnywhere, Category = "Touch|Camera rig") float ZoomSliderMarginX = 22.f;
 
+	// ---- coach row (docs/coach_mode.md "In the app") ---------------------------------
+	/** Radius of the coach row's small buttons, pt (48 pt across), and of the PLAY / PAUSE one in the middle. */
+	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachButtonRadius = 24.f;
+	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachPlayButtonRadius = 30.f;
+
 	// ---- coach-camera touch tunables (only read while the coach camera is possessed) ----------
 	/** Centimetres of pan per second at full thumbstick deflection, at the default overhead height. */
 	UPROPERTY(EditAnywhere, Category = "Touch|Coach") float CoachPanSpeed = 900.f;
@@ -580,6 +657,19 @@ protected:
 	void UpdatePlayerLayout(int32 SizeX, int32 SizeY);
 	/** The LANGUAGE page: two rows of five language tiles; BACK at the top-left. */
 	void UpdateLanguageLayout(int32 SizeX, int32 SizeY);
+	/** The PLAYBOOK page: one tile per play (name + description), the loaded one marked PLAYING; BACK at the top-left. */
+	void UpdateCoachLayout(int32 SizeX, int32 SizeY);
+	/** Lists the .json files in Content/Playbook into CoachPlays (name and description read from each file). Cheap enough to
+	    run on every PLAYBOOK open, so a play copied in while the game runs shows up. */
+	void ScanCoachPlays();
+	/** Desktop keys for the coach row; each does nothing unless the coach camera is up. */
+	void OnCoachKeyPlay();
+	void OnCoachKeyNext();
+	void OnCoachKeyReplay();
+	void OnCoachKeySpeed();
+	void OnCoachKeyCamera();
+	/** The touch button pressed, as the matching Coach* action. */
+	void PressCoachButton(ESnorkelerTouchButton Button);
 	/** Clears the laid-out page, keeping bOpen / Page, and sets the point scale. */
 	void ResetMenuPage(float PointPx);
 	/** Sub-page header: BACK chip at the top-left, the title beside it, Note right-aligned. Returns the
@@ -600,7 +690,7 @@ protected:
 	void StepGameSpeed(int32 Direction);
 	/** An ESnorkelerMenuAction (see FSnorkelerMenuItem::Action). */
 	void ChooseMenuItem(int32 Action);
-	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 7 camera rig, 9 end game (twice); GAME SETTINGS 1-3
+	/** Number keys: home 1-4 setups, 5 game settings, 6 player, 7 camera rig, 8 coach (PLAYBOOK: 1-9 plays, 0 back), 9 end game (twice); GAME SETTINGS 1-3
 	    venue, 4 next formation, 5 / 6 game speed down / up, 7 language, 0 back; PLAYER 1 body, 2 stick hand,
 	    3 next position, 0 back; LANGUAGE 1-9 and 0 the ten languages in order (BackSpace is back there).
 	    Home key 7 is the CAMERA RIG tile. */
@@ -663,6 +753,8 @@ protected:
 	/** The layout was built for the camera rig (AUTO + ZOOM) rather than the swimmer's cluster; the pawn
 	    class changing under the controller (EnterCameraRig / LeaveCameraRig) forces a relayout. */
 	bool bLayoutForCameraRig = false;
+	/** The same for the coach camera's row. */
+	bool bLayoutForCoach = false;
 
 	/** On desktop, forcing the controls on also switches Slate into mouse-as-touch mode; this is the
 	    setting we found so it can be put back. */
@@ -678,4 +770,13 @@ protected:
 	bool bParkedWasSpectator = false;
 	bool bParkedWasHidden = false;
 	bool bParkedHadCollision = true;
+
+	// ---- coach session from the menu ------------------------------------------
+	TArray<FSnorkelerCoachPlayEntry> CoachPlays;
+	/** The file of the play the menu started, or empty. Non-empty is what "a coach session is running" means. */
+	FString ActiveCoachPlayFile;
+	/** Why the last StartCoachPlay failed, shown in the PLAYBOOK header until the page is left. */
+	FString CoachMenuError;
+	/** PAUSE froze the world (SetGamePaused) as well as the play clock, so a menu closing over it re-freezes. */
+	bool bCoachFrozen = false;
 };

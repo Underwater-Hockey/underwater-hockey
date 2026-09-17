@@ -70,3 +70,9 @@ __pycache__/
 
 # Xcode archives from Scripts/mac_build_ios.sh dist (dSYMs exceed GitHub's 100 MB limit)
 Archive/
+
+# App Store assets (docs/app_store_assets.md): every raw take and the delivery zips stay out of git;
+# the picked frames (Store/raw/picked) and the composed set (Store/out) are committed.
+Store/*.zip
+Store/raw/device/
+Store/raw/mac/

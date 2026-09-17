@@ -36,6 +36,13 @@
 // unity-builds the module into one translation unit, so a short name here would collide with
 // another .cpp's. Polled on every draw, so they take effect live from the PIE console.
 // ---------------------------------------------------------------------------
+static TAutoConsoleVariable<int32> CVarSnorkelerHudHide(
+	TEXT("snorkeler.HudHide"),
+	0,
+	TEXT("1 hides the whole canvas HUD (score, gauges, touch controls, menu) for clean art captures\n")
+	TEXT("(docs/app_store_assets.md 5.2). Never for store screenshots: those show the HUD."),
+	ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarSnorkelerCoachOverlay(
 	TEXT("snorkeler.CoachOverlay"),
 	-1,
@@ -92,6 +99,7 @@ namespace
 		case EUwhGameSetup::ThreeVThree: return SnkText(ESnorkelerText::SetupThreeVThree);
 		case EUwhGameSetup::SixVSix:     return SnkText(ESnorkelerText::SetupSixVSix);
 		case EUwhGameSetup::CameraRig:   return SnkText(ESnorkelerText::SetupCameraRig);
+		case EUwhGameSetup::Coach:       return SnkText(ESnorkelerText::SetupCoach);
 		default:                         return TEXT("");
 		}
 	}
@@ -185,6 +193,7 @@ void ASnorkelerHUD::DrawHUD()
 {
 	Super::DrawHUD();
 
+	if (CVarSnorkelerHudHide.GetValueOnGameThread() > 0) { return; }
 	if (!Canvas) { return; }
 	UWorld* World = GetWorld();
 	if (!World) { return; }
@@ -197,6 +206,7 @@ void ASnorkelerHUD::DrawHUD()
 
 	// The menu covers everything else: the pause menu carries its own score line.
 	const ASnorkelerPlayerController* SnorkelerPC = Cast<ASnorkelerPlayerController>(PlayerOwner);
+	bPhotoSession = SnorkelerPC && SnorkelerPC->IsPhotoSession();
 	if (SnorkelerPC && SnorkelerPC->GetMenuState().bOpen)
 	{
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
@@ -214,7 +224,17 @@ void ASnorkelerHUD::DrawHUD()
 	// quoted in reference pixels at 1280x720, hence its own scale rather than PointScale.
 	{
 		const float CoachUiScale = FMath::Clamp(FMath::Min(Canvas->ClipX / 1280.f, Canvas->ClipY / 720.f), 0.5f, 4.f);
+		bCoachExpectOnLeft = TouchState && TouchState->bCoachControls;
 		DrawCoachOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
+	}
+	// Coach camera on a desktop (docs/coach_mode.md "In the app"): the keys for the coach row, along the bottom,
+	// only when there is no touch row to explain itself.
+	if (!TouchState && SnorkelerPC && SnorkelerPC->IsCoachCameraActive())
+	{
+		const float HintW = Canvas->ClipX - SafeAreaLeft - SafeAreaRight - Pt(16.f);
+		const FString Hints = FitUiText(SnkText(ESnorkelerText::HudCoachKeyHints), 11.f, false, HintW);
+		DrawUiText(Hints, Canvas->ClipX * 0.5f, Canvas->ClipY - SafeAreaBottom - Pt(4.f), 11.f, false,
+			SnorkelerHudFade(UiTextColor, 0.8f), 0.5f, 1.f, true);
 	}
 	if (Rig)
 	{
@@ -311,7 +331,7 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 	// The game being played, as a caption under the plate, plus the game speed whenever it is not normal
 	// ("3 v 3   SLOW MOTION x0.50"), so a slowed match never looks like a stutter.
 	const float GameSpeed = USnorkelerPlayerProfile::GetGameSpeed();
-	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f);
+	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f) && !bPhotoSession;
 	if (GM.HasChosenSetup() || bOffSpeed)
 	{
 		FString Caption = GM.HasChosenSetup() ? FString(SnorkelerHudSetupLabel(GM.GetSetup())) : FString();
@@ -327,7 +347,7 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 	// The chief referee's signal while it sounds (docs/signals.md): which rig it came from and whether
 	// it starts or stops play, pulsing on every blast / strike. Not optional: a player with the sound
 	// off would otherwise miss the one cue the whole restart turns on.
-	if (const AUwhDeckRefereeStation* Station = GM.GetSignalStation())
+	if (const AUwhDeckRefereeStation* Station = bPhotoSession ? nullptr : GM.GetSignalStation())
 	{
 		FString SignalText;
 		float SignalPulse = 0.f;
@@ -588,7 +608,7 @@ void ASnorkelerHUD::DrawBanners(const ASnorkelerGameMode& GM, const UWorld& Worl
 	// (free swim). The timestamps are floats and GetTimeSeconds() a double, so on the frame itself Since
 	// comes out at about -2e-5 and a "< 0" guard would swallow the first frame; the guard only exists to
 	// catch a genuinely stale / never-set timestamp, so it gets a small tolerance.
-	if (PlayFlashSeconds > 0.f)
+	if (PlayFlashSeconds > 0.f && !bPhotoSession)
 	{
 		const float SinceBuzzer = static_cast<float>(World.GetTimeSeconds() - GM.LastBuzzerTime);
 		if (SinceBuzzer >= -0.05f && SinceBuzzer < PlayFlashSeconds)
@@ -887,6 +907,68 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 			DrawUiText(FitUiText(AutoWord, AutoPt, true, LabelMaxW), CentreX, CentreY, AutoPt, true, Ink, 0.5f, 0.5f);
 			break;
 		}
+		// ---- the coach row (docs/coach_mode.md "In the app"): an icon above a small word, like DIVE / RISE.
+		case ESnorkelerTouchButton::CoachPlay:
+		{
+			const float IconY = CentreY - Pt(6.f);
+			if (State.bCoachRunning)
+			{
+				// Two bars: pressing it pauses.
+				DrawPlate(CentreX - Pt(7.f), IconY - Pt(8.f), Pt(5.f), Pt(16.f), Pt(1.5f), Ink);
+				DrawPlate(CentreX + Pt(2.f), IconY - Pt(8.f), Pt(5.f), Pt(16.f), Pt(1.5f), Ink);
+			}
+			else
+			{
+				// A triangle pointing right: pressing it plays (or replays a play that is over).
+				AddShapeTri(FVector2D(CentreX - Pt(6.f), IconY - Pt(9.f)), FVector2D(CentreX + Pt(9.f), IconY),
+					FVector2D(CentreX - Pt(6.f), IconY + Pt(9.f)), Ink);
+				FlushShapes();
+			}
+			const FString PlayWord(SnkText(State.bCoachRunning ? ESnorkelerText::TouchCoachPause : ESnorkelerText::TouchCoachPlay));
+			DrawUiText(FitUiText(PlayWord, 11.f, true, LabelMaxW), CentreX, CentreY + Pt(13.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		}
+		case ESnorkelerTouchButton::CoachNext:
+		{
+			// A skip-forward: a small triangle into a bar.
+			const float IconY = CentreY - Pt(6.f);
+			AddShapeTri(FVector2D(CentreX - Pt(7.f), IconY - Pt(7.f)), FVector2D(CentreX + Pt(3.f), IconY),
+				FVector2D(CentreX - Pt(7.f), IconY + Pt(7.f)), Ink);
+			FlushShapes();
+			DrawPlate(CentreX + Pt(4.f), IconY - Pt(7.f), Pt(3.f), Pt(14.f), Pt(1.f), Ink);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchCoachNext), 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		}
+		case ESnorkelerTouchButton::CoachReplay:
+		{
+			// A circular arrow: three quarters of a ring with a chevron on its open end.
+			const FVector2D IconCentre(CentreX, CentreY - Pt(6.f));
+			DrawArcBetween(IconCentre, Pt(6.5f), Pt(2.25f), -60.f, 210.f, Ink);
+			DrawChevron(IconCentre + FVector2D(Pt(3.5f), -Pt(6.f)), FVector2D(1.0, 0.35), Pt(3.5f), Pt(2.f), Ink);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchCoachReplay), 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		}
+		case ESnorkelerTouchButton::CoachSpeed:
+		{
+			// The speed itself is the icon: "x0.5".
+			const float Speed = State.CoachSpeed;
+			const FString SpeedWord = FMath::IsNearlyEqual(Speed, FMath::RoundToFloat(Speed), 0.01f)
+				? FString::Printf(TEXT("x%d"), FMath::RoundToInt(Speed))
+				: FString::Printf(TEXT("x%.2g"), Speed);
+			const float SpeedPt = FitUiTextSize(SpeedWord, 15.f, 11.f, true, LabelMaxW);
+			DrawUiText(FitUiText(SpeedWord, SpeedPt, true, LabelMaxW), CentreX, CentreY - Pt(5.f), SpeedPt, true, Ink, 0.5f, 0.5f);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchCoachSpeed), 11.f, false, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, false, Ink, 0.5f, 0.5f);
+			break;
+		}
+		case ESnorkelerTouchButton::CoachCamera:
+		{
+			// The same camera body as VIEW, with the mode it is in underneath.
+			DrawPlateOutline(CentreX - Pt(8.f), CentreY - Pt(12.f), Pt(16.f), Pt(10.f), Pt(2.5f), Pt(2.f), Ink);
+			DrawRing(FVector2D(CentreX, CentreY - Pt(7.f)), Pt(2.25f), Pt(1.75f), Ink);
+			const FString CamWord(SnkText(State.bCoachFollowCam ? ESnorkelerText::TouchCoachCamFollow : ESnorkelerText::TouchCoachCamTop));
+			DrawUiText(FitUiText(CamWord, 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			break;
+		}
 		default:
 			break;
 		}
@@ -1142,6 +1224,11 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			{
 				DrawUiText(Item.PipsCaption, CursorX + Pt(2.f), PipY, 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 			}
+		}
+		else if (!Item.PipsCaption.IsEmpty())
+		{
+			// No pips (COACH: the play decides the line-up): the caption alone, where the pips would start.
+			DrawUiText(Item.PipsCaption, ItemLeft + Inset, ItemTop + ItemH - Pt(18.f) - Pt(5.5f), 11.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
 		if (bShowPill)
 		{
@@ -2260,7 +2347,9 @@ void ASnorkelerHUD::DrawCoachOverlay(UFont* InFont, float InUiScale)
 			const float BlockWidth = IconRadius * 2.f + IconGap + TextWidth + Padding * 2.f;
 			const float BlockHeight = HeaderHeight + RowGap
 				+ Rows.Num() * (RowHeight + RowGap) - RowGap + Padding * 2.f;
-			const float BlockX = Canvas->ClipX - SafeAreaRight - CoachExpectMargin * UiScale - BlockWidth;
+			const float BlockX = bCoachExpectOnLeft
+				? SafeAreaLeft + CoachExpectMargin * UiScale
+				: Canvas->ClipX - SafeAreaRight - CoachExpectMargin * UiScale - BlockWidth;
 			const float BlockY = Canvas->ClipY - SafeAreaBottom - CoachExpectMargin * UiScale - BlockHeight;
 
 			DrawRect(CoachLabelBackingColor, BlockX, BlockY, BlockWidth, BlockHeight);
