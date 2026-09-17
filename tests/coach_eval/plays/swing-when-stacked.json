@@ -1,0 +1,457 @@
+{
+ "name": "swing-when-stacked",
+ "version": 1,
+ "description": "RF drives the right wall and keeps driving while only one defender is on him; the moment two or more are on the wall side of the puck, RF passes back to RB and RB swings it across to LF in the open water; if they never stack, keep going up the wall.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallUp": {
+   "u": 0.85,
+   "v": 0.95
+  },
+  "backDown": {
+   "u": 0.16,
+   "v": 0.95
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.45,
+   "v": 0.95
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.43,
+    "v": 0.95,
+    "down": true
+   },
+   "RB": {
+    "u": 0.35,
+    "v": 0.9,
+    "down": true
+   },
+   "LF": {
+    "u": 0.42,
+    "v": 0.62,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "scripted",
+  "opponent_players": {
+   "LB": {
+    "u": 0.5,
+    "v": 0.93,
+    "down": true
+   },
+   "CB": {
+    "u": 0.7,
+    "v": 0.6,
+    "down": true,
+    "script": "at t 4 go_to the puck"
+   },
+   "*": {
+    "at": {
+     "u": 0.88,
+     "v": 0.5
+    },
+    "down": false
+   }
+  },
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 120,
+    "Reach": 100
+   },
+   "LB": {
+    "SwimSpeed": 105,
+    "Reach": 90
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 25,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "drive",
+   "caption": "RF drives the wall while only one defender is on him",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": "wait"
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "RF",
+        "behind": 220,
+        "side": -40
+       },
+       "face": "own_goal"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.dist_to(puck) > 300",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "face": "left_wall"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.6,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.22,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.18,
+        "v": 0.72
+       },
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "swing",
+     "when": "opponents_within(puck, 250) >= 2 and player(RB).carrying"
+    },
+    {
+     "to": "back",
+     "when": "opponents_within(puck, 250) >= 2 and player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_play > 15"
+    }
+   ]
+  },
+  {
+   "id": "back",
+   "caption": "Stacked: RF passes back to RB",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying and player(RB).dist_to(puck) < 140 and opponents_within(RB, 190) == 0",
+      "do": {
+       "pass_to": "RB",
+       "kind": "bump",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying and t_in_phase > 3.0 and player(RB).dist_to(puck) < 260",
+      "do": {
+       "pass_to": "RB",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "backDown",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "RF",
+        "behind": 220,
+        "side": -40
+       },
+       "face": "own_goal"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.dist_to(puck) > 300",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "face": "left_wall"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.6,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.22,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.18,
+        "v": 0.72
+       },
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "swing",
+     "when": "player(RB).carrying"
+    },
+    {
+     "to": "drive",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "drive",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "swing",
+   "caption": "RB swings it across to LF in the open water",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) < 295 and opponents_within(LF, 150) == 0",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying and t_in_phase > 3.0 and player(LF).dist_to(puck) < 295",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying and threat < 170",
+      "do": {
+       "carry_to": "backDown",
+       "style": "shield"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.dist_to(puck) > 300",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 20,
+        "side": -250
+       },
+       "face": "left_wall"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.6,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.22,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.18,
+        "v": 0.72
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "from": "RB",
+        "ahead": 200,
+        "side": 60
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.pass_received(LF)"
+    },
+    {
+     "to": "drive",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "drive",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Swung to the open side",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "drive-first",
+   "never": true,
+   "when": "event.pass_sent",
+   "until": "opponents_within(puck, 250) >= 2",
+   "text": "no swing while only one defender is on the wall"
+  },
+  {
+   "id": "swing",
+   "by": 12,
+   "when": "event.pass_received(LF)"
+  }
+ ],
+ "notes": "setup.opponents 'scripted' runs the other side on the normal AI (the per-opponent script sentence is not executed), so their LB, whose blade starts on the puck, presses immediately and their CB comes across on his own; two of them on the puck is the trigger, and their other four are staged up the far end on the surface, which is both where a defence that is not on this wall would be and what keeps a third defender out of the demo. The stack test is opponents_within(puck, 250) >= 2, not a timer; until then nobody of ours passes. What makes the sequence work is that the back pass has to LEAVE the crowd rather than cross it: the moment they stack, RF turns and carries back down the wall, RB is already 2.2 m goal-side of him there, and because the puck rides a stick-length ahead of a carrier who is now swimming that way it sits only about 1.2 m off RB - a short bump of about a metre, down the wall, with both of them moving away from the two defenders - short matters, because a receiver holds station about 40 cm off where a pass lands and the puck is only carriable a quarter of a second after it stops, so any defender who can converge inside about 2.5 m of the landing point wins the tie. Bumping backwards INTO the stack from a standing drive was a coin toss at best, and flicking to an RB tucked in at 1.1 m put him inside the crowd the stack test was measuring. LF then shadows 2.15 m inside the puck, inside the 3 m a flick carries; any further and the swing hangs in the air long enough for a defender to arrive on it, and the receiver holds station about 40 cm off where it lands, so a converging defender only has to be 40 cm nearer to win the tie. Neither pass is let go while a defender is within 1.6-1.9 m of its receiver, but the swing goes anyway after a second and a half, and while RB is waiting for it he stands still unless a blade comes inside 1.7 m, and then only cruises: sprinting away from the press with it, he outran his own receiver - LF sprints too, so he could never close the 3 m - and the swing never happened at all. The swing phase ends on the pass being RECEIVED, not on LF carrying: ending it the tick LF got the puck closed the play before the pass event was counted. Losing the puck no longer ends the play either - it drops back to 'drive', where RF and RB win it and the stack test fires again - and every one of ours has a rule in every phase: the other three are parked on the surface out of the picture and RF holds a station up the wall once he has played it back, because anyone left on the default tree - our own CF at first, then RF himself - chased the play's own puck and took it off the man it had just been passed to. setup.opponent_skills slows their side to 120 cm/s (their LB, whose blade starts on the puck, to 105) : the lesson is WHEN to swing, and on the demo profile their first defender took the puck before the stack ever formed."
+}

@@ -5,13 +5,14 @@
   "team": "any",
   "formation": "3-3",
   "points": {
-    "rightLane": {"u": 0.62, "v": 0.80},
+    "rightLane": {"u": 0.57, "v": 0.65},
     "leftOption": {"u": 0.55, "v": 0.30},
-    "rightSupport": {"u": 0.42, "v": 0.82}
+    "rightSupport": {"u": 0.44, "v": 0.72}
   },
   "setup": {
     "kickoff": true,
     "opponents": "default",
+    "opponent_skills": {"*": {"SwimSpeed": 128}},
     "breath": "generous",
     "referees": 0,
     "seed": 3,
@@ -39,11 +40,13 @@
       "caption": "Flick it forward and right into RF",
       "rules": {
         "CF": [
-          {"when": "me.carrying", "do": {"pass_to": "RF", "kind": "flick", "lead": 0.5}},
+          {"when": "me.carrying and player(RF).dist_to(puck) < 320", "do": {"pass_to": "RF", "kind": "flick", "lead": 0.5}},
+          {"when": "me.carrying", "do": {"carry_to": "rightLane", "style": "shield"}},
           {"do": "default"}
         ],
         "RF": [
           {"when": "me.carrying", "do": {"carry_to": "their_goal", "style": "wall"}},
+          {"when": "puck.carrier is teammate", "do": {"go_to": {"from": "puck", "ahead": 150, "side": 200}, "speed": "sprint", "depth": "bottom"}},
           {"do": "chase_puck"}
         ],
         "RB": [{"do": {"go_to": "rightLane", "speed": "sprint", "depth": "bottom"}}],
@@ -88,5 +91,5 @@
     {"id": "right-side", "by": 12, "when": "puck.v > 0.62", "text": "the puck is on the right side of the pool"},
     {"id": "lb-up", "never": true, "when": "player(LB).down", "until": "t_in_play > 8", "text": "LB stays on the surface through the strike"}
   ],
-  "notes": "From tests/coach_eval/scenarios.json 'strike-33-flick-right' (UWH wiki 3-3 diagrams + Reaching the puck). setup.kickoff means the game mode's own Ready -> buzzer runs and the play clock starts at the buzzer, so the `by` times are measured from live play."
+  "notes": "From tests/coach_eval/scenarios.json 'strike-33-flick-right' (UWH wiki 3-3 diagrams + Reaching the puck). setup.kickoff means the game mode's own Ready -> buzzer runs and the play clock starts at the buzzer, so the `by` times are measured from live play. RF's run ends about 2.8 m forward-right of the spot, inside the 3 m coach-mode flick: at the first version's 4.5 m the pass could not reach RF and landed among their forwards. CF flicks at once when RF is inside range (their striker is 0.2 s behind), shielding toward the right lane otherwise, and RF runs into the space ahead-right of the puck rather than at the carrier. Their side is staged 15 per cent slower (setup.opponent_skills): at equal speed both strikers reach the spot within 0.15 s of each other, so the demo turned on a coin toss, which is no way to show a team its own strike. Even so this is the least reliable of the five examples - about 12 runs in 16 - because the flick lands in the water their forwards and backs are all swimming into: a strike into a live defence is a race, and the simulator resolves it honestly."
 }

@@ -80,6 +80,8 @@ struct FSimHarnessRunSummary
 	/** Coach-mode expectations scored in that run (0 / 0 when no play was loaded). */
 	int32 ExpectPass = 0;
 	int32 ExpectTotal = 0;
+	/** Why this run produced no rows, when it could not even be staged (empty = it ran). */
+	FString Error;
 };
 
 /**
@@ -145,6 +147,11 @@ private:
 	double Hz = 30.0;
 	double SampleHz = 10.0;
 	double WarmupSeconds = 1.0;
+	/** "step_jitter": each tick's step is 1/Hz x (1 +/- this, uniform), so a batch can stand in for a
+	    phone's uneven frame clock (coach mode in the app runs on real frame time, not a fixed step).
+	    0 = the exact fixed step. Drawn from its own stream, so the game's random numbers are untouched. */
+	double StepJitter = 0.0;
+	FRandomStream StepJitterRng;
 	TArray<TSharedPtr<FJsonValue>> Runs;
 	double WarmupEndT = 0.0;
 	double BatchWallStart = 0.0;

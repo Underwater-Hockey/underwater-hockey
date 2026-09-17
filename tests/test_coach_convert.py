@@ -333,6 +333,72 @@ def test_eval_mode_produces_a_table_and_a_json_report():
     assert any('wall-drive-right-33' in ln for ln in lines)
 
 
+def test_consistency_report_needs_every_run():
+    """A play checked over seeds x clocks passes an expectation only when every run met it."""
+    import coach_matrix as MX
+    def run(seed, clock, goal_ok):
+        verdicts = [dict(id='pass', ok=True, at=2.0, text='RF takes it'),
+                    dict(id='goal', ok=goal_ok, at=9.0 if goal_ok else 12.0, text='we score')]
+        return dict(group='p', seed=seed, clock=clock, ok=goal_ok, verdicts=verdicts, text='report %d %s' % (seed, clock))
+    rep = MX.consistency_report([run(7, '30', True), run(8, '30', True), run(7, '60j', False)])
+    assert not rep['ok'] and rep['passed'] == 1 and rep['total'] == 2, rep
+    by = dict((v['id'], v) for v in rep['verdicts'])
+    assert by['pass']['ok'] and by['pass']['met'] == 3 and by['pass']['runs'] == 3
+    assert not by['goal']['ok'] and by['goal']['met'] == 2
+    assert 'met in 2 of 3 runs' in rep['text'] and 'seed 7, clock 60j' in rep['text'], rep['text']
+    assert MX.consistency_report([run(7, '30', True), run(8, '60j', True)])['ok']
+    assert not MX.consistency_report([])['ok']
+    assert MX.parse_clocks('30,60j,120j') == [('30', 30.0, 0.0), ('60j', 60.0, MX.JITTER), ('120j', 120.0, MX.JITTER)]
+    assert MX.seeds_for({'setup': {'seed': 5}}, 3) == [5, 6, 7] and MX.seeds_for({}, [1, 9]) == [1, 9]
+
+
+def test_related_conversions_are_offered_to_the_model_and_never_its_own_answer():
+    scenario = [s for s in PB.load_scenarios() if s['id'] == 'wall-switch-left-33'][0]
+    related = CC.related_conversions(scenario['coach_instruction'], limit=2)
+    assert related, 'no reference conversions on disk to retrieve'
+    assert all(sid != 'x' for sid, _ in related)
+    mine = CC.related_conversions(scenario['coach_instruction'], limit=2, exclude=scenario['id'])
+    assert all(sid != scenario['id'] for sid, _ in mine), mine
+    user = CC.build_user_message('drive the wall', related=related[:1])
+    assert 'A verified conversion of a similar instruction' in user
+    assert related[0][1]['name'] in user
+    assert 'do not copy it' in user
+    # an instruction with nothing in common retrieves nothing
+    assert CC.related_conversions('') == []
+
+
+def test_reference_provider_finds_the_conversion_by_instruction():
+    provider = CC.ReferenceProvider()
+    scenario = PB.load_scenarios()[0]
+    path = provider.path_for(scenario['coach_instruction'])
+    assert path and path.endswith(scenario['id'] + '.json'), path
+    assert provider.path_for('something no coach said') is None
+    if os.path.exists(path):
+        got = provider.complete(SYSTEM, '', dict(instruction=scenario['coach_instruction']))
+        assert got['play']['name'] == scenario['id']
+        assert CC.validate_play(got['play'], VOCAB) == []
+    else:
+        NOTES.append('no reference conversion on disk for %s yet' % scenario['id'])
+
+
+def test_reference_conversions_carry_the_catalogue_expectations_verbatim():
+    """tests/coach_eval/plays/<id>.json is judged by the catalogue, so it may add expectations but
+    must keep every one of the catalogue's unchanged, and it must validate."""
+    found = 0
+    for scenario in PB.load_scenarios():
+        path = os.path.join(CC.REFERENCE_DIR, scenario['id'] + '.json')
+        if not os.path.exists(path):
+            continue
+        found += 1
+        play = PB.load_play(path)
+        assert play.get('name') == scenario['id'], path
+        mine = dict((x.get('id'), x) for x in play.get('expect') or [])
+        for x in scenario['expect']:
+            assert mine.get(x['id']) == x, '%s: expectation %s differs from the catalogue' % (path, x['id'])
+        assert CC.validate_play(play, VOCAB) == [], (path, CC.validate_play(play, VOCAB))
+    NOTES.append('%d reference conversion(s) checked against the catalogue' % found)
+
+
 def test_selection_helpers():
     scenarios = PB.load_scenarios()
     assert len(CC.select_scenarios(scenarios, limit=4)) == 4

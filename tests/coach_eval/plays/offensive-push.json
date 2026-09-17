@@ -1,0 +1,376 @@
+{
+ "name": "offensive-push",
+ "version": 1,
+ "description": "CB has just won it in our half and flicks it past their forward to CF, who has space in front of him; CF drives hard at their goal. As soon as that pass goes, LF, RF and RB dive and come with him so the push has numbers. LB stays up.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "goalLane": {
+   "u": 0.9,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.35,
+   "v": 0.5
+  },
+  "carrier": "CB",
+  "players": {
+   "CB": {
+    "u": 0.33,
+    "v": 0.5,
+    "down": true
+   },
+   "CF": {
+    "u": 0.5,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.45,
+    "v": 0.3,
+    "down": false
+   },
+   "RF": {
+    "u": 0.45,
+    "v": 0.7,
+    "down": false
+   },
+   "RB": {
+    "u": 0.3,
+    "v": 0.65,
+    "down": false
+   },
+   "LB": {
+    "u": 0.2,
+    "v": 0.4,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "RF": {
+    "u": 0.42,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.2,
+    "v": 0.25,
+    "down": true
+   },
+   "CF": {
+    "u": 0.2,
+    "v": 0.7,
+    "down": true
+   },
+   "LB": {
+    "u": 0.3,
+    "v": 0.08,
+    "down": false
+   },
+   "CB": {
+    "u": 0.22,
+    "v": 0.45,
+    "down": false
+   },
+   "RB": {
+    "u": 0.3,
+    "v": 0.92,
+    "down": false
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 41,
+  "seconds": 22
+ },
+ "phases": [
+  {
+   "id": "flick",
+   "caption": "CB flicks it past their forward to CF",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CF",
+       "kind": "flick"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.5,
+        "v": 0.5
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ],
+    "LF": [
+     {
+      "do": "surface"
+     }
+    ],
+    "RF": [
+     {
+      "do": "surface"
+     }
+    ],
+    "RB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "push",
+     "when": "event.pass_sent"
+    },
+    {
+     "to": "scramble",
+     "when": "puck.carrier is opponent or t_in_phase > 4"
+    }
+   ]
+  },
+  {
+   "id": "push",
+   "caption": "The pass has gone: LF, RF and RB dive and come with CF; CF drives and flicks forward early",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and me.u > 0.6 and threat < 140",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "goalLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "player(RF).carrying",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 150,
+        "side": -250
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and threat < 140",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "goalLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 270,
+        "side": 120
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "goalLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 270,
+        "side": -150
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 200,
+        "side": 100
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 300,
+        "side": -150
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.8"
+    },
+    {
+     "to": "scramble",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "scramble",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "scramble",
+   "caption": "Tackled: the numbers we brought win it back",
+   "rules": {
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 300
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.8"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_play > 18"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Push stopped",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "The push is in their third",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "flick",
+   "by": 5,
+   "when": "event.pass_received(CF)"
+  },
+  {
+   "id": "support",
+   "by": 10,
+   "when": "teammates_down >= 4"
+  },
+  {
+   "id": "progress",
+   "by": 16,
+   "when": "puck.u > 0.75"
+  },
+  {
+   "id": "lb-up",
+   "never": true,
+   "when": "player(LB).down",
+   "until": "t_in_play > 16"
+  },
+  {
+   "id": "three-dive",
+   "by": 6,
+   "after": "t_in_play > 1",
+   "when": "player(LF).down and player(RF).down and player(RB).down",
+   "text": "LF, RF and RB really are on the bottom with the push"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'offensive-push' (UWH wiki offensive push). Their RF is the catalogue's forward at u 0.42; the other five of theirs are placed where a team that has just lost the puck in our half would be: forwards down at u 0.2, backs on the surface at u 0.22-0.3, i.e. behind the play, which is the 'space in front of him' of the instruction. Left at their kick-off wall (the harness default) all five met CF at u 0.7 within a second of his pick-up and the push never got to u 0.75. CF carries first and only flicks on to RF past u 0.6 with a blade on him: flicking at the pick-up (their RF is right behind him) gave the puck away. LF, RF and RB are held on the surface until the flick goes, then dive. If the push is tackled the play does not end: 'scramble' hands everybody but LB and CB to the normal AI so the numbers can win it back."
+}

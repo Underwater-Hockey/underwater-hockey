@@ -58,6 +58,26 @@ validator lists them; the plan has been updated to include the ones worth adding
 * one pass-direction sensor for "never a lateral pass" (`puck.u_delta_abs` / `puck.v_delta_abs`),
   which may be dropped rather than faked.
 
+## Corrections (2026-09-17)
+
+Four rows were impossible as written and were corrected when the reference conversions in
+`plays/` were built (`docs/coach_mode.md` "Consistency"):
+
+| Scenario / row | Was | Now | Why |
+|---|---|---|---|
+| `strike-231-flick-left` / `rf-first` | `by 4` | `by 5` | From a kick-off line-up RF is 3 m further from the spot than their striker; 4.1-4.2 s is the best a 1.5 m/s sprint can do. |
+| `strike-231-flick-left` / `pair-close` | - | `after: t_in_play > 5` | The two forwards start 6 m apart on the wall, so "within 3 m" was false at t 0. |
+| `formation-231-shape` / `forwards-ahead` | - | `after: t_in_play > 6` | Same: at a kick-off everybody is on the wall behind the puck. |
+| `formation-222-middle` / `one-back-in` | - | `after: t_in_play > 6` | Same: both backs start on the surface. |
+
+## Reference conversions (`plays/`)
+
+`plays/<id>.json` is a worked conversion of that scenario's `coach_instruction`, carrying the
+catalogue's `expect` list verbatim, verified with `python3 Scripts/coach_matrix.py --catalogue`.
+They are the regression suite for the runtime and the bar a live converter is measured against
+(`Scripts/coach_convert.py --eval --provider reference`). `plays/_findings/*.md` record what the
+simulator could not do for the scenarios that do not pass.
+
 ## Things the sim cannot show (recorded per scenario under `sim_gaps`)
 
 Curl technique and body shielding (expressed as `carry_to` style `shield` and `hold`), flipped

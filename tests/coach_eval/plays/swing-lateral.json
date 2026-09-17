@@ -1,0 +1,205 @@
+{
+ "name": "swing-lateral",
+ "version": 1,
+ "description": "Puck on the right wall with RW and two defenders on him; LW waits on the bottom in the open water on the left, RW passes straight across to LW, and LW cuts up the pool hard at once.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "lwWait": {
+   "u": 0.48,
+   "v": 0.63
+  },
+  "lwFace": {
+   "u": 0.48,
+   "v": 0.0
+  },
+  "cutUp": {
+   "u": 0.85,
+   "v": 0.55
+  },
+  "cOut": {
+   "u": 0.34,
+   "v": 0.72
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.94
+  },
+  "carrier": "RW",
+  "players": {
+   "RW": {
+    "u": 0.48,
+    "v": 0.94,
+    "down": true
+   },
+   "LW": {
+    "u": 0.5,
+    "v": 0.3,
+    "down": true
+   },
+   "C": {
+    "u": 0.42,
+    "v": 0.65,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "LB": {
+    "u": 0.55,
+    "v": 0.94,
+    "down": true
+   },
+   "CB": {
+    "u": 0.5,
+    "v": 0.85,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 7,
+  "seconds": 14
+ },
+ "phases": [
+  {
+   "id": "swing",
+   "caption": "LW shows in the open water; RW swings it straight across",
+   "rules": {
+    "RW": [
+     {
+      "when": "me.carrying and player(LW).dist_to(lwWait) < 100 and player(LW).speed < 150",
+      "do": {
+       "pass_to": "LW",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "face": "lwWait"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "LW": [
+     {
+      "when": "me.dist_to(lwWait) > 140",
+      "do": {
+       "go_to": "lwWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "lwWait",
+       "face": "lwFace"
+      }
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": "cOut",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "cut",
+     "when": "player(LW).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "cut",
+   "caption": "LW cuts up the pool, no hesitation",
+   "rules": {
+    "LW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "cutUp",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "player(LW).u > 0.75"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 9"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Through",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "swing",
+   "by": 5,
+   "when": "event.pass_received(LW)"
+  },
+  {
+   "id": "cut-up",
+   "by": 10,
+   "when": "player(LW).carrying and player(LW).u > 0.68"
+  },
+  {
+   "id": "no-loss",
+   "never": true,
+   "when": "puck.carrier is opponent",
+   "until": "phase == end"
+  }
+ ],
+ "notes": "Static defenders. The pool is 15 m across and a coach-mode flick is 3 m, so 'LW waits in the open water just outside the play' is LW sprinting to about 3.4 m off the puck, facing on across the pool, while RW turns to face him; the flick is a full one and drops at LW's body, which he collects without having to turn back for it."
+}

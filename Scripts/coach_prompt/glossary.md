@@ -99,6 +99,49 @@ situations *loose puck* / *we carry* / *they carry*. No phases at all.
   the shot. **Defending the goal**: never leave the goal unattended, clear to the corner and not
   across the front of your own goal.
 
+## Timing in the simulator (write deadlines and triggers from these)
+
+Coach mode runs every bot on one fixed demo profile, whatever the match tuning is:
+
+* **Swimming**: 1.5 m/s cruise on the bottom (1.8 m/s at the surface), x1.6 when sprinting. A 3 m
+  run takes ~2 s, the length of a third (8 m) ~5 s. From the wall at a kick-off the striker is on the
+  centre spot about **4 s** after the buzzer, and the other side's striker is a fraction of a second
+  behind: a strike option has to be taken at once, not set up.
+* **The puck**: a flick goes up to **3 m** and spends ~1.1 s in the water then skids 30 cm; a bump
+  goes up to **1.5 m** in ~1 s. Nobody can pick a puck up for 0.25 s after it stops. So a pass is
+  ~1.5 s from release to collection, plus the receiver's swim.
+* **Receiving**: the named receiver runs to the exact spot the pass will stop and waits there with
+  the blade on it; our other swimmers may not take a pass meant for somebody else. A LIVE defender
+  nearer the spot still wins it, so land passes away from their bodies: a receiver more than ~3 m from
+  the passer, or running into the lane the defence is swimming down, loses the puck.
+* **`threat`** is the distance from the puck to the nearest opposing **blade**, which rides about a
+  metre ahead of that swimmer's body: a defender staged 4 m away is already a threat of ~2.8 m. A
+  trigger like `threat < 240` fires at once in such a picture; stage them further or trigger lower.
+* **A goal stops play.** After a goal everybody swims back to their wall, so anything the coach wants
+  to see *around* the shot (supporters arriving, a seal of the goal mouth) has to be true BEFORE the
+  shot: hold the shot (`wait` while carrying near the goal) until that condition holds.
+* **Bodies**: our scripted swimmers steer round other swimmers; passive and static opponents never
+  tackle and steer round us. A live opponent's body still blocks.
+* **A shot is a release like any other**: `shoot` raises `event.pass_sent`, so a "never pass early"
+  check has to stop (`until`) before the shot, or it will fail on the shot itself. Carrying the puck
+  into the trough also scores, and the puck sits a few centimetres outside `u` 0..1 when it is in a
+  trough, so "goal-side" checks need a margin.
+* **Winning the puck is worth 0.7 s**: a fresh carrier cannot be tackled for that long (coach mode
+  only), which is what makes a coached first touch - a slide back, a curl, a square pass - possible at
+  a strike where both strikers arrive within a fifth of a second of each other. After that the nearest
+  blade inside 61 cm takes it.
+* **Breathing while scripted**: a `surface` verb (or `depth: "surface"`) means the play owns that
+  swimmer's depth and the tree's own top-up rule stays out of it; give every `hold` the play wants on
+  the tile `depth: "bottom"` so a low-breath bot does not drift off station under `breath: real`.
+* **Staging the other side**: `setup.opponent_skills` ({"CF": {"SwimSpeed": 120}}) slows or speeds one
+  of THEIR positions on top of the demo profile. Use it when the lesson is our pattern and a 50/50
+  race would otherwise decide the demo - say so in `assumptions`. It is staging, not cheating: the
+  alternative is a play that only works half the time.
+* **Consistency.** A play is checked on several seeds and on both the fixed simulator step and a
+  jittered phone frame clock, and only counts when it meets every expectation on every run. Leave
+  margin: a `by` deadline 30-50 % later than the nominal time, and phase timeouts that do not cut off
+  a carry that is merely slow.
+
 ## What the simulator cannot show
 
 Say so in `assumptions` rather than writing an expectation about it:

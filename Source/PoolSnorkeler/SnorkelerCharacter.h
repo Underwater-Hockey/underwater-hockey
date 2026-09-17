@@ -260,6 +260,11 @@ public:
 	    for that kind) instead of the skill's full distance: an aimed pass stops AT the receiver
 	    rather than three metres past them. Used by ASnorkelerAIController::PassToReceiver. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickRange(bool bFlickIt, float Range, float FlickPower = 1.f);
+	/** The same again, but the puck travels along `AimDirection` (horizontal; zero = the blade) instead
+	    of the blade's own line. An aimed pass is a wrist action: the carrier has no time to turn its
+	    whole body at a strike, and releasing along the blade sent "slide it back to CB" 150 cm
+	    FORWARD - the direction the striker happened to be swimming. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickAlong(bool bFlickIt, float Range, const FVector& AimDirection, float FlickPower = 1.f);
 
 protected:
 	// ---- components ---------------------------------------------------------

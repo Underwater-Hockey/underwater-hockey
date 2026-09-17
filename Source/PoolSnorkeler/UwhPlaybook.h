@@ -235,6 +235,9 @@ struct FUwhPlaySetup
 	int32 OpponentCount = -1;
 	/** Staging hook: "", "mirror_surface", "advantage_line", "advantage_taker". */
 	FString OpponentStart;
+	/** setup.opponent_skills: position (or "*") -> FSnorkelerSkills field -> value, applied on top of
+	    the demo profile ("their striker is faster": {"CF": {"SwimSpeed": 190}}). */
+	TMap<FString, TMap<FString, double>> OpponentSkills;
 
 	EUwhBreathMode Breath = EUwhBreathMode::Generous;
 	int32 Referees = 0;

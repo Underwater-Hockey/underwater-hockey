@@ -1,0 +1,261 @@
+{
+ "name": "equal-puck",
+ "version": 1,
+ "description": "Equal puck at the centre: everybody starts on the surface on our side, CF right over the puck, LF and RF a body length behind either side, the backs closer together than usual; on the signal CF duck-dives straight onto it, RB drives forward on the bottom to support, and CB and LB slide across to re-form behind.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "cbSlide": {
+   "u": 0.33,
+   "v": 0.56
+  },
+  "lbSlide": {
+   "u": 0.33,
+   "v": 0.42
+  },
+  "lfHold": {
+   "u": 0.44,
+   "v": 0.42
+  },
+  "rfHold": {
+   "u": 0.44,
+   "v": 0.58
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.5
+  },
+  "players": {
+   "CF": {
+    "u": 0.485,
+    "v": 0.5,
+    "down": false
+   },
+   "LF": {
+    "u": 0.44,
+    "v": 0.42,
+    "down": false
+   },
+   "RF": {
+    "u": 0.44,
+    "v": 0.58,
+    "down": false
+   },
+   "RB": {
+    "u": 0.38,
+    "v": 0.58,
+    "down": false
+   },
+   "CB": {
+    "u": 0.35,
+    "v": 0.5,
+    "down": false
+   },
+   "LB": {
+    "u": 0.34,
+    "v": 0.44,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_start": "mirror_surface",
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 120
+   },
+   "CF": {
+    "SwimSpeed": 60
+   }
+  },
+  "breath": "real",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 14
+ },
+ "phases": [
+  {
+   "id": "dive",
+   "caption": "CF duck-dives onto the puck; RB drives in to support",
+   "rules": {
+    "CF": [
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "do": {
+       "go_to": "puck",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 180,
+        "side": 100
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbSlide",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "lbSlide",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfHold",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfHold",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "support",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "support",
+   "caption": "CF has it: RB supports, the backs re-form",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 150,
+        "side": 100
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbSlide",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "lbSlide",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_phase > 5"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Restart won",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "cf-dive",
+   "by": 2,
+   "when": "player(CF).down"
+  },
+  {
+   "id": "cf-wins",
+   "by": 4,
+   "when": "player(CF).carrying"
+  },
+  {
+   "id": "rb-support",
+   "by": 5,
+   "when": "player(RB).down and player(RB).dist_to(puck) < 300"
+  }
+ ],
+ "notes": "CF's first rule is a driven approach AT the puck, not a bare dive: a bare `dive` only holds descend, so CF sank beside the puck while their striker swam onto it and won the equal ball, and an approach offset 40 cm to the side (the trick that wins a kick-off strike) swung the blade wide over the 75 cm this restart gives. Their CF is slowed to 60 cm/s and the rest of their side to 120 (setup.opponent_skills) because an equal puck between two mirrored strikers is an exact 50/50 race and the lesson here is our shape - the duck-dive, RB's drive and the backs re-forming - not who wins a coin toss."
+}

@@ -1057,6 +1057,25 @@
      "default": null,
      "title": "Opponent Players"
     },
+    "opponent_skills": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "additionalProperties": {
+         "type": "number"
+        },
+        "type": "object"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "their position (or \"*\") -> skill values over the demo profile, e.g. {\"CF\": {\"SwimSpeed\": 190}}",
+     "title": "Opponent Skills"
+    },
     "opponent_start": {
      "anyOf": [
       {

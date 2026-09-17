@@ -66,7 +66,7 @@
       "expect": [
         {
           "id": "rf-first",
-          "by": 4,
+          "by": 5,
           "when": "player(RF).carrying"
         },
         {
@@ -79,6 +79,7 @@
           "never": true,
           "when": "player(RF).dist_to(LF) > 300",
           "until": "t_in_play > 10",
+          "after": "t_in_play > 5",
           "text": "the forwards stay within 3 m of each other"
         },
         {
@@ -2727,6 +2728,7 @@
           "never": true,
           "when": "player(LF).u < puck.u - 0.05 and player(RF).u < puck.u - 0.05",
           "until": "t_in_play > 40",
+          "after": "t_in_play > 6",
           "text": "at least one forward is ahead of the puck"
         },
         {
@@ -2822,7 +2824,8 @@
           "id": "one-back-in",
           "never": true,
           "when": "player(LB).surfaced and player(RB).surfaced",
-          "until": "t_in_play > 40"
+          "until": "t_in_play > 40",
+          "after": "t_in_play > 6"
         }
       ],
       "notes": "middle_fraction is an aggregate the harness computes over the run, not a per-tick sensor; the converter should turn 'play through the middle' into slot tables with small Side values and a wall-avoid carry style."
