@@ -806,7 +806,55 @@ Every one of these was an engine fault, not a coaching fault:
 | 11 | **One bad run killed a batch.** A run that could not be staged ended the batch, so every run after it vanished and the caller read it as "nothing passed". A `face: "RF"` that the Python validator accepted and the C++ rejected was enough. | The harness records the run's error and carries on; and a bare position name is a point in C++ too, which is what the Python validator always allowed. |
 | 12 | `setup.opponent_skills` was **documented in M1 and never implemented**. | Implemented in both run-spec builders (`claude_playbook.run_spec_from_play` and `FUwhPlayLoader::BuildRunSpec`) and in the schema. |
 
-Two of these (5, 6) and the puck fixes (9, 10) are not coach-mode-only: they are how the game behaves everywhere.
+### Four more, found on Windows (2026-09-17)
+
+The hand-off was taken up on the Windows machine, where the whole pipeline was re-measured against a frozen
+binary on a serve directory nobody else was using. That baseline was **277 of 312** - worse than the Mac's 289,
+because those two numbers were never comparable (below). Four more faults came out of it, each with a failing
+run as the evidence:
+
+| # | Fault | Fix |
+|---|---|---|
+| 13 | **The receiver stood 80 cm off a puck that had already stopped.** `CoachArriveStopDistance` exists so a receiver does not orbit a landing pass, but it kept holding after the puck came to rest - and the pick-up goes to whoever is nearest when the lock expires, so a defender only had to be willing to close the last stretch (`_findings/swing-when-stacked.md`: their RF won a landed flick by 2 cm). | `CoachArriveRestStopDistance` 25 cm: once the puck is `Resting` and unheld, the receiver goes and gets it. |
+| 14 | **A pass that had arrived was still a coin toss.** `IsPassReservedAgainst` reserved a named pass against our own side only, which is right for a teammate and did nothing about the defender the pass actually has to beat - so "swing it across to LF" failed about four times in ten with LF standing over the puck. | `PassArrivalRadius` 120 cm: the defence is refused a named pass in the one case it was already won - the puck has **stopped** and the receiver is standing inside that radius. A pass still travelling is anybody's, so reading a pass and getting there first still works. |
+| 15 | **The passer was frozen for the whole flight.** To stop a passer chasing its own pass, its action was overwritten with `wait` for the entire receive window. That also forbade the thing coaches ask for constantly - "pass it and stay with him" - and `strike-231-flick-left`'s two forwards drifted past the 3 m the catalogue allows while RF stood still. | The passer runs its own rules again; only a **chase** (explicit, or fallen through to the normal tree) becomes a wait. The pick-up still refuses it (`IsPendingPasser`), which was always what stopped it taking its own pass back. |
+| 16 | **Every bot's random stream was mixed with a draw from the engine's global generator.** `SetupScenario` re-seeds that generator per run, but in the warm `-SimServe` process it has also been advanced by every run before this one, so reaction delays depended on the identity and order of the runs earlier in the batch. It was the only place in the project that touched that generator. | `ASnorkelerAIController::SetDeterministicSeed`: with a run seed pinned the stream is a pure function of (seed, profile name). Normal play is untouched and still varies between sessions. |
+
+13, 14 and 15 are coach mode only. 16 applies wherever a seed is pinned, which means the sim harness and coach
+mode; match play still draws from the clock.
+
+### Measuring it: the binary has to be frozen and the server has to be yours
+
+Two numbers from different machines, or from before and after a rebuild, are not comparable. The Mac's 289/312
+and the Windows 277/312 are the **same files** measured under different conditions, and the reason is in
+`_findings/_reproducibility.md`: a rebuild under a running server changes the answers mid-batch, and another
+agent's specs dropped into the same serve directory interleave with yours inside one process.
+
+`Scripts/coach_matrix.py --repeat N` is the instrument for this. It runs every (play, seed, clock) N times with
+the **identical** spec and prints every case whose verdicts disagreed - which, in a simulator that is meant to be
+deterministic in demo mode, is the process and not the play:
+
+```bash
+python3 Scripts/coach_matrix.py --catalogue --examples --seeds 1 --clocks 30 --repeat 3
+```
+
+Frozen binary, exclusive server: **8 of 52 plays** disagreed with themselves before fault 16 was fixed, 6 after.
+The residual is not RNG - two identical runs match exactly at t 0.033 s and differ by one centimetre at t 0.1 s,
+which is floating-point divergence in the engine's own stepping, amplified by the next discrete decision. So a
+*contested* outcome can still flip and an uncontested one never does. Use `--repeat` before editing a play: a
+play that fails every repeat identically is a play that does not express the instruction, and that is the only
+kind worth editing.
+
+### Windows
+
+The pipeline was Mac-only in three places, all now fixed: `coach_matrix.py` found the warm server with
+`ps -axo` (Windows goes through CIM instead, cached for a few seconds because `wait_done` polls once a second)
+and named `~/Library/Logs/...` in its errors; `tests/cpp/run.sh` required `python3` and `clang++` (it now falls
+back to `python`, and to the MSVC `cl.exe` that built the project, via `vswhere`); and
+`ASnorkelerPlayerController::ClearRoleState` took a parameter called `Role`, which MSVC rejects as C4458
+(`AActor` has a member of that name) and clang does not, so the project did not compile on Windows at all.
+
+Two of the original twelve (5, 6) and the puck fixes (9, 10) are not coach-mode-only: they are how the game behaves everywhere.
 The rest are gated on a play being loaded, so match play is untouched.
 
 ### What is still a race

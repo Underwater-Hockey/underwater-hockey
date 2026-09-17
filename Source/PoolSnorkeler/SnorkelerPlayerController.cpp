@@ -780,9 +780,9 @@ void ASnorkelerPlayerController::OnTouchMoved(ETouchIndex::Type FingerIndex, FVe
 	}
 }
 
-void ASnorkelerPlayerController::ClearRoleState(ESnorkelerTouchRole Role)
+void ASnorkelerPlayerController::ClearRoleState(ESnorkelerTouchRole InRole)
 {
-	switch (Role)
+	switch (InRole)
 	{
 	case ESnorkelerTouchRole::MoveStick:
 		TouchState.bStickActive = false;
