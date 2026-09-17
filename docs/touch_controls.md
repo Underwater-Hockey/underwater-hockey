@@ -248,7 +248,7 @@ next to the pawn draw calls in `ios_rendering.md`.
    That did NOT happen on the test phone (measured scale 1.000), but `GetTouchLocationScale()` reads
    `IOSAppDelegate.IOSView.ViewSize` back and multiplies by `viewport / ViewSize` as a guard.
    `snorkeler.TouchScale <f>` overrides it (0 = automatic).
-   **Diagnosing it:** `snorkeler.TouchDebug 1` (default on outside Shipping) draws a magenta crosshair
+   **Diagnosing it:** `snorkeler.TouchDebug 1` (default off in every build) draws a magenta crosshair
    on every finger, a readout of the last press (raw location, scale, scaled location, viewport and
    canvas size) and logs `[Touch] press ...` per press. If the crosshair is not under the finger,
    the spaces disagree.
