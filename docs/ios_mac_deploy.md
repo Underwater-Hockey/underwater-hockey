@@ -314,9 +314,16 @@ version only need the build number to grow, which the script handles.
 ./Scripts/mac_build_ios.sh upload <path>.xcarchive
 ```
 
-Runs `RunUAT ExportAppleBuild -Plist=ExportOptions_UploadTestFlight` (`xcodebuild -exportArchive
+Runs `RunUAT ExportAppleBuild -Plist=ExportOptions_UploadAppStore` (`xcodebuild -exportArchive
 ... -allowProvisioningUpdates`) as the Apple ID signed in to **Xcode → Settings → Accounts**
 (Account Holder, Admin or App Manager). No app-specific password is needed.
+
+The plist is the project's own `Build/Xcode/ExportOptions_UploadAppStore.plist`, not the engine's
+`ExportOptions_UploadTestFlight`: that one sets `testFlightInternalTestingOnly`, which uploads every
+build as **TestFlight internal only**. Such a build installs from TestFlight but is greyed out in
+the App Store version's **Add Build** picker and can never be submitted for review. Ours turns it
+off (and `manageAppVersionAndBuildNumber` off, so the seeded build number is kept). The version in
+App Store Connect must also match `VersionInfo` exactly (`1.0.0`, not `1.0`).
 
 Alternative: **Xcode → Window → Organizer**, pick the archive (File → Import if it is not listed) →
 **Distribute App → TestFlight & App Store**. Transporter needs an exported `.ipa` and is not needed.
