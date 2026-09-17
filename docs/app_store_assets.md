@@ -38,10 +38,9 @@ Constraints that shape the plan:
   are fine; retouched or invented UI is not. So the Mac desktop build, which renders with the desktop
   renderer, is not a source for store screenshots. It is fine as a source for the icon and for
   feature art that is not presented as a screen.
-- **Shipping hides `snorkeler.TouchDebug`**; a Development build shows magenta crosshairs and a
-  readout unless it is switched off in the on-device console. Captures come from a Development build
-  (it has the console commands that stage a shot) with TouchDebug off, or from the TestFlight build
-  of the same source.
+- **`snorkeler.TouchDebug` is off by default in every build** (it used to be on in Development and
+  showed magenta crosshairs and a readout). Captures come from a Development build (it has the
+  console commands that stage a shot) or from the TestFlight build of the same source.
 - Everything in this repo is generated from source. The assets should be too: one CPython script,
   Pillow + numpy (already installed on the Mac) and ffmpeg (installed), no Photoshop files.
 

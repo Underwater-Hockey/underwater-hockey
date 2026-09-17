@@ -77,11 +77,7 @@ static TAutoConsoleVariable<int32> CVarSnorkelerTouchControls(
 // different pixel spaces and snorkeler.TouchScale is the knob.
 static TAutoConsoleVariable<int32> CVarSnorkelerTouchDebug(
 	TEXT("snorkeler.TouchDebug"),
-#if UE_BUILD_SHIPPING
 	0,
-#else
-	1,
-#endif
 	TEXT("1 = draw a crosshair where the engine reports each finger and log every touch press."),
 	ECVF_Default);
 
@@ -2261,7 +2257,7 @@ void ASnorkelerPlayerController::PhotoMode(const FString& ShotName)
 		{
 			UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s: %s"), S.Name, S.Hint);
 		}
-		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode <shot> auto [scale=3.28]: the shot's own script acts and captures; PhotoMode off: speed x1, crosshairs back, HUD shown"));
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode <shot> auto [scale=3.28]: the shot's own script acts and captures; PhotoMode off: speed x1, HUD shown"));
 		return;
 	}
 	if (Shot == TEXT("off"))
@@ -2270,7 +2266,7 @@ void ASnorkelerPlayerController::PhotoMode(const FString& ShotName)
 		bPhotoSession = false;
 		bPhotoHoldHuman = false;
 		USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, false);
-		SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 1);
+		SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 0);
 		SnorkelerSetCVarInt(TEXT("snorkeler.HudHide"), 0);
 		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode: off"));
 		return;
