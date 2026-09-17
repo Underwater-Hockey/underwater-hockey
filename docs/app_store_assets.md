@@ -208,8 +208,11 @@ python3 Scripts/gen_store_assets.py check       # sizes, alpha, colour space, co
 Design notes:
 
 - Vector drawing at 4x with supersampled downscale (Pillow has no antialiasing of its own).
-- The MK1 outline is read from `Source/PoolSnorkeler/SnorkelerStickMesh.cpp` station tables at
-  run time with a regex, with a hard-coded fallback copy so the script never fails on a refactor.
+- The pusher outline is `_STICK_TRACE` in the script: traced (sub-pixel, lightly smoothed) from a
+  side render of the pusher picked on 2026-09-17 and scaled to 35 cm, with the flat face and the
+  thickness band under it as separate edges. The in-game mesh (`SnorkelerStickMesh.cpp`) was
+  retabled from the same trace (flat face only), so the icon and the stick in the water still match;
+  change both together.
 - The Roboto face: copy from the engine (`Engine/Content/Slate/Fonts/Roboto-Bold.ttf`) at run
   time via `UE_ROOT`, with a fallback to the system font, so captions match the HUD.
 - `check` is also run by `mac_build_ios.sh dist` before archiving (extend the archive check).
@@ -324,7 +327,7 @@ are taken in-engine at 2868 x 1320 on the 16 Pro (see "hands-free capture" below
 ### Built
 
 - **`Scripts/gen_store_assets.py`** (section 5.1): `icon`, `launch`, `shots`, `preview`, `check`,
-  `all`. The icon is drawn from the MK1 station tables read out of `SnorkelerStickMesh.cpp`; light,
+  `all`. The icon is drawn from the traced `_STICK_TRACE` pusher outline; light,
   dark and tinted variants; launcher sizes; `Store/out/icon_contact.png` is the legibility sheet.
   `shots` takes the frame named per shot in **`Store/picks.json`** (a path under `Store/raw/`),
   composes 2868 x 1320 with the caption from `Store/captions.json` (`anchor` bl / tl / tr / br /

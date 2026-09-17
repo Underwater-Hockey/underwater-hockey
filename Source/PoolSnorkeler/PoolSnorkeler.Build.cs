@@ -38,7 +38,7 @@ public class PoolSnorkeler : ModuleRules
 			// runtime module with no platform restriction; iOS's AudioMixerAudioUnit backend is built on it.
 			"AudioMixer",
 			// FMeshDescription + FMeshDescriptionBuilder -> UStaticMesh::BuildFromMeshDescriptions: the
-			// MK1-style pusher plate is generated at runtime and shared by every swimmer
+			// pusher plate is generated at runtime and shared by every swimmer
 			// (Source/PoolSnorkeler/SnorkelerStickMesh.*). All three are runtime engine modules.
 			"MeshDescription",
 			"StaticMeshDescription",

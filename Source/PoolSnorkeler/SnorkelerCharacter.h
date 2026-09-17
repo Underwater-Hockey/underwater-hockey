@@ -337,7 +337,7 @@ protected:
 	/** Puck anchor: the middle of the blade's inner (concave) pushing face, pushed 5 cm out in front
 		of it (puck radius 4 cm + 1 cm gap). GetStickPoint() returns this, Z-snapped to the floor. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TObjectPtr<USceneComponent> StickBladeTip;
-	/** The pusher: one "StickPlate" part carrying the runtime-built MK1-style plate (SnorkelerStickMesh,
+	/** The pusher: one "StickPlate" part carrying the runtime-built pusher plate (SnorkelerStickMesh,
 	    swapped in by ResolveBodyShapes); shown whenever the swimmer is in the water. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> StickMeshes;
 
@@ -361,8 +361,9 @@ protected:
 	    StickBladeTip, so GetStickPoint, pick-up reach and steals all follow the choice. */
 	UPROPERTY(EditAnywhere, Category = "Gear|Stick") bool bCarryPuckInFrontOfStick = true;
 	/** Stick-space X (from the handle centre toward the blade) where the carried puck touches the
-	    stick: the middle of the MK1's wide blade. It was 7 (an inch past the glove), which on the MK1's
-	    13 cm handle put the puck against the HANDLE - on device the stick read as flipped in the hand. */
+	    stick: the middle of the blade (the handle-to-blade step is at 6.4). It was 7 (an inch past the
+	    glove), which on the 13 cm handle put the puck against the HANDLE - on device the stick read as
+	    flipped in the hand. */
 	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float PuckCarryAlongStick = 16.0f;
 	/** Puck centre to stick axis, horizontally: puck radius 4 cm + the blade face's 0.6..1.8 cm offset
 	    from the axis (1.2 cm plate, stepped 1.2 cm off the handle line), so the rim just touches it. */
