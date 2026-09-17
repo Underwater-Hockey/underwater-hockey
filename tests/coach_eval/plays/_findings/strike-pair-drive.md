@@ -22,3 +22,34 @@ demo profile every bot swims at exactly the same speed, so a carrier can never b
 only progress possible is a chain of passes, each of which is itself a coin toss at the landing spot.
 Worth considering: a small carrier speed advantage (or a steal cooldown after a pick-up, the way
 `StealProtectSeconds` already protects a victim) so that possession means something.
+
+---
+
+## Update, 2026-09-17 (Windows): 6 of 12, and the exchange the instruction asked for
+
+The `drive` phase's caption said "pass when a defender commits" and its rules contained no pass at
+all, so the only mechanism the play had was carrying - which is exactly what this note measured as
+impossible. The instruction's own words are "those two drive it together and **pass between them
+whenever a defender commits**", so the exchange is now in the rules: a `pass_to` the partner, `kind`
+`bump`, when a blade is inside 150 cm, the partner is clear (`opponents_within(partner, 200) == 0`)
+and within 240 cm.
+
+Two details cost several revisions each:
+
+* **It has to be gated on `t_in_phase > 1.5`.** A defender is always inside 150 cm at a strike, so
+  without the gate the pair's first act was to give the puck away on the pick-up tick
+  (`pickup at 5.3 s (RF picked it up); loose at 5.4 s (RF released it)`), which is not driving.
+* **The partner has to be close.** At 320 cm a "bump" decelerates for 1.4 s, and the partner was
+  still 3 m adrift when it landed, which broke `together` more often than the carry did. 240 cm.
+* Making the pair swim **level** with the puck instead of trailing it (the instruction's "sprint
+  level with each other") was tried and is much worse - 1 of 8 - presumably because a supporter
+  abreast of the carrier contests its own puck. The trailing offsets are kept.
+
+It is also the play that gained most from the engine fix that stopped freezing a passer for the
+whole flight (`docs/coach_mode.md` fault 15): a `pass_to` here used to cost the passer its
+"swims alongside as support", which is why the first ball is still a `dump`.
+
+Measured over `--seeds 6 --clocks 30,60j`: **6 of 12**, `together` 9/12, `progress` 8/12, against
+1-2 of 6 before. The underlying limitation in this note is unchanged - a carrier is tackled about
+0.8 s after any pick-up made inside 3 m of a defender - and it is why this is still the weakest play
+in the catalogue.

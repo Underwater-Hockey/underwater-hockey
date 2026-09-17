@@ -218,7 +218,9 @@ bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 		{
 			if (Playbook->GetTeamMode(Who->GetTeam()) != EUwhOpponentMode::Default) { return false; }
 			// A pass to a named receiver is theirs to take: neither the passer nor a teammate may
-			// scoop it while it is still on its way.
+			// scoop it while it is still on its way, and the defence may not take it off the floor
+			// once it has stopped with the receiver standing over it (PassArrivalRadius). A pass
+			// still travelling is a fair contest.
 			if (Playbook->IsPassReservedAgainst(Who)) { return false; }
 		}
 	}

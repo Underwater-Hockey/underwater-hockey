@@ -185,7 +185,9 @@ public:
 	/** True while a pass of Who's team to a named receiver is on its way and Who is not that receiver
 	    (the passer included): the pick-up refuses them, so a teammate on the normal tree running
 	    through the lane cannot take a pass the coach gave to somebody else (the wall swing's RF took
-	    LW's swing). Opponents are unaffected - a live defence may still pick a loose pass off. */
+	    LW's swing). The other side is refused only in the one case the pass has already been won:
+	    the puck has come to REST and the named receiver is standing inside PassArrivalRadius of it.
+	    A pass still travelling is anybody's. */
 	bool IsPassReservedAgainst(const ASnorkelerCharacter* Who) const;
 
 	// ---- events (bound to APuckActor / ASnorkelerGameMode delegates) -------
@@ -200,6 +202,13 @@ public:
 
 	/** Seconds after a release within which a pick-up by a teammate counts as a received pass. */
 	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") float PassWindowSeconds = 5.f;
+	/** How close the named receiver has to be to a pass that has COME TO REST for the pass to be his
+	    (cm; 0 = off). A pass in flight is anybody's - a defender who reads it and gets there first has
+	    earned it - but once the puck has stopped with the man it was aimed at standing over it, the
+	    pick-up was a coin toss decided by a few centimetres, and a converging defender won it about
+	    four times in ten (`_findings/swing-when-stacked.md`, `_findings/strike-33-flick-right.md`).
+	    Coach mode only, and only for a pass named by a `pass_to`. */
+	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") float PassArrivalRadius = 120.f;
 	/** Demo mode may take the engine onto a fixed 1/60 s step (Coach.Run in PIE). The menu's coach session
 	    turns this off: on a phone the frame rate is the display's, and a fixed step at 120 Hz is double speed. */
 	UPROPERTY(EditAnywhere, Category = "UWH|Playbook") bool bDemoUsesFixedStep = true;

@@ -332,6 +332,13 @@
    "rules": {
     "RF": [
      {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(CF, 200) == 0 and player(CF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "CF",
+       "kind": "bump"
+      }
+     },
+     {
       "when": "me.carrying and puck.u < 0.68",
       "do": {
        "carry_to": "driveLane",
@@ -359,6 +366,13 @@
      }
     ],
     "CF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(RF, 200) == 0 and player(RF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "RF",
+       "kind": "bump"
+      }
+     },
      {
       "when": "me.carrying and puck.u < 0.68",
       "do": {
@@ -405,6 +419,13 @@
    "rules": {
     "RF": [
      {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(CF, 200) == 0 and player(CF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "CF",
+       "kind": "bump"
+      }
+     },
+     {
       "when": "me.carrying and puck.u < 0.68",
       "do": {
        "carry_to": "driveLane",
@@ -432,6 +453,13 @@
      }
     ],
     "CF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(RF, 200) == 0 and player(RF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "RF",
+       "kind": "bump"
+      }
+     },
      {
       "when": "me.carrying and puck.u < 0.68",
       "do": {
@@ -491,5 +519,5 @@
    "when": "puck.u > 0.65"
   }
  ],
- "notes": "The sideways ball is a `dump` at a point out to the right, not a `pass_to`: pass_to aims 60 cm in front of the receiver's blade and leads a moving receiver by the puck's whole travel time, and RF - leaving the same goal line as CF - is still at full sprint when CF wins the puck, so the pass was led a metre and a half past him into their arriving forwards every time. A dump goes exactly 150 cm along the line to its aim with no lead, so the puck stops on rfSpot where RF is already standing, and it leaves CF free (a pass_to freezes the passer until the pass is collected) to swim alongside as the coach asks. CF backs off to 230 cm while the puck is in motion so it cannot re-take its own bump; the other four are parked 250 cm off the puck for the same reason. Staged on the goal line instead of setup.kickoff: the built-in kick-off line-up puts CF at v 0.5 and RF at v 0.7, which is 300 cm apart - exactly the 'together' limit - on the very first sample, so the expectation was decided by rounding. Here the two forwards line up level and 120 cm apart, which is the picture the coach drew; their six are staged on their own goal line in the same kick-off order, so the race is unchanged. In the drive the carrier sprints only while the puck is short of u 0.68 and then holds up, so the pair closes again and nobody shoots (a goal would end the play before the 12 s 'together' window closes). Their side is slowed to 110 cm/s (setup.opponent_skills): at the demo profile every bot swims at exactly our speed, so a carrier can never break contact and 'the two of them drive it together' is not playable at all."
+ "notes": "The sideways ball is a `dump` at a point out to the right, not a `pass_to`: pass_to aims 60 cm in front of the receiver's blade and leads a moving receiver by the puck's whole travel time, and RF - leaving the same goal line as CF - is still at full sprint when CF wins the puck, so the pass was led a metre and a half past him into their arriving forwards every time. A dump goes exactly 150 cm along the line to its aim with no lead, so the puck stops on rfSpot where RF is already standing, and it leaves CF free (a pass_to freezes the passer until the pass is collected) to swim alongside as the coach asks. CF backs off to 230 cm while the puck is in motion so it cannot re-take its own bump; the other four are parked 250 cm off the puck for the same reason. Staged on the goal line instead of setup.kickoff: the built-in kick-off line-up puts CF at v 0.5 and RF at v 0.7, which is 300 cm apart - exactly the 'together' limit - on the very first sample, so the expectation was decided by rounding. Here the two forwards line up level and 120 cm apart, which is the picture the coach drew; their six are staged on their own goal line in the same kick-off order, so the race is unchanged. In the drive each of the pair bumps the puck to the other as soon as a blade is inside 150 cm and the other is clear - the instruction's 'pass between them whenever a defender commits'. Carrying it out is not possible: at the demo profile a carrier is tackled within about 0.8 s of any pick-up made inside 3 m of a defender (_findings/strike-pair-drive.md), so the only way the pair moves the puck up the pool is the exchange. It is a pass_to rather than a dump because a passer now keeps running its own rule instead of being frozen for the flight, so CF really does swim alongside. In the drive the carrier sprints only while the puck is short of u 0.68 and then holds up, so the pair closes again and nobody shoots (a goal would end the play before the 12 s 'together' window closes). Their side is slowed to 110 cm/s (setup.opponent_skills): at the demo profile every bot swims at exactly our speed, so a carrier can never break contact and 'the two of them drive it together' is not playable at all."
 }

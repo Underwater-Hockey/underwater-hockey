@@ -152,6 +152,21 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
+	// ---- reproducibility ------------------------------------------------------
+	/** Pin every bot's own random stream to (run seed, profile name).
+	    Without this a controller mixed a draw from the engine's GLOBAL generator into its seed, so
+	    its stream depended on how many draws everything before it had taken - which in the warm
+	    `-SimServe` process means the runs EARLIER IN THE BATCH. That is what made the same play,
+	    the same seed and the same clock score differently from one batch to the next
+	    (`tests/coach_eval/plays/_findings/_reproducibility.md`). The profile name already tells two
+	    bots apart on its own, so the global draw was only ever buying variety BETWEEN SESSIONS,
+	    which is what `Clear` restores. Set by USimScenarioLibrary::SetupScenario and by coach mode's
+	    demo tuning; normal play never calls it.
+	    Pass a World to re-seed the controllers that already exist under the new rule; the sim
+	    harness spawns its bots afterwards and so passes none. */
+	static void SetDeterministicSeed(int32 Seed, UWorld* World = nullptr);
+	static void ClearDeterministicSeed();
+
 	// ---- state --------------------------------------------------------------
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhAiState GetState() const { return State; }
 	/** Human-readable state, for the log and for a HUD readout.
@@ -263,6 +278,12 @@ public:
 	/** ...and holds station once the target is this close (cm), which for a loose puck means inside
 	    ArmReach, so the pick-up fires whichever way the blade happens to point. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveStopDistance = 80.f;
+	/** ...except once the puck has actually come to REST, when the receiver closes to this instead
+	    (cm). The hold above exists so a receiver does not orbit a puck that is still travelling; on a
+	    puck that has stopped it was a handicap, because the pick-up goes to whoever is nearest when
+	    the lock expires and a converging defender only had to be willing to close the last 80 cm
+	    (`_findings/swing-when-stacked.md`: their RF won a landed flick by 2 cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveRestStopDistance = 25.f;
 
 	// ---- court geometry (cm; see CLAUDE.md "Conventions") -------------------
 	/** Goal line defended by White (the human). */
@@ -569,8 +590,9 @@ protected:
 	// =========================================================================
 	// Tactics helpers (implementations in the .cpp; all null-safe)
 	// =========================================================================
-	/** Seed the per-controller stream off the pawn name and the spawn time, so two bots that share a
-	    class still differ. Also picks this bot's noise phases and its preferred support side. */
+	/** Seed the per-controller stream off the pawn's profile name (plus the run seed when one has
+	    been set, else a draw from the engine's global generator), so two bots that share a class
+	    still differ. Also picks this bot's noise phases and its preferred support side. */
 	void SeedRandom(const APawn* ForPawn);
 	/** Sample a fresh reaction delay from the pawn's skills and log it. */
 	void TriggerReaction(const ASnorkelerCharacter* Me, const TCHAR* Why);
@@ -761,7 +783,8 @@ protected:
 	TWeakObjectPtr<APuckActor> CachedPuck;
 
 	// ---- A. reaction --------------------------------------------------------
-	/** Per-controller stream: seeded from the pawn name + spawn time in SeedRandom(). */
+	/** Per-controller stream: seeded in SeedRandom() from the profile name plus either the pinned
+	    run seed (SetDeterministicSeed) or a draw from the engine's global generator. */
 	FRandomStream Rng;
 	bool bRngSeeded = false;
 	/** Counts down; while positive the bot takes no new decision and re-issues its held steering. */
