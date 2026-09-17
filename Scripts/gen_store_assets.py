@@ -3,10 +3,9 @@
 gen_store_assets.py - the App Store assets of Underwater Hockey, generated from source.
 
 Plain CPython (numpy + Pillow, ffmpeg on PATH for the preview). No Photoshop files: the icon
-is drawn from the same MK1 pusher outline the game lofts its stick from
-(Source/PoolSnorkeler/SnorkelerStickMesh.cpp), captions come from Store/captions.json, and the
-store screenshots are composed from real device captures in Store/raw/. Plan and shot list:
-docs/app_store_assets.md.
+is drawn from a pusher outline traced from a reference render (the _STICK_TRACE table), captions
+come from Store/captions.json, and the store screenshots are composed from real device captures
+in Store/raw/. Plan and shot list: docs/app_store_assets.md.
 
     python3 Scripts/gen_store_assets.py icon        # 1024 master (+ dark, tinted), launcher sizes, contact sheet
     python3 Scripts/gen_store_assets.py launch      # Build/IOS/Resources/Graphics/LaunchScreenIOS.png
@@ -26,7 +25,7 @@ import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 try:
     from PIL import ImageCms
@@ -42,7 +41,6 @@ STORE = os.path.join(ROOT, "Store")
 RAW = os.path.join(STORE, "raw")
 OUT = os.path.join(STORE, "out")
 CAPTIONS = os.path.join(STORE, "captions.json")
-STICK_CPP = os.path.join(ROOT, "Source", "PoolSnorkeler", "SnorkelerStickMesh.cpp")
 UE_ROOT = os.environ.get("UE_ROOT", "/Users/Shared/Epic Games/UE_5.8")
 
 # ---- palette: the HUD's own (SnorkelerHUD.h "HUD|Style"), plus the water ------------------
@@ -119,35 +117,62 @@ def load_font(size, lang="en", bold=True):
     return ImageFont.load_default()
 
 
-# ============================================================================ the MK1 pusher
-_STICK_FALLBACK = {
-    "X": [-5.0, -3.0, 3.0, 6.5, 9.0, 12.0, 16.0, 20.0, 23.5, 25.5],
-    "CentreY": [0.0, 0.0, 0.0, 0.0, 0.3, 0.8, 1.2, 0.8, -1.2, -2.0],
-    "HalfWidth": [1.5, 1.5, 1.5, 1.5, 1.9, 2.5, 2.9, 3.1, 3.1, 3.0],
+# ============================================================================ the pusher
+# The icon's stick is traced from a render of the pusher (a 1271 x 758 side-lit render, silhouette
+# 1241 px long, edges found to a sub-pixel and lightly smoothed) and scaled to the CMAS 35 cm length, so 35.49 px per cm. Stick frame as in the game:
+# X from the butt (0) to the hook tip (35), +Y the straight top edge, -Y the hook side. Per station:
+# Top = the top edge, Face = the lower edge of the flat face, Edge = the lower edge of the plate's
+# thickness band that the render shows under the face (the notch at X 12.9 is the handle-to-blade step).
+_STICK_TRACE = {
+    "X": [
+        0.03, 0.08, 0.17, 0.25, 0.34, 0.42, 0.51, 0.59, 0.68, 0.76, 0.85,
+        1.24, 1.69, 2.14, 2.59, 3.04, 3.49, 3.95, 4.40, 4.85, 5.30, 5.75,
+        6.20, 6.65, 7.10, 7.55, 8.00, 8.45, 8.90, 9.36, 9.81, 10.26, 10.71,
+        11.16, 11.61, 12.06, 12.51, 12.96, 13.41, 13.86, 14.32, 14.77, 15.22, 15.67,
+        16.12, 16.57, 17.02, 17.47, 17.92, 18.37, 18.82, 19.28, 19.73, 20.18, 20.63,
+        21.08, 21.53, 21.98, 22.43, 22.88, 23.33, 23.78, 24.24, 24.69, 25.14, 25.59,
+        26.04, 26.49, 26.94, 27.39, 27.84, 28.29, 28.74, 29.19, 29.65, 30.10, 30.55,
+        31.00, 31.45, 31.90, 32.35, 32.80, 33.25, 33.70, 34.15, 34.24, 34.32, 34.41,
+        34.49, 34.58, 34.66, 34.75, 34.83, 34.92, 35.00,
+    ],
+    "Top": [
+        0.31, 0.61, 0.81, 0.87, 0.93, 0.99, 1.03, 1.07, 1.10, 1.12, 1.14,
+        1.22, 1.26, 1.27, 1.26, 1.23, 1.19, 1.14, 1.08, 1.03, 0.98, 0.94,
+        0.90, 0.87, 0.86, 0.85, 0.86, 0.88, 0.91, 0.95, 1.01, 1.09, 1.18,
+        1.28, 1.40, 1.52, 1.65, 1.78, 1.92, 2.05, 2.18, 2.31, 2.43, 2.54,
+        2.65, 2.75, 2.84, 2.92, 3.00, 3.07, 3.14, 3.20, 3.25, 3.30, 3.34,
+        3.38, 3.42, 3.45, 3.47, 3.49, 3.51, 3.52, 3.53, 3.54, 3.54, 3.54,
+        3.54, 3.53, 3.52, 3.51, 3.49, 3.47, 3.45, 3.42, 3.39, 3.36, 3.32,
+        3.27, 3.22, 3.16, 3.07, 2.96, 2.81, 2.59, 2.21, 2.11, 1.99, 1.87,
+        1.72, 1.55, 1.36, 1.14, 0.88, 0.52, -0.01,
+    ],
+    "Face": [
+        -0.16, -0.24, -0.37, -0.48, -0.57, -0.66, -0.75, -0.83, -0.90, -0.96, -1.02,
+        -1.25, -1.45, -1.61, -1.73, -1.82, -1.88, -1.93, -1.97, -2.01, -2.04, -2.07,
+        -2.10, -2.12, -2.14, -2.15, -2.16, -2.18, -2.18, -2.18, -2.18, -2.17, -2.15,
+        -2.13, -2.09, -2.05, -1.99, -1.92, -1.83, -1.74, -1.63, -1.52, -1.38, -1.22,
+        -1.07, -0.93, -0.81, -0.68, -0.57, -0.47, -0.38, -0.29, -0.22, -0.15, -0.09,
+        -0.03, 0.02, 0.05, 0.09, 0.11, 0.13, 0.13, 0.13, 0.11, 0.09, 0.05,
+        0.00, -0.06, -0.13, -0.23, -0.33, -0.45, -0.59, -0.75, -0.92, -1.12, -1.35,
+        -1.62, -1.91, -2.24, -2.61, -2.97, -3.26, -3.42, -3.06, -2.94, -2.82, -2.69,
+        -2.55, -2.39, -2.21, -2.00, -1.75, -1.40, -0.91,
+    ],
+    "Edge": [
+        -0.19, -0.27, -0.40, -0.50, -0.60, -0.69, -0.78, -0.87, -0.96, -1.04, -1.11,
+        -1.41, -1.67, -1.86, -2.01, -2.12, -2.21, -2.27, -2.32, -2.37, -2.41, -2.44,
+        -2.47, -2.50, -2.53, -2.55, -2.57, -2.58, -2.60, -2.61, -2.61, -2.61, -2.60,
+        -2.58, -2.56, -2.53, -2.56, -2.65, -2.66, -2.57, -2.46, -2.33, -2.19, -2.04,
+        -1.89, -1.74, -1.60, -1.46, -1.33, -1.22, -1.11, -1.01, -0.92, -0.84, -0.77,
+        -0.70, -0.64, -0.59, -0.54, -0.51, -0.48, -0.47, -0.46, -0.47, -0.48, -0.51,
+        -0.55, -0.61, -0.67, -0.76, -0.86, -0.97, -1.10, -1.26, -1.44, -1.64, -1.87,
+        -2.14, -2.45, -2.79, -3.14, -3.46, -3.64, -3.56, -3.09, -2.97, -2.85, -2.72,
+        -2.58, -2.42, -2.24, -2.03, -1.78, -1.43, -0.94,
+    ],
 }
 
 
-def stick_tables():
-    """The station tables, read from SnorkelerStickMesh.cpp so the icon follows the mesh; the
-    copy above is the fallback if the file moves or the tables are renamed."""
-    tables = dict(_STICK_FALLBACK)
-    try:
-        src = open(STICK_CPP, encoding="utf-8").read()
-        for key in ("X", "CentreY", "HalfWidth"):
-            m = re.search(r"SnkStick%s\[SnkStickCount\]\s*=\s*\{([^}]*)\}" % key, src)
-            if m:
-                vals = [float(v.strip().rstrip("f")) for v in m.group(1).split(",") if v.strip()]
-                if len(vals) == len(tables[key]) or len(vals) >= 4:
-                    tables[key] = vals
-        if len({len(v) for v in tables.values()}) != 1:
-            tables = dict(_STICK_FALLBACK)
-    except OSError:
-        pass
-    return tables
-
-
 def catmull_rom(xs, ys, at):
-    """SnkStickSpline: clamped Catmull-Rom through (xs[i], ys[i])."""
+    """Clamped Catmull-Rom through (xs[i], ys[i]); xs strictly increasing."""
     n = len(xs)
     if at <= xs[0]:
         return ys[0]
@@ -162,32 +187,22 @@ def catmull_rom(xs, ys, at):
     return 0.5 * ((2 * p1) + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (3 * p1 - p0 - 3 * p2 + p3) * t3)
 
 
-def stick_outline(width_scale=1.0, spacing=0.25):
-    """Closed outline of the pusher seen from above, in cm, stick frame (+X butt -> tip, hook
-    toward -Y), exactly as SnkStickBuildStations lays the stations: quarter-round butt, body,
-    quarter-round tip. Returns (points, tables)."""
-    tb = stick_tables()
-    xs, cy, hw = tb["X"], tb["CentreY"], tb["HalfWidth"]
-    butt_x, tip_x = xs[0], xs[-1]
-    stations = []  # (x, centre_y, half_width)
-    cap_steps = 24
-    butt_r = hw[0]
-    for step in range(cap_steps, 0, -1):
-        a = math.pi / 2 * step / cap_steps
-        stations.append((butt_x - butt_r * math.sin(a), catmull_rom(xs, cy, butt_x),
-                         catmull_rom(xs, hw, butt_x) * math.cos(a) * width_scale))
-    steps = max(1, math.ceil((tip_x - butt_x) / spacing))
+def stick_outline(spacing=0.1):
+    """The traced pusher resampled smoothly, in cm, stick frame. Returns (face, band, stations):
+    `face` the closed outline of the flat face, `band` the closed thickness strip under it on the
+    hook side, `stations` (x, top, face, edge) samples."""
+    tb = _STICK_TRACE
+    xs = tb["X"]
+    steps = max(1, math.ceil((xs[-1] - xs[0]) / spacing))
+    stations = []
     for i in range(steps + 1):
-        x = butt_x + (tip_x - butt_x) * i / steps
-        stations.append((x, catmull_rom(xs, cy, x), catmull_rom(xs, hw, x) * width_scale))
-    tip_r = hw[-1]
-    for step in range(1, cap_steps + 1):
-        a = math.pi / 2 * step / cap_steps
-        stations.append((tip_x + tip_r * math.sin(a), catmull_rom(xs, cy, tip_x),
-                         catmull_rom(xs, hw, tip_x) * math.cos(a) * width_scale))
-    left = [(x, c - w) for (x, c, w) in stations]        # the -Y (hook) edge
-    right = [(x, c + w) for (x, c, w) in reversed(stations)]
-    return left + right, tb, stations
+        x = xs[0] + (xs[-1] - xs[0]) * i / steps
+        stations.append((x, catmull_rom(xs, tb["Top"], x), catmull_rom(xs, tb["Face"], x),
+                         catmull_rom(xs, tb["Edge"], x)))
+    top = [(x, t) for (x, t, f, e) in stations]
+    face = [(x, f) for (x, t, f, e) in reversed(stations)]
+    edge = [(x, min(e, f)) for (x, t, f, e) in stations]
+    return top + face, edge + face, stations
 
 
 class Frame:
@@ -207,24 +222,28 @@ class Frame:
 
 
 def draw_mark(size, bg=None, stick_rgb=STICK_WHITE, puck_rgb=PUCK_BLACK, shadow=True, return_masks=False):
-    """The icon's mark: the MK1 pusher coming in from the top-right with its hook cradling the
+    """The icon's mark: the pusher coming in from the top-right with its hook cradling the
     puck, top-down. Drawn at SS x `size` and downsampled. `bg` is a float HxWx3 background at
     the supersampled size, or None for a transparent RGBA result."""
     S = size * SS
-    width_scale = 1.3   # the true 3 cm handle is 3 px at 60 px: widened a third for legibility
-    outline, tb, stations = stick_outline(width_scale)
-    length_cm = (tb["X"][-1] + tb["HalfWidth"][-1]) - (tb["X"][0] - tb["HalfWidth"][0])
+    face_outline, band_outline, stations = stick_outline()
+    length_cm = stations[-1][0] - stations[0][0]
     px_per_cm = size * 0.76 / length_cm * SS
     angle = 138.0  # butt top-right, tip bottom-left
 
     # The puck: an 8 cm puck is 8 px at 60 px, so the icon's is 15 cm - it has to read as a disc.
     puck_r_cm = 7.6
-    # Tangent to the hook edge over the blade's bow, on the hook side, with a small gap.
-    hook_edge = min(c - w for (x, c, w) in stations if 12.0 <= x <= 19.5)
-    puck_cm = (15.5, hook_edge - puck_r_cm - 0.35)
+    gap_cm = 0.35
+    # Nestle it into the hook-side hollow of the blade between the step and the hook tip: for each
+    # candidate centre X, the highest centre that clears the plate's lower edge; keep the highest.
+    def clear_y(cx):
+        return min(e - math.sqrt(puck_r_cm ** 2 - (x - cx) ** 2)
+                   for (x, t, f, e) in stations if abs(x - cx) < puck_r_cm) - gap_cm
+    best_x = max((14.0 + 0.25 * i for i in range(int((31.0 - 14.0) / 0.25) + 1)), key=clear_y)
+    puck_cm = (best_x, clear_y(best_x))
 
     # Centre the pair: bounding box in the stick frame, then place its centre on the canvas centre.
-    pts = np.array(outline)
+    pts = np.array(face_outline + band_outline)
     px = np.append(pts[:, 0], [puck_cm[0] - puck_r_cm, puck_cm[0] + puck_r_cm])
     py = np.append(pts[:, 1], [puck_cm[1] - puck_r_cm, puck_cm[1] + puck_r_cm])
     probe = Frame((0, 0), angle, 1.0)
@@ -233,8 +252,11 @@ def draw_mark(size, bg=None, stick_rgb=STICK_WHITE, puck_rgb=PUCK_BLACK, shadow=
     origin = np.array([S / 2, S / 2]) - centre_cm_img * px_per_cm
     frame = Frame(origin, angle, px_per_cm)
 
-    stick_mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(stick_mask).polygon([frame(x, y) for x, y in outline], fill=255)
+    face_mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(face_mask).polygon([frame(x, y) for x, y in face_outline], fill=255)
+    band_mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(band_mask).polygon([frame(x, y) for x, y in band_outline], fill=255)
+    stick_mask = ImageChops.lighter(face_mask, band_mask)
     puck_mask = Image.new("L", (S, S), 0)
     pc = frame(*puck_cm)
     pr = puck_r_cm * px_per_cm
@@ -259,13 +281,15 @@ def draw_mark(size, bg=None, stick_rgb=STICK_WHITE, puck_rgb=PUCK_BLACK, shadow=
                 alpha = np.maximum(alpha, sh)
 
     # Stick: white with a soft bevel (the blurred mask darkens the edges) and a faint lateral
-    # shade toward the hook side, so it reads as a plate, not a flat cut-out.
+    # shade toward the hook side, so it reads as a plate, not a flat cut-out; the thickness band
+    # under the face is a step darker, as in the reference render.
     sm = mask_to_float(stick_mask)
+    band = np.clip(mask_to_float(band_mask) - mask_to_float(face_mask), 0, 1)
     bevel = mask_to_float(blur(stick_mask, 0.006 * S))
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     lateral = ((xx - S / 2) * frame.n[0] + (yy - S / 2) * frame.n[1]) / (S * 0.5)
     stick_col = np.asarray(stick_rgb, np.float32)[None, None, :] / 255.0
-    stick_shade = (0.80 + 0.20 * bevel) * (1.0 - 0.10 * np.clip(-lateral, 0, 1))[:, :, None]
+    stick_shade = (0.80 + 0.20 * bevel) * (1.0 - 0.10 * np.clip(-lateral, 0, 1))[:, :, None] * (1.0 - 0.22 * band)
     canvas = canvas * (1 - sm) + stick_col * stick_shade * sm
 
     # Puck: a flat black disc seen from above - a faint top-to-bottom grade on the face, a
