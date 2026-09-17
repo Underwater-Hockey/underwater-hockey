@@ -522,7 +522,7 @@ void ASnorkelerCharacter::BeginPlay()
 		// is the mask border).
 		ConfigureCameraPostProcess(FollowCamera, false);
 		ConfigureCameraPostProcess(FirstPersonCamera, true);
-		// Apply the persisted view choice (third person unless someone flipped bFirstPerson in defaults).
+		// Apply the persisted view choice (first person unless someone flipped bFirstPerson in defaults).
 		SetFirstPerson(bFirstPerson);
 	}
 	else
