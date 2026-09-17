@@ -1,0 +1,123 @@
+{
+ "name": "defensive-third-wall",
+ "version": 1,
+ "description": "Whoever gets the puck in our own third takes it straight to the nearest side wall - no curl, no hanging on, never across the middle or in front of our goal - then angles it quickly up the wall before it gets stuck in the corner.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallUp": {"u": 0.62, "v": 0.94}
+ },
+ "setup": {
+  "puck": {"u": 0.2, "v": 0.6},
+  "carrier": "CB",
+  "players": {
+   "CB": {"u": 0.18, "v": 0.6, "down": true},
+   "RB": {"u": 0.15, "v": 0.75, "down": true},
+   "*": {"down": false}
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CF": {"u": 0.3, "v": 0.5, "down": true},
+   "LF": {"u": 0.32, "v": 0.65, "down": true}
+  },
+  "opponent_skills": {
+   "*": {"SwimSpeed": 125},
+   "CF": {"SwimSpeed": 112, "Reach": 112},
+   "LF": {"SwimSpeed": 112, "Reach": 112}
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seconds": 20,
+  "seed": 11
+ },
+ "phases": [
+  {
+   "id": "to_wall",
+   "caption": "Own third: straight to the near wall; RB runs up the wall ahead of it",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and me.u < 0.34 and me.v < 0.86 and me.v > 0.14",
+      "do": {"carry_to": {"from": "strong_wall", "ahead": 80}, "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "wallUp", "style": "wall", "speed": "sprint"}},
+     {
+      "when": "puck.carrier is teammate",
+      "do": {"go_to": {"from": "strong_wall", "ahead": 330, "side": -70}, "depth": "bottom", "speed": "sprint"}
+     },
+     {"do": "default"}
+    ],
+    "*": [
+     {
+      "when": "me.carrying and me.u < 0.34 and me.v < 0.86 and me.v > 0.14",
+      "do": {"carry_to": {"from": "strong_wall", "ahead": 80}, "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "wallUp", "style": "wall", "speed": "sprint"}},
+     {"do": "default"}
+    ]
+   },
+   "next": [
+    {"to": "up_wall", "when": "puck.v > 0.86 and puck.carrier is teammate"},
+    {"to": "up_wall", "when": "t_in_phase > 5"}
+   ]
+  },
+  {
+   "id": "up_wall",
+   "caption": "On the wall: angle it up the wall quickly; RB ahead of it on the wall",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and me.u < 0.34 and me.v < 0.86 and me.v > 0.14",
+      "do": {"carry_to": {"from": "strong_wall", "ahead": 80}, "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "wallUp", "style": "wall", "speed": "sprint"}},
+     {
+      "when": "puck.carrier is teammate",
+      "do": {"go_to": {"from": "strong_wall", "ahead": 330, "side": -70}, "depth": "bottom", "speed": "sprint"}
+     },
+     {"do": "default"}
+    ],
+    "*": [
+     {
+      "when": "me.carrying and me.u < 0.34 and me.v < 0.86 and me.v > 0.14",
+      "do": {"carry_to": {"from": "strong_wall", "ahead": 80}, "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "wallUp", "style": "wall", "speed": "sprint"}},
+     {"do": "default"}
+    ]
+   },
+   "next": [
+    {"to": "end", "when": "puck.u > 0.42"},
+    {"to": "end", "when": "t_in_play > 19"}
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "to-wall",
+   "by": 7,
+   "when": "puck.v > 0.88",
+   "text": "the puck reaches the near wall"
+  },
+  {
+   "id": "not-middle",
+   "never": true,
+   "when": "puck.carrier is teammate and puck.u < 0.33 and puck.v < 0.55",
+   "until": "puck.v > 0.88",
+   "text": "the clearance goes to the near (right) wall, never back across the middle"
+  },
+  {
+   "id": "never-goal-mouth",
+   "never": true,
+   "when": "puck.dist_to(own_goal) < 300 and puck.carrier is teammate",
+   "until": "phase == end"
+  },
+  {"id": "up-the-wall", "by": 14, "when": "puck.u > 0.4"}
+ ],
+ "notes": "The zone rule is written for every position (\"*\"): in our third the carrier goes square to the near wall (strong_wall is the wall point level with the puck), then carries up it to a fixed point at u 0.62 rather than to a target 5 m ahead of a puck that keeps moving. RB runs up the wall 3.3 m ahead of the puck as the outlet; the clearance is carried rather than passed, because every pass out of our own third that missed put the puck loose in front of our own goal. The phase ends the moment the puck is past u 0.42, i.e. as soon as the clearance has worked. setup.opponent_skills slows the two forwards pressing the clearance to 112 cm/s with a 112 cm reach (and the rest of their side to 125): the lesson is our zone rule, and at the demo profile the two of them simply took the puck off the first carrier and the demo turned into a scrap in our own third instead of a clearance."
+}

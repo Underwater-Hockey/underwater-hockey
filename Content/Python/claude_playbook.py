@@ -326,7 +326,7 @@ KICKOFF_V = {'CF': 0.5, 'C': 0.433, 'FB': 0.367, 'CB': 0.567, 'LF': 0.3, 'RF': 0
 # The coach-mode skill profile every bot in a play gets (mirrors UwhPlayApplyDemoSkills): a 3 m
 # flick and a 1.5 m bump so the passes coaches draw are possible, no reaction delay so the picture
 # is deterministic; everything else the FSnorkelerSkills default, equal for both sides.
-DEMO_SKILLS = {'FlickDistance': 300.0, 'BumpDistance': 150.0, 'ReactionMin': 0.01, 'ReactionMax': 0.01}   # 0 would mean "unset" to the AI
+DEMO_SKILLS = {'SwimSpeed': 150.0, 'SprintMultiplier': 1.6, 'FlickDistance': 300.0, 'BumpDistance': 150.0, 'ReactionMin': 0.01, 'ReactionMax': 0.01}   # 0 would mean "unset" to the AI
 
 
 def kickoff_wall_y(position, team):
@@ -446,9 +446,13 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
         bots.append(dict(team=team, y=kickoff_wall_y(pos, team), position=pos,
                          skills=dict(DEMO_SKILLS, Name='%s-%s' % (OUR_LETTERS[i], pos))))
     our_count = len(bots)
+    # setup.opponent_skills {POS: {SwimSpeed: .., ...}} (and "*" for all of theirs) goes on top of the
+    # demo profile: "their striker is faster" (tests/coach_eval strike-lost-block-middle).
+    their_skills = setup.get('opponent_skills') or {}
     for i, pos in enumerate(their_positions):
+        extra = dict(their_skills.get('*') or {}, **(their_skills.get(pos) or {}))
         bots.append(dict(team=theirs_team, y=kickoff_wall_y(pos, theirs_team), position=pos,
-                         skills=dict(DEMO_SKILLS, Name='%s-%s' % (THEIR_LETTERS[i], pos))))
+                         skills=dict(DEMO_SKILLS, Name='%s-%s' % (THEIR_LETTERS[i], pos), **extra)))
 
     # Facing: everybody looks the way their team attacks (White +X = yaw 0, Black -X = yaw 180).
     our_yaw = 0.0 if team == 'White' else 180.0

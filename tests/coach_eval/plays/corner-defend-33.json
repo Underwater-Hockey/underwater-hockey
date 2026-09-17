@@ -1,0 +1,318 @@
+{
+ "name": "corner-defend-33",
+ "version": 1,
+ "description": "They have the puck in our right corner. RB is on it from the wall side, CF and RF come in from the open water and seal the exits so it stays in the corner, CB cycles behind RB, LB sits in the goal mouth and does not leave it, LF waits mid-pool as the outlet. Whoever wins it takes it up the wall, never across the front of the goal.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "mouth": {
+   "u": 0.05,
+   "v": 0.54
+  },
+  "goalSide": {
+   "u": 0.05,
+   "v": 0.75
+  },
+  "sealInner": {
+   "u": 0.15,
+   "v": 0.88
+  },
+  "sealOuter": {
+   "u": 0.05,
+   "v": 0.72
+  },
+  "cornerSpot": {
+   "u": 0.07,
+   "v": 0.94
+  },
+  "outletSpot": {
+   "u": 0.3,
+   "v": 0.92
+  },
+  "wallLane": {
+   "u": 0.5,
+   "v": 0.93
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.04,
+   "v": 0.96
+  },
+  "opponent_carrier": "CF",
+  "players": {
+   "RB": {
+    "u": 0.08,
+    "v": 0.93,
+    "down": true
+   },
+   "CF": {
+    "u": 0.15,
+    "v": 0.88,
+    "down": true
+   },
+   "RF": {
+    "u": 0.06,
+    "v": 0.72,
+    "down": true
+   },
+   "CB": {
+    "u": 0.08,
+    "v": 0.8,
+    "down": false
+   },
+   "LB": {
+    "u": 0.04,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.35,
+    "v": 0.6,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CF": {
+    "u": 0.04,
+    "v": 0.96,
+    "down": true
+   }
+  },
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 110,
+    "ReactionMin": 0.6,
+    "ReactionMax": 1.0
+   },
+   "CF": {
+    "SwimSpeed": 90,
+    "ReactionMin": 1.0,
+    "ReactionMax": 1.6
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 91,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "contain",
+   "caption": "RB on it from the wall side, CF and RF sealing the exits, CB cycling behind, LB in the mouth",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "outletSpot",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "wall"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 400",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "cornerSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "outletSpot",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 320",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "sealInner",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "outletSpot",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 260",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "sealOuter",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "outletSpot",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 170",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "screen": {
+        "opponent": "nearest",
+        "from": "own_goal"
+       }
+      }
+     },
+     {
+      "do": {
+       "hold": "goalSide",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "mouth",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallLane",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is teammate or puck.loose",
+      "do": {
+       "go_to": "outletSpot",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "u": 0.35,
+        "v": 0.72
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "held",
+     "when": "t_in_play > 18"
+    }
+   ]
+  },
+  {
+   "id": "held",
+   "caption": "Corner contained: the puck never came across the front of our goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "contain",
+   "never": true,
+   "when": "puck.carrier is opponent and puck.dist_to(own_goal) < 300",
+   "until": "t_in_play > 15",
+   "text": "the puck never reaches our three-metre arc while they have it"
+  },
+  {
+   "id": "no-goal",
+   "never": true,
+   "when": "event.goal",
+   "until": "t_in_play > 15"
+  },
+  {
+   "id": "lb-mouth",
+   "never": true,
+   "when": "player(LB).dist_to(own_goal) > 250",
+   "until": "t_in_play > 15"
+  },
+  {
+   "id": "win-up-wall",
+   "by": 15,
+   "when": "puck.carrier is teammate or puck.carrier is me"
+  }
+ ],
+ "notes": "Their side runs the demo profile with a 110 cm/s cruise and a 0.6-1.0 s reaction, and the corner carrier himself 90 cm/s with a 1.0-1.6 s reaction, because the lesson is the shape of the contain and not a straight race in the corner: on the raw profile the corner carrier out-swims the seal, drives across the goal line and scores, and a conceded goal also takes LB out of the mouth, since after a goal everybody swims back to the walls. RF seals the goal-line exit itself at (0.05, 0.72) and CB screens between their carrier and our goal rather than diving at him, because the way they got out of the corner was always along the goal line, and LF stays on the surface until one of ours touches it and only then drops onto the wall outlet 300 cm up from the corner - a swimmer at the surface cannot take a pass."
+}

@@ -1,0 +1,358 @@
+{
+ "name": "advantage-puck-33",
+ "version": 1,
+ "description": "Advantage puck in our half: CB takes it inside five seconds, swims it forward until he meets resistance and only then flicks it over the defenders to RF, who is lined up just ahead of the line with LF and CF beside him; RB trails the play and LB stays on the surface near our goal.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "lfLine": {
+   "u": 0.5,
+   "v": 0.45
+  },
+  "cfLine": {
+   "u": 0.5,
+   "v": 0.55
+  },
+  "rfLine": {
+   "u": 0.5,
+   "v": 0.65
+  },
+  "lbHome": {
+   "u": 0.2,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.4,
+   "v": 0.55
+  },
+  "players": {
+   "CB": {
+    "u": 0.37,
+    "v": 0.55,
+    "down": true
+   },
+   "LF": {
+    "u": 0.5,
+    "v": 0.45,
+    "down": true
+   },
+   "CF": {
+    "u": 0.5,
+    "v": 0.55,
+    "down": true
+   },
+   "RF": {
+    "u": 0.5,
+    "v": 0.65,
+    "down": true
+   },
+   "RB": {
+    "u": 0.35,
+    "v": 0.7,
+    "down": true
+   },
+   "LB": {
+    "u": 0.2,
+    "v": 0.5,
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_start": "advantage_line",
+  "opponent_players": {
+   "LB": {
+    "u": 0.56,
+    "v": 0.5,
+    "down": true
+   },
+   "CB": {
+    "u": 0.56,
+    "v": 0.6,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "take",
+   "caption": "CB takes the puck: five seconds",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": 150
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": "lbHome",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "do": "chase_puck"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "carry",
+     "when": "player(CB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "carry",
+   "caption": "CB swims it forward until he meets resistance",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": 150
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": "lbHome",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.5,
+        "v": 0.55
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "flick",
+     "when": "threat < 180"
+    },
+    {
+     "to": "flick",
+     "when": "t_in_phase > 5 and threat < 200"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "flick",
+   "caption": "Resistance: flick it over them to RF",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": 150
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": "lbHome",
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick",
+       "lead": 0
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.pass_received(RF)"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "RF has it",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "five-seconds",
+   "by": 5,
+   "when": "player(CB).carrying",
+   "text": "possession inside the five-second rule"
+  },
+  {
+   "id": "carry-first",
+   "never": true,
+   "when": "event.pass_sent and threat > 200",
+   "until": "phase == end"
+  },
+  {
+   "id": "over-to-rf",
+   "by": 9,
+   "when": "event.pass_received(RF)"
+  }
+ ],
+ "notes": ""
+}

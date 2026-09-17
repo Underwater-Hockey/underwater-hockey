@@ -478,8 +478,11 @@ bool UwhResolvePlayPoint(const FUwhPlayPoint& Point, const FUwhPlayFrame& Frame,
 		const FUwhPlayPoint* Found = Named.Find(Point.Name);
 		if (!Found)
 		{
-			if (OutError) { *OutError = FString::Printf(TEXT("\"%s\" is not a named point of this play"), *Point.Name); }
-			return false;
+			// Not one of the play's own points: a bare name is also allowed to be a landmark or a
+			// POSITION ("face": "RF"), which is what the Python validator accepts and what a coach
+			// writes. Resolving it here keeps the two validators from disagreeing - a mismatch used to
+			// abort the whole batch at run time.
+			return UwhPlayResolveFrom(Point.Name, Frame, Ctx, Named, OutWorld, OutError);
 		}
 		// One level only: a named point may be pitch / landmark / relative, never another name.
 		// Without this a pair of points naming each other would recurse forever.
@@ -1222,6 +1225,32 @@ namespace
 		Out.OpponentCount = UwhPlayHasField(Obj, TEXT("opponent_count"))
 			? static_cast<int32>(UwhPlayNumber(Obj, TEXT("opponent_count"), 6.0)) : -1;
 		Out.OpponentStart = UwhPlayString(Obj, TEXT("opponent_start"), FString()).TrimStartAndEnd();
+		Out.OpponentSkills.Reset();
+		const TSharedPtr<FJsonObject>* SkillsObj = nullptr;
+		if (Obj->TryGetObjectField(TEXT("opponent_skills"), SkillsObj) && SkillsObj && SkillsObj->IsValid())
+		{
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& PosPair : (*SkillsObj)->Values)
+			{
+				const TSharedPtr<FJsonObject>* Fields = nullptr;
+				if (!PosPair.Value.IsValid() || !PosPair.Value->TryGetObject(Fields) || !Fields || !Fields->IsValid())
+				{
+					Errors.Add(FString::Printf(TEXT("setup.opponent_skills.%s must be an object of skill values"), *PosPair.Key));
+					bOk = false;
+					continue;
+				}
+				TMap<FString, double>& Values = Out.OpponentSkills.Add(PosPair.Key);
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : (*Fields)->Values)
+				{
+					double Number = 0.0;
+					if (Field.Value.IsValid() && Field.Value->TryGetNumber(Number)) { Values.Add(Field.Key, Number); }
+					else
+					{
+						Errors.Add(FString::Printf(TEXT("setup.opponent_skills.%s.%s must be a number"), *PosPair.Key, *Field.Key));
+						bOk = false;
+					}
+				}
+			}
+		}
 		Out.Referees = FMath::Clamp(static_cast<int32>(UwhPlayNumber(Obj, TEXT("referees"), 0.0)), 0, 3);
 		Out.Seed = static_cast<int32>(UwhPlayNumber(Obj, TEXT("seed"), 7.0));
 		Out.Seconds = static_cast<float>(UwhPlayNumber(Obj, TEXT("seconds"), 40.0));
@@ -1624,16 +1653,19 @@ namespace
 		}
 
 		case EUwhPlayPointKind::Named:
-			if (!Play.Points.Contains(Point.Name))
+		{
+			EUwhPosition AsPosition = EUwhPosition::LF;
+			if (!Play.Points.Contains(Point.Name) && !UwhPositionFromName(Point.Name, AsPosition))
 			{
-				Errors.Add(FString::Printf(TEXT("%s: \"%s\" is not a named point of this play (points: %d)"),
+				Errors.Add(FString::Printf(TEXT("%s: \"%s\" is not a named point of this play, a landmark or a position (points: %d)"),
 					*Where, *Point.Name, Play.Points.Num()));
 			}
-			else if (UsedNames)
+			else if (Play.Points.Contains(Point.Name) && UsedNames)
 			{
 				UsedNames->Add(Point.Name);
 			}
 			break;
+		}
 		}
 	}
 
@@ -2281,7 +2313,7 @@ FString FUwhPlayLoader::DumpVocabulary()
 		Writer->WriteValue(TEXT("opponents"), FString(TEXT("default | static | passive | scripted")));
 		Writer->WriteValue(TEXT("breath"), FString(TEXT("real | generous | off")));
 		Writer->WriteValue(TEXT("opponent_start"), FString(TEXT("mirror_surface | advantage_line | advantage_taker")));
-		Writer->WriteValue(TEXT("keys"), FString(TEXT("kickoff, puck, carrier, players, roster, opponents, opponent_players, opponent_carrier, opponent_count, opponent_start, breath, referees, seed, seconds")));
+		Writer->WriteValue(TEXT("keys"), FString(TEXT("kickoff, puck, carrier, players, roster, opponents, opponent_players, opponent_carrier, opponent_count, opponent_skills, opponent_start, breath, referees, seed, seconds")));
 		Writer->WriteValue(TEXT("player_keys"), FString(TEXT("at (or u/v inline), down, breath, script")));
 		Writer->WriteObjectEnd();
 	}
@@ -2350,11 +2382,17 @@ namespace
 	 * 122 cm (4 ft), which is honest for a game but too short for the passes coaches actually draw
 	 * (the CNN glossary puts a strong flick at ~12 ft): the first headless wall swing died 1.2 m
 	 * out of a 4.6 m pass. Coach mode teaches, so it uses a 3 m flick and a 1.5 m bump, and no
-	 * reaction delay so the picture is deterministic. Everything else stays the FSnorkelerSkills
-	 * default (150 cm/s, 25 s lungs), equal for both sides.
+	 * reaction delay so the picture is deterministic. The swim speed is pinned too, at the 150 cm/s
+	 * cruise (x1.6 sprint) the plays, their deadlines and tests/coach_eval were written for: the match
+	 * default was cut to 105 after device playtesting, which silently pushed every coach timing
+	 * out of reach (a kick-off striker needed 5.3 s to the spot against a 4-5 s expectation, and
+	 * the wall swing's finisher ran out of phase time short of the goal). Coach timing must not
+	 * follow match tuning. Everything else stays the FSnorkelerSkills default, equal for both sides.
 	 */
 	void UwhPlayApplyDemoSkills(const TSharedPtr<FJsonObject>& Skills)
 	{
+		Skills->SetNumberField(TEXT("SwimSpeed"), 150.0);
+		Skills->SetNumberField(TEXT("SprintMultiplier"), 1.6);
 		Skills->SetNumberField(TEXT("FlickDistance"), 300.0);
 		Skills->SetNumberField(TEXT("BumpDistance"), 150.0);
 		// Not 0: FSnorkelerSkills treats a zero (or inverted) reaction range as "unset" and the AI
@@ -2529,6 +2567,14 @@ TSharedPtr<FJsonObject> FUwhPlayLoader::BuildRunSpec(const FUwhPlay& Play, EUwhT
 			TSharedPtr<FJsonObject> Skills = MakeShared<FJsonObject>();
 			Skills->SetStringField(TEXT("Name"), UwhPlayBotName(TEXT('N'), Index, TheirRoster[Index]));
 			UwhPlayApplyDemoSkills(Skills);
+			// setup.opponent_skills: "*" first, then this position's own values on top.
+			for (const FString& Key : { FString(TEXT("*")), FString(UwhPositionName(TheirRoster[Index])) })
+			{
+				if (const TMap<FString, double>* Values = Setup.OpponentSkills.Find(Key))
+				{
+					for (const TPair<FString, double>& Field : *Values) { Skills->SetNumberField(Field.Key, Field.Value); }
+				}
+			}
 			Bot->SetObjectField(TEXT("skills"), Skills);
 			Bots.Add(MakeShared<FJsonValueObject>(Bot));
 		}

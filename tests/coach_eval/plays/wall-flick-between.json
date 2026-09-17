@@ -1,0 +1,209 @@
+{
+ "name": "wall-flick-between",
+ "version": 1,
+ "description": "RB has the puck on the right wall with a defender in front of him and RF already past the defender further up the wall: RB flicks it along the wall between the defender and the wall to RF, and RF takes it on up the wall.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "rfSpot": {
+   "u": 0.58,
+   "v": 0.95
+  },
+  "wallUp": {
+   "u": 0.88,
+   "v": 0.95
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.45,
+   "v": 0.96
+  },
+  "carrier": "RB",
+  "players": {
+   "RB": {
+    "u": 0.43,
+    "v": 0.96,
+    "down": true
+   },
+   "RF": {
+    "u": 0.58,
+    "v": 0.95,
+    "down": true
+   },
+   "CF": {
+    "u": 0.55,
+    "v": 0.8,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "LB": {
+    "u": 0.5,
+    "v": 0.9,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "flick",
+   "caption": "RB flicks it up the wall past the defender to RF",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.55,
+        "v": 0.8
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "drive",
+   "caption": "RF takes it on up the wall",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "side": -220
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.78"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Up the wall",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "flick",
+   "by": 4,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "stays-on-wall",
+   "never": true,
+   "when": "puck.v < 0.85",
+   "until": "event.pass_received(RF)"
+  },
+  {
+   "id": "advance",
+   "by": 10,
+   "when": "puck.u > 0.7"
+  }
+ ],
+ "notes": "Static defender, so this is the pattern alone. RF holds his spot facing back down the wall, which puts his blade (and so the pass's landing point) between him and RB rather than behind him; the flick is sent at once along the wall line with the lane check off (a flick passes over a stick geometrically). RF then carries with style wall."
+}

@@ -217,9 +217,9 @@ bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 		if (const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World))
 		{
 			if (Playbook->GetTeamMode(Who->GetTeam()) != EUwhOpponentMode::Default) { return false; }
-			// A pass to a named receiver is theirs to take: the passer may not scoop it back while
-			// it is still on its way.
-			if (Playbook->IsPendingPasser(Who)) { return false; }
+			// A pass to a named receiver is theirs to take: neither the passer nor a teammate may
+			// scoop it while it is still on its way.
+			if (Playbook->IsPassReservedAgainst(Who)) { return false; }
 		}
 	}
 
@@ -255,10 +255,21 @@ bool APuckActor::CanTransferTo(const ASnorkelerCharacter* NewCarrier) const
 {
 	if (!NewCarrier || NewCarrier == Carrier.Get()) { return false; }
 
+	const UWorld* World = GetWorld();
+
+	// Coach mode: a fresh carrier gets CoachCarryGraceSeconds to make their first touch (see the
+	// property). Only while a play is actually running, so match play is untouched.
+	if (CarryTime < CoachCarryGraceSeconds && Carrier.IsValid())
+	{
+		if (const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World))
+		{
+			if (Playbook->IsActive(EUwhTeam::White) || Playbook->IsActive(EUwhTeam::Black)) { return false; }
+		}
+	}
+
 	// The player it was just taken from cannot snatch it straight back: the same StealProtectSeconds
 	// lock that IsCarriableBy applies to a pick-up applies to a counter-steal, so possession really
 	// does change hands for a moment and the victim has to re-engage.
-	const UWorld* World = GetWorld();
 	if (NewCarrier == StealVictim.Get() && World && World->GetTimeSeconds() < StealProtectUntil)
 	{
 		return false;
@@ -397,6 +408,23 @@ bool APuckActor::ClampToWater(FVector& InOutLocation) const
 	InOutLocation.X = FMath::Clamp(InOutLocation.X, Basin.Min.X, Basin.Max.X);
 	InOutLocation.Y = FMath::Clamp(InOutLocation.Y, Basin.Min.Y, Basin.Max.Y);
 	return !FMath::IsNearlyEqual(WasX, InOutLocation.X, 0.01) || !FMath::IsNearlyEqual(WasY, InOutLocation.Y, 0.01);
+}
+
+FVector APuckActor::GetPredictedRestLocation() const
+{
+	FVector L = GetActorLocation();
+	if (Motion == EPuckMotion::Sliding)
+	{
+		const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
+		L += MotionDir * static_cast<double>(SlideSpeed * SlideSpeed / (2.f * Decel));
+	}
+	else if (Motion == EPuckMotion::Flying)
+	{
+		L = FlightOrigin + MotionDir * static_cast<double>(FlightRange + FMath::Max(0.f, LandingSlideDistance));
+	}
+	L.Z = GetRestZ();
+	ClampToWater(L);
+	return L;
 }
 
 FVector APuckActor::BeginLaunch(const FVector& Direction)
@@ -540,7 +568,10 @@ void APuckActor::TickSlide(float DeltaSeconds)
 	const bool bWall = ClampToWater(L);
 	MoveKinematic(L);
 
+	// A float epsilon left in SlideSpeed kept the puck Sliding - and therefore un-carriable - on the
+	// spot for the rest of the run (seen twice in 1510 coach runs). Under 1 cm/s it has stopped.
 	SlideSpeed = FMath::Max(0.f, SlideSpeed - Decel * Step);
+	if (SlideSpeed < 1.f) { SlideSpeed = 0.f; }
 
 	if (!bLandingSkid)
 	{
@@ -596,7 +627,12 @@ void APuckActor::TickFlight(float DeltaSeconds)
 			// further on, so the landing neither lurches forward nor stops dead.
 			const float LandSpeed = FMath::Clamp(
 				FlightRange * SnorkelerPuckFlickAlongRateAtEnd(FlickWaterDrag) / FMath::Max(0.05f, FlightDuration), 40.f, 250.f);
+			// ...and it stops within LandingSlideSeconds, however slowly it touched down. A soft
+			// landing used to creep for 1.5 s before the puck could be picked up, which on top of the
+			// 1.1 s flight and the pick-up lock made a 3 m pass a three-second affair and handed
+			// every contested pass to whoever was chasing it.
 			SkidDecel = FMath::Max(20.f, LandSpeed * LandSpeed / (2.f * Skid));
+			SkidDecel = FMath::Max(SkidDecel, LandSpeed / FMath::Max(0.05f, LandingSlideSeconds));
 			SlideSpeed = FMath::Sqrt(2.f * SkidDecel * Skid);
 			SkidTotal = Skid;
 			SkidTravelled = 0.f;

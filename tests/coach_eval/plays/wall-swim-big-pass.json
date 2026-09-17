@@ -1,0 +1,216 @@
+{
+ "name": "wall-swim-big-pass",
+ "version": 1,
+ "description": "RW has the puck near the right wall: swim it up the wall about a metre off it, and when C shows in the middle level with you, big pass into the middle to C, who carries on up the middle.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "rwStop": {
+   "u": 0.52,
+   "v": 0.9
+  },
+  "cSpot": {
+   "u": 0.52,
+   "v": 0.59
+  },
+  "cFace": {
+   "u": 0.52,
+   "v": 0.0
+  },
+  "upMiddle": {
+   "u": 0.8,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.4,
+   "v": 0.9
+  },
+  "carrier": "RW",
+  "players": {
+   "RW": {
+    "u": 0.38,
+    "v": 0.9,
+    "down": true
+   },
+   "C": {
+    "u": 0.4,
+    "v": 0.55,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "passive",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 5,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "swim",
+   "caption": "RW swims it up a metre off the wall; C comes level in the middle",
+   "rules": {
+    "RW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rwStop",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": "cSpot",
+       "face": "cFace"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "pass",
+     "when": "player(RW).dist_to(rwStop) < 70 and player(C).dist_to(cSpot) < 80"
+    },
+    {
+     "to": "pass",
+     "when": "t_in_phase > 5"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "pass",
+   "caption": "C is level: big pass into the middle",
+   "rules": {
+    "RW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "C",
+       "kind": "flick"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "C": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upMiddle",
+       "style": "direct"
+      }
+     },
+     {
+      "do": {
+       "hold": "cSpot",
+       "face": "cFace"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "middle",
+     "when": "player(C).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "middle",
+   "caption": "C carries on up the middle",
+   "rules": {
+    "C": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upMiddle",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.72"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 10"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Up the middle",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "off-wall",
+   "never": true,
+   "when": "puck.v > 0.96",
+   "until": "t_in_play > 6"
+  },
+  {
+   "id": "pass",
+   "by": 8,
+   "when": "event.pass_received(C)"
+  },
+  {
+   "id": "middle",
+   "by": 10,
+   "when": "puck.v > 0.35 and puck.v < 0.65"
+  }
+ ],
+ "notes": "Passive opponents: a shape lesson. 'A metre off the wall' is a straight carry along v 0.9 rather than the wall-hugging style, which would put the puck against the kerb. C shows level with RW about 3.4 m in, facing on across the pool, so the full flick drops at his body."
+}

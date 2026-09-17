@@ -99,9 +99,13 @@ A play may use both: an override for everybody the script does not name.
     is a set of intentions, not a puppet show.
 12. **Do not expect what the simulator cannot show** (see the glossary's last section): no
     interceptions, no body contact, no stick technique. Score the outcome instead.
-13. `setup.breath` is `generous` for teaching. Use `real` only when the coach's point is that a
+13. **Write to the simulator's clock** (the glossary's "Timing in the simulator"): deadlines with
+    margin, triggers that cannot fire on the staged picture itself, receivers inside pass range, and
+    nothing expected after a goal. The play is verified on several seeds and frame rates and must pass
+    every one, so a play that works "usually" is a failed play.
+14. `setup.breath` is `generous` for teaching. Use `real` only when the coach's point is that a
     pattern runs out of air.
-14. `description` is the coach's sentence, tightened, in the coach's words - it is shown back to them
+15. `description` is the coach's sentence, tightened, in the coach's words - it is shown back to them
     and it is the caption of the whole play.
 
 ## Output contract

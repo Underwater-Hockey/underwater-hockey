@@ -1,0 +1,172 @@
+{
+ "name": "pinch-2v1",
+ "version": 1,
+ "description": "Their carrier is coming up the middle. CF and RF close on him from either side and get tight, one each side, so he has nowhere to turn, and stay close even if he gets a stick on it. Nobody else joins: the backs hold their line behind and LF holds his spot.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "lfSpot": {
+   "u": 0.7,
+   "v": 0.2
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.55,
+   "v": 0.5
+  },
+  "players": {
+   "CF": {
+    "u": 0.62,
+    "v": 0.42,
+    "down": true
+   },
+   "RF": {
+    "u": 0.62,
+    "v": 0.6,
+    "down": true
+   },
+   "LF": {
+    "u": 0.7,
+    "v": 0.2,
+    "down": true
+   },
+   "CB": {
+    "u": 0.4,
+    "v": 0.5,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_carrier": "CF",
+  "opponent_players": {
+   "CF": {
+    "u": 0.57,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 51,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "pinch",
+   "caption": "CF and RF close on the carrier, one each side; the backs hold their line, LF holds",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "steal": "open"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "steal": "wall"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 400
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 450,
+        "side": -250
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 450,
+        "side": 250
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "won",
+     "when": "event.steal or puck.carrier is teammate"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "won",
+   "caption": "Won it",
+   "terminal": true
+  },
+  {
+   "id": "fail",
+   "caption": "Not won: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "both-close",
+   "when": "player(CF).dist_to(puck) > 400 or player(RF).dist_to(puck) > 400",
+   "never": true,
+   "until": "event.steal",
+   "after": "t_in_play > 1.5",
+   "text": "CF and RF both stay on their carrier until the puck is won"
+  },
+  {
+   "id": "only-two",
+   "never": true,
+   "when": "teammates_within(puck, 250) > 2",
+   "until": "event.steal",
+   "text": "nobody else piles on"
+  },
+  {
+   "id": "steal",
+   "by": 10,
+   "when": "event.steal"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'pinch-2v1' (UWH wiki pinches). CF and RF both run the `steal` verb with opposite `contain` sides, which is the pinch: one cuts the open water, one the wall. The backs hold 4-4.5 m behind the puck and LF holds his spot, so teammates_within(puck, 250) never passes two. Their carrier is a live default bot and is taken inside ~1.3 s, which is why the catalogue's 'both-close' corridor (armed at 1.5 s) is usually settled by the steal first."
+}

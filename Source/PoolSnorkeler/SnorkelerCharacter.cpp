@@ -896,6 +896,28 @@ void ASnorkelerCharacter::UpdatePuckInteraction(float DeltaSeconds)
 	}
 	if (Best)
 	{
+		// Nearest wins. Pick-up used to go to whichever swimmer happened to tick first in the frame the
+		// puck's lock ran out, so a defender 1 m off took a landed pass from the receiver standing on
+		// it (the strike play's RF, 45 cm from the puck, lost it that way). If another eligible swimmer
+		// is closer, leave it to them; they take it in their own tick this frame.
+		for (TActorIterator<ASnorkelerCharacter> It(GetWorld()); It; ++It)
+		{
+			const ASnorkelerCharacter* Other = *It;
+			if (!Other || Other == this || Other->CarriedPuck.IsValid() || !Other->IsActivePlayer()
+				|| !Other->IsAtPoolBottom() || !Best->IsCarriableBy(Other))
+			{
+				continue;
+			}
+			const FVector PL = Best->GetActorLocation();
+			const float OBody = static_cast<float>(FVector::DistSquared(Other->GetActorLocation(), PL));
+			const float OBlade = static_cast<float>(FVector::DistSquared(Other->GetStickPoint(), PL));
+			const float OArmSq = Other->ArmReach * Other->ArmReach;
+			const float OBladeSq = Other->BladeReach * Other->BladeReach;
+			if (OBody > OArmSq && OBlade > OBladeSq) { continue; }
+			// The same score as the choice of puck above: the nearer of body and blade.
+			if (FMath::Min(OBody, OBlade) < BestScore) { return; }
+		}
+
 		CarriedPuck = Best;
 		Best->SetCarrier(this);
 		UE_LOG(LogSnorkeler, Log, TEXT("Puck picked up at %s (%.0f cm from body / blade)"),
@@ -2313,13 +2335,22 @@ void ASnorkelerCharacter::ReleasePuckWithStick(bool bFlickIt, float FlickPower)
 
 void ASnorkelerCharacter::ReleasePuckWithStickRange(bool bFlickIt, float WantedRange, float FlickPower)
 {
+	ReleasePuckWithStickAlong(bFlickIt, WantedRange, FVector::ZeroVector, FlickPower);
+}
+
+void ASnorkelerCharacter::ReleasePuckWithStickAlong(bool bFlickIt, float WantedRange, const FVector& AimDirection,
+	float FlickPower)
+{
 	APuckActor* Held = CarriedPuck.Get();
 	if (!Held || !IsAtPoolBottom())
 	{
 		return;   // swinging at open water: no-op
 	}
 
-	const FVector Dir = GetStickPushDirection();
+	FVector Dir = AimDirection;
+	Dir.Z = 0.0;
+	Dir = Dir.GetSafeNormal();
+	if (Dir.IsNearlyZero()) { Dir = GetStickPushDirection(); }
 	// The puck is a shared actor, so its own BumpDistance / FlickDistance are only fallbacks: how
 	// far this shot goes belongs to whoever is holding the stick, and is passed explicitly here.
 	// A WantedRange >= 0 (an aimed pass) shortens it, never lengthens it.

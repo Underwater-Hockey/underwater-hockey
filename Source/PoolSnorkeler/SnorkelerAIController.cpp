@@ -71,9 +71,13 @@ namespace
 	    reads it: a bot the coach has sent to the tile must not nip up for a top-up half way there,
 	    any more than the man on the puck may (docs/coach_mode.md "Part 1 runtime"). A genuinely empty
 	    chest still overrides everything - that branch is untouched. */
-	bool SnorkelerAiScriptWantsBottom(const FUwhResolvedAction& Action)
+	/** True when the play is driving this bot's depth and the tree's own early top-up must not cut in.
+	    A `surface` verb or `depth: "surface"` counts: the play put the swimmer up on purpose, and
+	    letting the breath rule take over there sent it drifting off station over the puck. */
+	bool SnorkelerAiScriptOwnsDepth(const FUwhResolvedAction& Action)
 	{
-		if (Action.Depth == EUwhPlayDepth::Surface) { return false; }
+		if (Action.Depth == EUwhPlayDepth::Surface) { return true; }
+		if (Action.Verb == EUwhPlayVerb::Surface) { return true; }
 		switch (Action.Verb)
 		{
 		case EUwhPlayVerb::GoTo:
@@ -94,6 +98,47 @@ namespace
 		default:
 			return false;
 		}
+	}
+
+	/** The puck as it was at the start of this engine frame: carrier and location, cached on
+	    GFrameCounter so every bot in a frame decides from the same picture whatever order they tick in.
+	    Refreshed by the first bot to ask each frame. */
+	struct FSnorkelerAiPuckFrame
+	{
+		uint64 Frame = 0;
+		TWeakObjectPtr<APuckActor> Puck;
+		TWeakObjectPtr<ASnorkelerCharacter> Carrier;
+		FVector Location = FVector::ZeroVector;
+		bool bValid = false;
+	};
+	FSnorkelerAiPuckFrame GSnorkelerAiPuckFrame;
+
+	void SnorkelerAiRefreshPuckFrame(APuckActor* Puck)
+	{
+		if (GSnorkelerAiPuckFrame.Frame == GFrameCounter && GSnorkelerAiPuckFrame.Puck.Get() == Puck) { return; }
+		GSnorkelerAiPuckFrame.Frame = GFrameCounter;
+		GSnorkelerAiPuckFrame.Puck = Puck;
+		GSnorkelerAiPuckFrame.Carrier = Puck ? Puck->GetCarrier() : nullptr;
+		GSnorkelerAiPuckFrame.Location = Puck ? Puck->GetActorLocation() : FVector::ZeroVector;
+		GSnorkelerAiPuckFrame.bValid = (Puck != nullptr);
+	}
+
+	ASnorkelerCharacter* SnorkelerAiFrameCarrier(APuckActor* Puck)
+	{
+		SnorkelerAiRefreshPuckFrame(Puck);
+		return GSnorkelerAiPuckFrame.Carrier.Get();
+	}
+
+	bool SnorkelerAiFrameHasPuckLoc(APuckActor* Puck)
+	{
+		SnorkelerAiRefreshPuckFrame(Puck);
+		return GSnorkelerAiPuckFrame.bValid;
+	}
+
+	FVector SnorkelerAiFramePuckLoc(APuckActor* Puck)
+	{
+		SnorkelerAiRefreshPuckFrame(Puck);
+		return GSnorkelerAiPuckFrame.Location;
 	}
 
 	/** Smallest angle (deg) between two horizontal unit vectors. */
@@ -317,6 +362,7 @@ void ASnorkelerAIController::ResetAiState()
 	bLoggedStayDown = false;
 	bLoggedHolding = false;
 	bTickPassiveTeam = false;
+	TickCoachAvoid = 0;
 
 	// H. strategy.
 	bInWallDrive = false;
@@ -558,6 +604,20 @@ int32 ASnorkelerAIController::CountTeammatesDown() const
 	for (const TWeakObjectPtr<ASnorkelerCharacter>& W : Teammates)
 	{
 		if (IsDown(W.Get())) { ++N; }
+	}
+	return N;
+}
+
+int32 ASnorkelerAIController::CountTeammatesStayingDown() const
+{
+	int32 N = 0;
+	for (const TWeakObjectPtr<ASnorkelerCharacter>& W : Teammates)
+	{
+		const ASnorkelerCharacter* Mate = W.Get();
+		if (!IsDown(Mate)) { continue; }
+		const ASnorkelerAIController* AI = Cast<ASnorkelerAIController>(Mate->GetController());
+		if (AI && AI->IsRecoveringBreath()) { continue; }
+		++N;
 	}
 	return N;
 }
@@ -863,7 +923,7 @@ ASnorkelerCharacter* ASnorkelerAIController::FindHandoffTarget(const ASnorkelerC
 }
 
 bool ASnorkelerAIController::PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerCharacter* Receiver,
-	EUwhPassKind Kind, float Lead, bool bRequireClearLane, bool bWaitForAlignment)
+	EUwhPassKind Kind, float Lead, bool bRequireClearLane, bool bAimedRelease)
 {
 	if (!Me || !Receiver) { return false; }
 	if (!Me->CarriedPuck.IsValid() || !Me->IsAtPoolBottom()) { return false; }
@@ -889,6 +949,34 @@ bool ASnorkelerAIController::PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerC
 		+ MateVel * static_cast<double>(LeadSeconds);
 	Aim.Z = MyStick.Z;
 
+	// A scripted pass leads a moving receiver by at least the puck's own travel time, so the two meet:
+	// a 3 m flick is ~1.1 s in the water, and a 0.3 s lead put it 2 m behind a sprinting receiver.
+	// Two passes of the estimate (the travel time depends on the distance it gives). The tree's own
+	// handoff (bAimedRelease false) keeps its lead, unchanged.
+	if (bAimedRelease && MateVel.SizeSquared() > 400.0)
+	{
+		const float BumpRangeEst = FMath::Max(10.f, Me->GetSkills().BumpDistance);
+		const float FlickRangeEst = FMath::Max(10.f, Me->GetSkills().FlickDistance);
+		const APuckActor* Held = Me->CarriedPuck.Get();
+		for (int32 Pass = 0; Pass < 2; ++Pass)
+		{
+			const float D = static_cast<float>(FVector::Dist2D(MyStick, Aim));
+			const bool bFlickEst = (Kind == EUwhPassKind::Flick) || (Kind == EUwhPassKind::Auto && D > BumpRangeEst);
+			float Travel = 0.f;
+			if (bFlickEst && Held)
+			{
+				Travel = Held->FlickFlightSeconds * FMath::Sqrt(FMath::Clamp(D / FlickRangeEst, 0.05f, 1.f)) + 0.2f;
+			}
+			else if (Held)
+			{
+				Travel = FMath::Sqrt(2.f * D / FMath::Max(1.f, Held->SlideDeceleration));
+			}
+			const float UseLead = FMath::Max(LeadSeconds, Travel);
+			Aim = MateStick + Face * static_cast<double>(PassAimAhead) + MateVel * static_cast<double>(UseLead);
+			Aim.Z = MyStick.Z;
+		}
+	}
+
 	if (bRequireClearLane && !IsLaneSafe(MyStick, Aim)) { return false; }
 
 	// The puck leaves from the blade, so the bump line is stick -> aim point, and the control
@@ -900,16 +988,12 @@ bool ASnorkelerAIController::PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerC
 		SetControlRotation(FRotator(0.f, static_cast<float>(ToAim.Rotation().Yaw), 0.f));
 	}
 
-	// The puck leaves along the BLADE (capsule -> StickBladeTip), and the body only turns toward
-	// the control rotation at its yaw rate, so a release in the same tick as the aim goes where the
-	// swimmer was already facing: the corner exit's pass left 40 degrees off its receiver. A
-	// scripted pass waits until the blade points within 15 degrees of the aim and the verb holds
-	// facing the receiver meanwhile. The tree's own handoff keeps releasing at once, unchanged.
-	if (bWaitForAlignment && !ToAim.IsNearlyZero())
-	{
-		const FVector Push = Me->GetStickPushDirection().GetSafeNormal2D();
-		if (!Push.IsNearlyZero() && SnorkelerAiAngleBetween2D(Push, ToAim) > 15.f) { return false; }
-	}
+	// The puck leaves along the BLADE (capsule -> StickBladeTip) unless the release is given a
+	// direction, and the body only turns toward the control rotation at its yaw rate. A scripted pass
+	// therefore releases ALONG THE AIM: at a strike the carrier has ~0.2 s before the other striker's
+	// blade arrives, which is not enough to turn a body, and waiting sent "slide it back to CB" 150 cm
+	// forward instead (tests/coach_eval/plays/_findings/strike-releases-go-forward.md). The body still
+	// turns to the receiver, so it looks like a pass; the puck no longer waits for it.
 
 	const float Dist = static_cast<float>(FVector::Dist2D(MyStick, Aim));
 	const float BumpRange = FMath::Max(10.f, Me->GetSkills().BumpDistance);
@@ -917,8 +1001,9 @@ bool ASnorkelerAIController::PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerC
 	if (Kind == EUwhPassKind::Bump)       { bFlickIt = false; }
 	else if (Kind == EUwhPassKind::Flick) { bFlickIt = true; }
 
-	// The puck stops at the aim point instead of running the skill's full range past the receiver.
-	Me->ReleasePuckWithStickRange(bFlickIt, Dist);
+	// The puck stops at the aim point instead of running the skill's full range past the receiver, and
+	// travels along the aim (the tree's own handoff passes no direction and keeps the blade's line).
+	Me->ReleasePuckWithStickAlong(bFlickIt, Dist, bAimedRelease ? ToAim : FVector::ZeroVector);
 	return true;
 }
 
@@ -997,6 +1082,16 @@ bool ASnorkelerAIController::ShouldChaseLoosePuck(const ASnorkelerCharacter* Me,
 
 FVector ASnorkelerAIController::PredictPuckRest(const FVector& PuckLoc) const
 {
+	// Coach mode: the puck's own exact stopping point. A receiver led by the velocity alone ran on past
+	// a flick that had already landed behind it (the 2-on-1's RF, 1.5 m past the puck when their back
+	// picked it up). Match play keeps the velocity estimate, byte for byte.
+	if (TickCoachAvoid != 0)
+	{
+		if (const APuckActor* P = CachedPuck.Get())
+		{
+			if (P->IsLoose()) { return P->GetPredictedRestLocation(); }
+		}
+	}
 	FVector V = PuckVelocity;
 	V.Z = 0.0;
 	return PuckLoc + V * static_cast<double>(FMath::Max(0.f, ReceiveLeadSeconds));
@@ -2468,6 +2563,76 @@ void ASnorkelerAIController::SteerToward(ASnorkelerCharacter* Me, const FVector&
 			}
 		}
 	}
+	// Coach mode: go round bodies that are not contesting me (see CoachBodyClearance).
+	if (TickCoachAvoid != 0 && CoachBodyClearance > 0.f)
+	{
+		const UWorld* W = GetWorld();
+		const ASnorkelerGameMode* GM = W ? W->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(W);
+		if (GM && Book)
+		{
+			const FVector MyLoc = Me->GetActorLocation();
+			const double TargetDist = FVector::Dist2D(MyLoc, Target);
+			const EUwhTeam MyTeam = Me->GetTeam();
+			FVector Push = FVector::ZeroVector;
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				const EUwhTeam Team = (Side == 0) ? MyTeam : UwhOtherTeam(MyTeam);
+				const bool bMine = (Side == 0);
+				// Cones avoid the side running the play; the play goes round everybody who is not its
+				// target (a body at or beyond the steer point never bends the line, so a press still
+				// closes on its carrier). A live forward running across the strike stopped RF dead
+				// 2.3 m short of the flick meant for him.
+				if (TickCoachAvoid == 1 && bMine) { continue; }
+				for (const ASnorkelerCharacter* Other : GM->GetTeamPlayers(Team))
+				{
+					if (!IsValid(Other) || Other == Me) { continue; }
+					const FVector OtherLoc = Other->GetActorLocation();
+					if (FMath::Abs(OtherLoc.Z - MyLoc.Z) > static_cast<double>(RefereeClearanceDepth)) { continue; }
+					FVector To = OtherLoc - MyLoc;
+					To.Z = 0.0;
+					const double D = To.Size();
+					if (D >= CoachBodyClearance || D < 1.0 || D > TargetDist) { continue; }
+					const double Ahead = FVector::DotProduct(To / D, Dir);
+					if (Ahead <= 0.0) { continue; }
+					// Only a body actually IN THE WAY - inside a corridor a bit wider than two swimmers -
+					// bends the line. Repelling from bodies merely beside the corridor made a receiver
+					// with a defender either side circle away from the puck instead of going past them.
+					const double Lateral = (To - Dir * FVector::DotProduct(To, Dir)).Size();
+					if (Lateral > CoachBodyCorridor) { continue; }
+					// ...and the last stretch to the target is never given up: at the target itself the
+					// avoidance is off, blending in again over the following metre.
+					const double Near = FMath::Clamp((TargetDist - 80.0) / 200.0, 0.0, 1.0);
+					if (Near <= 0.0) { continue; }
+					// Sideways, away from the body; dead ahead breaks to my right so two swimmers meeting
+					// head-on both keep right and pass.
+					FVector Away = -(To - Dir * FVector::DotProduct(To, Dir));
+					if (Away.Size() < 15.0) { Away = FVector::CrossProduct(FVector::UpVector, Dir); }
+					const double Weight = CoachBodyAvoidGain * Ahead * Near * FMath::Square(1.0 - D / CoachBodyClearance);
+					Push += Away.GetSafeNormal() * Weight;
+				}
+			}
+			if (!Push.IsNearlyZero())
+			{
+				FVector Bent = (MoveDir + Push).GetSafeNormal();
+				// Never more than CoachBodyAvoidMaxAngle off the line we actually want. Unclamped, a
+				// carrier shadowed by two defenders was pushed a few degrees further every frame and
+				// swam a full circle: the wall swing's finisher carried the puck from u 0.54 back to
+				// u 0.12 - toward our own goal - at full speed.
+				if (!Bent.IsNearlyZero())
+				{
+					const float Off = SnorkelerAiAngleBetween2D(Dir, Bent);
+					if (Off > CoachBodyAvoidMaxAngle)
+					{
+						const double Sign = (FVector::CrossProduct(Dir, Bent).Z >= 0.0) ? 1.0 : -1.0;
+						Bent = Dir.RotateAngleAxis(Sign * CoachBodyAvoidMaxAngle, FVector::UpVector).GetSafeNormal2D();
+					}
+					if (!Bent.IsNearlyZero()) { MoveDir = Bent; }
+				}
+			}
+		}
+	}
+
 	Me->AddMovementInput(MoveDir, FMath::Clamp(InputScale, 0.f, 1.f));
 
 	if (USnorkelerMovementComponent* MC = Me->GetSnorkelerMovement())
@@ -2549,9 +2714,37 @@ void ASnorkelerAIController::SwimToPoint(ASnorkelerCharacter* Me, USnorkelerMove
 		? (bChaseOrPress && D <= SprintDistance)
 		: (D > SprintDistance);
 
+	// Coach mode: arrive rather than fly past. A sprinting receiver reached a flick's landing spot
+	// before the puck's pick-up lock ran out, sailed on at 2.4 m/s and orbited it at its turn radius
+	// while a teammate took it (the wall swing's LW). Full speed until CoachArriveDistance, then no
+	// sprint, a brake over the last stretch, and a hold once the point is inside CoachArriveStopDistance
+	// - which for a loose puck is inside the body's own ArmReach, so the pick-up fires whichever way
+	// the blade points. (Aiming the body a stick-length short of the puck instead left the receiver
+	// 1.6-2.0 m away: the stick sits ~35 degrees off the body axis, so its length is not a distance
+	// along the approach.)
+	float Scale = 1.f;
+	bool bSprintNow = bSprint;
+	if (bChaseOrPress && TickCoachAvoid != 0 && CoachArriveDistance > 1.f && D < CoachArriveDistance)
+	{
+		bSprintNow = bSprint && D > 150.f;
+		// Sprint in, brake over the last 90 cm: a taper spread over the whole arrive distance crawled
+		// in at a third of cruise and a live defender beat the receiver to the landing spot.
+		const float Stop = CoachArriveStopDistance;
+		if (D <= Stop)
+		{
+			// On the spot: hold it, facing the puck, rather than coasting through. Drifting 20 cm while
+			// the puck's pick-up lock ran out was enough to lose a landed pass to a defender's blade.
+			// Holding station is not "stuck" either, so the watchdog must not lift the receiver.
+			HoldStation(Me, MC, Point);
+			StuckTimer = 0.f;
+			return;
+		}
+		Scale = FMath::Clamp((D - Stop) / 90.f, 0.2f, 1.f);
+	}
+
 	// Z is irrelevant to SteerToward (it zeroes the direction's Z), but keeping it on our own plane
 	// makes the intent obvious: this is a horizontal steer, the vertical axis is UpdateDepth's.
-	SteerToward(Me, FVector(Point.X, Point.Y, MyLoc.Z), bSprint);
+	SteerToward(Me, FVector(Point.X, Point.Y, MyLoc.Z), bSprintNow, Scale);
 }
 
 void ASnorkelerAIController::HoldStation(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
@@ -2961,7 +3154,7 @@ void ASnorkelerAIController::ExecuteScriptedAction(ASnorkelerCharacter* Me, USno
 			UE_LOG(LogSnorkeler, Warning, TEXT("[AI] %s: pass_to: no receiver"), *NameOf(Me));
 		}
 		else if (ShootTimer <= 0.f
-			&& PassToReceiver(Me, Receiver, Action.Kind, Action.Lead, Action.bRequireClearLane, /*bWaitForAlignment=*/true))
+			&& PassToReceiver(Me, Receiver, Action.Kind, Action.Lead, Action.bRequireClearLane, /*bAimedRelease=*/true))
 		{
 			ShootTimer = ShootCooldownSeconds;
 		}
@@ -3219,12 +3412,18 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 	}
 
 	// ---- who has the puck ---------------------------------------------------
+	// Read from ONE per-frame snapshot, not live: a bot that ticks after a pick-up saw the new carrier
+	// this frame while a bot that ticked before it saw the old one, so the two started their reaction
+	// a frame apart. Tick order is not stable between runs (the bots are respawned per scenario), which
+	// made two identical headless runs of the same spec diverge within half a second and a play's
+	// verdicts a lottery. Everybody now decides from the same picture; the actions themselves (a
+	// pick-up, a steal) still happen the moment they are taken.
 	APuckActor* Puck = FindPuck();
-	ASnorkelerCharacter* Holder = Puck ? Puck->GetCarrier() : nullptr;
+	ASnorkelerCharacter* Holder = SnorkelerAiFrameCarrier(Puck);
 	const bool bIHoldIt = (Holder != nullptr && Holder == Me);
 	const bool bTeammateHolds = (Holder != nullptr && Holder != Me && Holder->GetTeam() == Me->GetTeam());
 	const bool bOpponentHolds = (Holder != nullptr && Holder->GetTeam() != Me->GetTeam());
-	const FVector PuckLoc = Puck ? Puck->GetActorLocation() : MyLoc;
+	const FVector PuckLoc = SnorkelerAiFrameHasPuckLoc(Puck) ? SnorkelerAiFramePuckLoc(Puck) : MyLoc;
 
 	// The puck is kinematic, so AActor::GetVelocity reports nothing: difference it ourselves.
 	if (Puck)
@@ -3332,7 +3531,13 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 	const EUwhOpponentMode TeamMode = Playbook
 		? Playbook->GetTeamMode(Me->GetTeam()) : EUwhOpponentMode::Default;
 	bTickPassiveTeam = (TeamMode == EUwhOpponentMode::Passive);
-	const bool bScriptWantsMeDown = (ScriptAction != nullptr) && SnorkelerAiScriptWantsBottom(*ScriptAction);
+	TickCoachAvoid = 0;
+	if (Playbook && (Playbook->IsActive(EUwhTeam::White) || Playbook->IsActive(EUwhTeam::Black)))
+	{
+		if (TeamMode == EUwhOpponentMode::Passive || TeamMode == EUwhOpponentMode::Static) { TickCoachAvoid = 1; }
+		else if (Playbook->IsActive(Me->GetTeam()))                                          { TickCoachAvoid = 2; }
+	}
+	const bool bScriptOwnsMyDepth = (ScriptAction != nullptr) && SnorkelerAiScriptOwnsDepth(*ScriptAction);
 
 	// ---- breath, and E. the team's "always DesiredDown down" rule -----------
 	const UBreathComponent* Breath = Me->GetBreath();
@@ -3352,14 +3557,52 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			for (const TWeakObjectPtr<ASnorkelerCharacter>& W : Teammates)
 			{
 				ASnorkelerCharacter* Mate = W.Get();
-				if (!Mate || IsDownOrDiving(Mate)) { continue; }
+				if (!Mate) { continue; }
 				FSnorkelerAiPositionDef MateDef;
-				if (GetPositionDef(Mate, PositionOf(Mate), MateDef) && MateDef.bStrongSideCycles)
+				if (!GetPositionDef(Mate, PositionOf(Mate), MateDef) || !MateDef.bStrongSideCycles) { continue; }
+				// A partner who has already decided to go up counts as up, even while still under.
+				const ASnorkelerAIController* MateAI = Cast<ASnorkelerAIController>(Mate->GetController());
+				const bool bMateUp = !IsDownOrDiving(Mate) || (MateAI && MateAI->IsRecoveringBreath());
+				if (bMateUp)
+				{
+					bCycleBlocked = true;
+					break;
+				}
+				// Both down: the one with less air goes first. Otherwise the fuller one topped up early
+				// while the emptier one was held down until it hit the low mark, and the two came up
+				// back to back (the backs-deep shape lost its last back on the bottom that way).
+				const UBreathComponent* MateBreath = Mate->GetBreath();
+				const UBreathComponent* MyBreath = Me->GetBreath();
+				if (MateBreath && MyBreath && MateBreath->GetBreathFraction() + 0.02f < MyBreath->GetBreathFraction())
 				{
 					bCycleBlocked = true;
 					break;
 				}
 			}
+		}
+	}
+
+	// ...and whatever the table says, the last back still on the bottom does not go up for a top-up:
+	// "never leave the goal unattended" is the backs' job, and without it the three backs' early
+	// top-ups could line up so that none of them was down.
+	{
+		FSnorkelerAiPositionDef MyDef;
+		if (!bCycleBlocked && GetPositionDef(Me, AssignedPosition, MyDef)
+			&& (MyDef.Class == EUwhPositionClass::Back || MyDef.Class == EUwhPositionClass::FullBack))
+		{
+			bool bAnotherBackDown = false;
+			for (const TWeakObjectPtr<ASnorkelerCharacter>& W : Teammates)
+			{
+				const ASnorkelerCharacter* Mate = W.Get();
+				FSnorkelerAiPositionDef MateDef;
+				if (!Mate || !IsDown(Mate) || !GetPositionDef(Mate, PositionOf(Mate), MateDef)) { continue; }
+				if (MateDef.Class != EUwhPositionClass::Back && MateDef.Class != EUwhPositionClass::FullBack) { continue; }
+				const ASnorkelerAIController* MateAI = Cast<ASnorkelerAIController>(Mate->GetController());
+				if (MateAI && MateAI->IsRecoveringBreath()) { continue; }
+				bAnotherBackDown = true;
+				break;
+			}
+			bCycleBlocked = !bAnotherBackDown;
 		}
 	}
 
@@ -3373,7 +3616,7 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			bLoggedStayDown = false;
 		}
 		else if (!bBreathRecovering && BreathFrac < EarlySurfaceFraction && !bIHoldIt && !bOnThePuck
-			&& !bScriptWantsMeDown)
+			&& !bScriptOwnsMyDepth)
 		{
 			// Would like to top up. Allowed only if the team still has DesiredDown on the bottom
 			// once I have gone - and never while I am the man on the puck, while a play has sent me
@@ -3383,11 +3626,11 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 				if (!bLoggedStayDown)
 				{
 					bLoggedStayDown = true;
-					UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s (%s): staying down - my cycle partner is up"),
+					UE_LOG(LogSnorkeler, Log, TEXT("[AI] %s (%s): staying down - my cycle partner is up or goes first"),
 						*NameOf(Me), UwhPositionName(AssignedPosition));
 				}
 			}
-			else if (TeammatesDown >= EffectiveDesiredDown)
+			else if (CountTeammatesStayingDown() >= EffectiveDesiredDown)
 			{
 				bBreathRecovering = true;
 				bLoggedStayDown = false;

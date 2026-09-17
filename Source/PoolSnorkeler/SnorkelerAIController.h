@@ -242,6 +242,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearance = 200.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearanceDepth = 130.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeAvoidGain = 1.4f;
+	/** Coach mode only (a play is running): swimmers who are not contesting each other steer round each
+	    other instead of meeting head-on. A passive / static side (the "cones") goes round the side
+	    running the play; the side running the play goes round everybody in its way. Only a
+	    body AHEAD of the swimmer and nearer than its target bends the line, and the push is sideways,
+	    so progress is kept. 0 = off. Without it a passive forward on its way to its slot met the wall
+	    swing's finisher head-on, both stopped dead, and the stuck watchdog lifted the finisher off the
+	    puck. A live (default) side running no play never avoids anybody: contact stays in the game. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyClearance = 180.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyAvoidGain = 1.8f;
+	/** ...and the bend is never more than this many degrees off the line the bot wanted, so going round
+	    somebody can never become going the other way. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyAvoidMaxAngle = 45.f;
+	/** How far off the line to the target a body still counts as being in the way (cm). Two swim
+	    capsules are 76 cm across, so anything beyond about a metre is simply beside the path. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyCorridor = 110.f;
+	/** Coach mode only: a chase for a loose puck stops sprinting and eases its input off inside this
+	    distance (cm; 0 = off), so a receiver arrives at a landing pass instead of orbiting it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveDistance = 200.f;
+	/** ...and holds station once the target is this close (cm), which for a loose puck means inside
+	    ArmReach, so the pick-up fires whichever way the blade happens to point. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveStopDistance = 80.f;
 
 	// ---- court geometry (cm; see CLAUDE.md "Conventions") -------------------
 	/** Goal line defended by White (the human). */
@@ -566,6 +587,12 @@ protected:
 	static float BreathFractionOf(const ASnorkelerCharacter* C);
 	/** How many of my teammates (me excluded, the human included) are down right now. */
 	int32 CountTeammatesDown() const;
+	/** Teammates on the bottom who are NOT already on their way up to breathe (a bot that decided to
+	    surface this tick is still Underwater for a second or two). The early-surface and cycle rules
+	    read this, so several bots deciding in the same tick cannot all leave on the same head-count. */
+	int32 CountTeammatesStayingDown() const;
+	/** True while this bot has decided to go up and breathe (or is up breathing). */
+	bool IsRecoveringBreath() const { return bBreathRecovering; }
 
 	/** Nearest opponent threatening the puck at PuckLoc, or null. OutDist is that opponent's blade
 	    distance to the puck. */
@@ -711,9 +738,12 @@ protected:
 	    Lead < 0) and release. The aiming half of TryHandoff / TrySwing, factored out so there is one
 	    aiming path: Kind Auto bumps inside Skills.BumpDistance and flicks beyond it. False (and
 	    nothing released) if we are not carrying, are off the bottom, or bRequireClearLane and the
-	    lane is not safe. Logs nothing - the callers say what the pass was for. */
+    lane is not safe. Logs nothing - the callers say what the pass was for.
+	    bAimedRelease (a scripted `pass_to`): lead a moving receiver by the puck's own travel time and
+	    send the puck ALONG THE AIM rather than along the blade, so the pass goes where the coach drew
+	    it without waiting for the body to turn. The tree's own handoff leaves it false. */
 	bool PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerCharacter* Receiver, EUwhPassKind Kind,
-		float Lead, bool bRequireClearLane, bool bWaitForAlignment = false);
+		float Lead, bool bRequireClearLane, bool bAimedRelease = false);
 	/** A position's effective slot row: the playbook's formation override for C's team when there is
 	    one, else the built-in table. EVERY read of a position's slots, flags or class inside this
 	    controller goes through here, so a Tier-1 formation override needs no other change. */
@@ -802,6 +832,8 @@ protected:
 	    Refreshed once per tick from UUwhPlaybookSubsystem::GetTeamMode; false whenever no play is
 	    loaded, which is what keeps the unscripted tree untouched. */
 	bool bTickPassiveTeam = false;
+	/** CoachBodyClearance mode for this tick: 0 off, 1 my side is a cone, 2 my side runs the play. */
+	uint8 TickCoachAvoid = 0;
 
 	// ---- H. strategy state --------------------------------------------------
 	/** Team size AssignedPosition was computed for, so it is re-derived when bots join or leave. */

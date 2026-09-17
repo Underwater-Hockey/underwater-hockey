@@ -58,6 +58,7 @@ PLAYBOOK_CPP = os.path.join(ROOT, 'Source', 'PoolSnorkeler', 'UwhPlaybook.cpp')
 VOCAB_JSON = os.path.join(ROOT, 'Saved', 'Playbook', 'vocabulary.json')
 OUT_DIR = os.path.join(ROOT, 'Saved', 'Playbook', 'converted')
 EVAL_DIR = os.path.join(ROOT, 'Saved', 'Playbook', 'eval')
+REFERENCE_DIR = os.path.join(ROOT, 'tests', 'coach_eval', 'plays')
 INSERT_MARKER = '<!-- INSERT: vocabulary, glossary, examples -->'
 
 # The five few-shot plays, in the order docs/coach_mode.md lists them.
@@ -255,8 +256,48 @@ def build_system_prompt(vocab=None, prompt_dir=None, example_names=None):
     return frame + '\n\n' + middle
 
 
+STOPWORDS = frozenset('the a an and or to of on in at for with it is his her their they them we our us this that'
+                     ' then when as by from up down out into over off go goes get gets keep keeps so'.split())
+
+
+def _words(text):
+    return set(w for w in re.findall(r'[a-z0-9-]+', (text or '').lower()) if len(w) > 2 and w not in STOPWORDS)
+
+
+def related_conversions(instruction, limit=2, directory=None, exclude=None):
+    """The verified reference conversions whose own coach instruction is closest to this one, by shared
+    words - the play that already works for "drive the wall and swing it" is the most useful thing a
+    converter can be shown when the coach asks for something of the same shape. Skips `exclude` (the
+    scenario being converted, so an eval never sees its own answer). Empty when none are on disk."""
+    directory = directory or REFERENCE_DIR
+    wanted = _words(instruction)
+    if not wanted:
+        return []
+    scored = []
+    for scenario in PB.load_scenarios():
+        if exclude and scenario['id'] == exclude:
+            continue
+        path = os.path.join(directory, scenario['id'] + '.json')
+        if not os.path.exists(path):
+            continue
+        theirs = _words(scenario.get('coach_instruction'))
+        overlap = len(wanted & theirs)
+        if not overlap:
+            continue
+        # Jaccard, so a long instruction does not win on length alone.
+        scored.append((overlap / float(len(wanted | theirs)), scenario['id'], path))
+    scored.sort(reverse=True)
+    out = []
+    for _, sid, path in scored[:int(limit)]:
+        try:
+            out.append((sid, PB.load_play(path)))
+        except Exception:
+            continue
+    return out
+
+
 def build_user_message(instruction, team='White', roster=6, formation='3-3', seconds=None,
-                       previous=None, errors=None, report=None, note=None):
+                       previous=None, errors=None, report=None, note=None, related=None):
     """The dynamic suffix: the coach's words and the context, plus a revision's evidence."""
     out = ['## This conversion', '',
            'Team running the play: **%s** (it attacks u = 1).' % PB._team(team),
@@ -267,6 +308,9 @@ def build_user_message(instruction, team='White', roster=6, formation='3-3', sec
     if note:
         out.append(note)
     out += ['', '### The coach says', '', instruction.strip(), '']
+    for sid, play in (related or []):
+        out += ['', '### A verified conversion of a similar instruction (%s), for shape only - do not copy it' % sid,
+                '', '```json', json.dumps(play, indent=1), '```', '']
     if previous is not None:
         out += ['### The play you produced last time', '', '```json',
                 json.dumps(previous, indent=1), '```', '']
@@ -413,11 +457,33 @@ def validate_play(play, vocab):
 
 
 # ==== the run step (module level so tests can replace it) =======================================
-def run_play(play, team='White', seed=None, serve_dir=None, name=None, config='DebugGame',
-             timeout=300.0, seconds=None):
-    """One headless verification. Returns claude_playbook.convert_check's report dict."""
-    return PB.convert_check(play, team=team, seed=seed, serve_dir=serve_dir, name=name,
-                            config=config, timeout=timeout, seconds=seconds)
+def run_play(play, team='White', seed=None, serve_dir=None, name=None, config='Development',
+             timeout=300.0, seconds=None, seeds=3, clocks='30,60j'):
+    """Headless verification of one play. A play only counts as working when it meets its
+    expectations EVERY time, so by default it runs on `seeds` seeds (the play's setup.seed, or `seed`,
+    and the next ones) at each of `clocks` (the harness's fixed 30 Hz step and a jittered 60 Hz phone
+    clock, which is what coach mode in the app runs on), all on one warm headless server
+    (Scripts/coach_matrix.py). The dict is claude_playbook.run_report's shape with every expectation
+    judged over all runs. `seeds=1, clocks='30'` is the old single run."""
+    import coach_matrix as MX
+    staged = copy.deepcopy(play)
+    if seconds is not None:
+        staged.setdefault('setup', {})['seconds'] = float(seconds)
+    if name:
+        staged['name'] = name
+    count = int(seeds or 1)
+    seed_list = count
+    if seed is not None:
+        seed_list = [int(seed) + i for i in range(count)]
+    try:
+        results = MX.run_matrix([('converted', staged)], seed_list, clocks or '30', team=team, config=config,
+                                directory=serve_dir, timeout=timeout)
+    except (RuntimeError, SystemExit) as e:
+        return dict(ok=False, error=str(e), verdicts=[], failed=[], passed=0, total=0,
+                    text='the headless run failed: %s' % e)
+    report = MX.consistency_report(results, staged)
+    report['matrix'] = results.stamp
+    return report
 
 
 # ==== providers ==================================================================================
@@ -491,6 +557,36 @@ class FileProvider(Provider):
         play = PB.load_play(self.path)
         return dict(play=play, questions=[],
                     assumptions=['play read from %s (no model was called)' % self.path], usage=None)
+
+
+class ReferenceProvider(Provider):
+    """No model: the verified reference conversion of a catalogue instruction, from
+    tests/coach_eval/plays/<scenario id>.json, found by matching the instruction text. It is what
+    `--eval --provider reference` scores, so the whole catalogue runs through the real pipeline
+    (validate, stage, the seeds x clocks check, the catalogue's own expectations) on this machine with
+    no key; and it is the bar a live model's conversions are compared against. It cannot revise."""
+    name = 'reference'
+    can_revise = False
+
+    def __init__(self, directory=None):
+        Provider.__init__(self)
+        self.directory = directory or REFERENCE_DIR
+        self.by_instruction = dict((sc.get('coach_instruction', '').strip(), sc['id'])
+                                   for sc in PB.load_scenarios())
+
+    def path_for(self, instruction):
+        sid = self.by_instruction.get((instruction or '').strip())
+        return os.path.join(self.directory, sid + '.json') if sid else None
+
+    def complete(self, system, user, ctx):
+        self.calls += 1
+        path = self.path_for(ctx.get('instruction'))
+        if not path or not os.path.exists(path):
+            return dict(play=None, questions=[], assumptions=['no reference conversion for this instruction'],
+                        usage=None)
+        return dict(play=PB.load_play(path), questions=[],
+                    assumptions=['reference conversion %s (no model was called)' % os.path.relpath(path, ROOT)],
+                    usage=None)
 
 
 class ClaudeProvider(Provider):
@@ -588,6 +684,8 @@ def _normalise_response(data):
 def make_provider(args):
     if args.provider == 'mock':
         return MockProvider()
+    if args.provider == 'reference':
+        return ReferenceProvider()
     if args.provider == 'file':
         if not args.play:
             raise SystemExit('--provider file needs --play <path to a play json>')
@@ -598,7 +696,8 @@ def make_provider(args):
 # ==== the loop ===================================================================================
 def convert(instruction, provider, vocab, system, team='White', roster=6, formation='3-3',
             seconds=None, max_fix_rounds=2, max_revisions=3, run=True, expect_override=None,
-            setup_override=None, ignore_questions=False, run_kwargs=None, log=None):
+            setup_override=None, ignore_questions=False, run_kwargs=None, log=None,
+            related_examples=2, exclude_reference=None):
     """Convert one instruction, validating and (optionally) verifying it headlessly.
 
     Returns `{play, questions, assumptions, errors, report, verdicts, revisions, fix_rounds,
@@ -610,9 +709,11 @@ def convert(instruction, provider, vocab, system, team='White', roster=6, format
     state = dict(revisions=0, fix_rounds=0, errors=[], report=None, verdicts=[], questions=[],
                  assumptions=[], play=None, ok=False, blocked=False, history=[])
 
+    related = related_conversions(instruction, limit=related_examples, exclude=exclude_reference)
+
     def ask(**kw):
         user = build_user_message(instruction, team=team, roster=roster, formation=formation,
-                                  seconds=seconds, **kw)
+                                  seconds=seconds, related=related, **kw)
         data = _normalise_response(provider.complete(system, user, ctx))
         state['questions'] = data['questions']
         state['assumptions'] = data['assumptions']
@@ -709,11 +810,14 @@ def summarise(state, path=None, provider=None, out=print):
     verdicts = state.get('verdicts') or []
     if verdicts:
         met = len([v for v in verdicts if v.get('ok')])
-        out('expectations: %d of %d met' % (met, len(verdicts)))
+        report = state.get('report') or {}
+        runs = ' on every one of %d runs' % report['runs'] if report.get('runs') else ''
+        out('expectations: %d of %d met%s' % (met, len(verdicts), runs))
         for v in verdicts:
-            at = '' if v.get('at') in (None, -1) else ' at %.1f s' % float(v['at'])
-            out('  %-4s %-18s%s %s' % ('PASS' if v.get('ok') else 'FAIL', v.get('id'), at,
-                                       v.get('text') or ''))
+            at = '' if v.get('at') in (None, -1) else ' by %.1f s' % float(v['at'])
+            rate = ' (%d/%d runs)' % (v['met'], v['runs']) if v.get('runs') else ''
+            out('  %-4s %-18s%s%s %s' % ('PASS' if v.get('ok') else 'FAIL', v.get('id'), at, rate,
+                                         v.get('text') or ''))
     elif state.get('report') and state['report'].get('error'):
         out('run error: %s' % state['report']['error'])
     for e in state.get('errors') or []:
@@ -784,10 +888,11 @@ def run_eval(args, provider, vocab, system, log=print):
                             run=not args.no_run,
                             expect_override=scenario.get('expect'),
                             setup_override=setup if args.eval_setup else None,
-                            ignore_questions=True,
-                            run_kwargs=dict(seed=(args.seed or 0) + rep, serve_dir=args.serve_dir,
-                                            config=args.config, timeout=args.timeout,
-                                            name='eval_' + PB._safe_name(scenario['id'])),
+                            ignore_questions=True, exclude_reference=scenario['id'],
+                            run_kwargs=dict(seed=(args.seed + rep) if args.seed is not None else None,
+                                            serve_dir=args.serve_dir, config=args.config, timeout=args.timeout,
+                                            name='eval_' + PB._safe_name(scenario['id']),
+                                            seeds=args.seeds, clocks=args.clocks),
                             log=lambda m: log('  ' + m) if args.verbose else None)
             verdicts = state.get('verdicts') or []
             met = len([v for v in verdicts if v.get('ok')])
@@ -833,8 +938,9 @@ def build_parser():
     p.add_argument('--roster', type=int, default=6, help='players on our side (default 6)')
     p.add_argument('--formation', default='3-3', help='the formation in force (default 3-3)')
     p.add_argument('--seconds', type=float, default=None, help='intended play length')
-    p.add_argument('--provider', default='claude', choices=('claude', 'mock', 'file'),
-                   help='claude = the real call; mock = an offline stand-in; file = verify --play')
+    p.add_argument('--provider', default='claude', choices=('claude', 'mock', 'file', 'reference'),
+                   help='claude = the real call; mock = an offline stand-in; file = verify --play; '
+                        'reference = the verified conversion in tests/coach_eval/plays (with --eval)')
     p.add_argument('--play', help='with --provider file: the play to verify')
     p.add_argument('--model', default=MODEL)
     p.add_argument('--max-tokens', type=int, default=MAX_TOKENS)
@@ -845,8 +951,13 @@ def build_parser():
     p.add_argument('--no-run', action='store_true', help='skip the headless verification')
     p.add_argument('--serve-dir', default=None,
                    help='submit runs to a warm -SimServe process watching this directory')
-    p.add_argument('--config', default='DebugGame', help='sim build config (DebugGame / Development)')
-    p.add_argument('--seed', type=int, default=None)
+    p.add_argument('--config', default='Development', help='sim build config (Development / DebugGame)')
+    p.add_argument('--seed', type=int, default=None, help='first seed (default the play\'s setup.seed)')
+    p.add_argument('--seeds', type=int, default=3,
+                   help='seeds each play must pass on (default 3; 1 = a single run)')
+    p.add_argument('--clocks', default='30,60j',
+                   help="frame clocks each seed runs at: 30 = fixed 1/30 s, 60j / 120j = jittered phone clocks "
+                        "(default 30,60j)")
     p.add_argument('--timeout', type=float, default=300.0, help='seconds to wait for a run')
     p.add_argument('--max-revisions', type=int, default=3)
     p.add_argument('--max-fix-rounds', type=int, default=2)
@@ -905,7 +1016,8 @@ def main(argv=None):
                     max_fix_rounds=args.max_fix_rounds, max_revisions=args.max_revisions,
                     run=not args.no_run, ignore_questions=args.ignore_questions,
                     run_kwargs=dict(seed=args.seed, serve_dir=args.serve_dir, config=args.config,
-                                    timeout=args.timeout, name=args.name, seconds=args.seconds),
+                                    timeout=args.timeout, name=args.name, seconds=args.seconds,
+                                    seeds=args.seeds, clocks=args.clocks),
                     log=print)
     path = None
     if state.get('play'):
