@@ -9,9 +9,8 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
-#include "Engine/DirectionalLight.h"
-#include "UObject/UnrealType.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "Materials/Material.h"
@@ -173,67 +172,61 @@ ASnorkelerVenue* ASnorkelerVenue::FindOrSpawn(UWorld* World)
 	return Spawned;
 }
 
+/** Radius of the mobile sky dome, cm. */
+static constexpr double SkyDomeRadiusCm = 2000000.0;
+
 void ASnorkelerVenue::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplySavedVenueOnce();
-#if PLATFORM_IOS || PLATFORM_ANDROID
-	// The mobile renderer draws the SkyAtmosphere only through a sky mesh; without one the sky is
-	// black on the phone (seen in the first store captures, 2026-09-16). The engine's classic sky
-	// sphere blueprint is that mesh: unlit, cheap, and cooked via DirectoriesToAlwaysCook in
-	// DefaultGame.ini. Desktop keeps the atmosphere itself, which the sphere would otherwise hide.
-	if (UWorld* World = GetWorld(); World && FApp::CanEverRender())
+	// The mobile renderer draws the SkyAtmosphere only through a sky mesh: a mesh whose material is
+	// tagged IsSky and reads the atmosphere through the SkyAtmosphere material nodes. Without one the
+	// sky is black on the phone (first store captures, 2026-09-16) and a Development build prints
+	// "On mobile the SkyAtmosphere component needs a mesh with a material tagged as IsSky ..." over the
+	// game. The engine ships exactly that material, SkyAtmosphere_MaterialSkyDome (unlit, opaque, IsSky:
+	// the atmosphere's view luminance, the sun disk and a thin 2D cloud layer lit by the sun), so it
+	// goes on the engine's inward-facing sky sphere, both cooked via DirectoriesToAlwaysCook
+	// /Engine/EngineSky in DefaultGame.ini. It replaced BP_Sky_Sphere, the classic hand-painted sky,
+	// which is not an IsSky material, so the warning stayed and the sky did not follow the atmosphere.
+	// Keyed off the world's feature level, not the platform, so the editor's mobile preview and a
+	// desktop -featureleveles31 run show the same sky; the deferred desktop renderer draws the
+	// atmosphere itself and gets nothing.
+	if (UWorld* World = GetWorld(); World && FApp::CanEverRender() && World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1)
 	{
-		if (UClass* SkyClass = LoadClass<AActor>(nullptr, TEXT("/Engine/EngineSky/BP_Sky_Sphere.BP_Sky_Sphere_C")))
+		UStaticMesh* const DomeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere"));
+		UMaterialInterface* const DomeMaterial = LoadObject<UMaterialInterface>(nullptr,
+			TEXT("/Engine/EngineSky/SkyAtmosphere/SkyAtmosphere_MaterialSkyDome.SkyAtmosphere_MaterialSkyDome"));
+		if (DomeMesh && DomeMaterial)
 		{
-			// Deferred, so the blueprint's construction script runs once, after the sun is linked below.
-			if (AActor* Sky = World->SpawnActorDeferred<AActor>(SkyClass, FTransform::Identity))
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			Params.ObjectFlags |= RF_Transient;
+			if (AStaticMeshActor* const Dome = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform::Identity, Params))
 			{
-				Sky->SetFlags(RF_Transient);
-				MobileSkySphere = Sky;
-				// Unconfigured, the blueprint's construction script paints a sunset. Point it at the level's
-				// sun (pitch -48 -> a high sun) and, as a fallback, set a daytime sun height by hand; the
-				// blueprint's variables keep their display names, so match them with the spaces removed.
-				ADirectionalLight* SunActor = nullptr;
-				for (TActorIterator<ADirectionalLight> It(World); It; ++It) { SunActor = *It; if (SunActor) { break; } }
-				auto Squash = [](const FString& In) { return In.Replace(TEXT(" "), TEXT("")).ToLower(); };
-				int32 SetCount = 0;
-				for (TFieldIterator<FProperty> It(SkyClass); It; ++It)
-				{
-					const FString Name = Squash(It->GetName());
-					void* Value = It->ContainerPtrToValuePtr<void>(Sky);
-					if (Name == TEXT("directionallightactor"))
-					{
-						if (FObjectPropertyBase* Obj = CastField<FObjectPropertyBase>(*It); Obj && SunActor && SunActor->IsA(Obj->PropertyClass))
-						{
-							Obj->SetObjectPropertyValue(Value, SunActor); ++SetCount;
-						}
-					}
-					else if (Name == TEXT("colorsdeterminedbysunposition"))
-					{
-						if (FBoolProperty* Bool = CastField<FBoolProperty>(*It)) { Bool->SetPropertyValue(Value, SunActor != nullptr); ++SetCount; }
-					}
-					else if (Name == TEXT("sunheight"))
-					{
-						if (FFloatProperty* Flt = CastField<FFloatProperty>(*It)) { Flt->SetPropertyValue(Value, 0.75f); ++SetCount; }
-						else if (FDoubleProperty* Dbl = CastField<FDoubleProperty>(*It)) { Dbl->SetPropertyValue(Value, 0.75); ++SetCount; }
-					}
-					else if (Name == TEXT("refreshmaterial"))
-					{
-						if (FBoolProperty* Bool = CastField<FBoolProperty>(*It)) { Bool->SetPropertyValue(Value, true); ++SetCount; }
-					}
-				}
-				Sky->FinishSpawning(FTransform::Identity);
-				UE_LOG(LogSnorkeler, Log, TEXT("[Venue] mobile sky sphere spawned (%s): sun %s, %d properties set"),
-					*Sky->GetName(), SunActor ? TEXT("linked") : TEXT("not found"), SetCount);
+				UStaticMeshComponent* const DomeComponent = Dome->GetStaticMeshComponent();
+				DomeComponent->SetMobility(EComponentMobility::Movable);
+				DomeComponent->SetStaticMesh(DomeMesh);
+				DomeComponent->SetMaterial(0, DomeMaterial);
+				DomeComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				DomeComponent->SetCastShadow(false);
+				DomeComponent->bVisibleInReflectionCaptures = true;
+				DomeComponent->bVisibleInRealTimeSkyCaptures = true;
+				DomeComponent->MarkRenderStateDirty();
+				// An IsSky material is drawn behind everything whatever its depth, but the mesh still has to
+				// enclose the camera and survive culling: 20 km, twice the far horizon ring the ground runs to.
+				const double MeshRadius = FMath::Max(1.0, static_cast<double>(DomeMesh->GetBounds().SphereRadius));
+				Dome->SetActorScale3D(FVector(SkyDomeRadiusCm / MeshRadius));
+				MobileSkySphere = Dome;
+				UE_LOG(LogSnorkeler, Log, TEXT("[Venue] mobile sky dome spawned (%s): mesh radius %.0f cm, scale %.0f"),
+					*Dome->GetName(), MeshRadius, SkyDomeRadiusCm / MeshRadius);
 			}
 		}
 		else
 		{
-			UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] mobile sky sphere class not found - the sky will be black on this device"));
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] mobile sky dome assets not found (mesh %s, material %s) - the sky will be black on this device"),
+				DomeMesh ? TEXT("yes") : TEXT("NO"), DomeMaterial ? TEXT("yes") : TEXT("NO"));
 		}
 	}
-#endif
 }
 
 void ASnorkelerVenue::ApplySavedVenueOnce()
