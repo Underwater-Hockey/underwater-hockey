@@ -10,11 +10,28 @@
 #include "SnorkelerSettings.h"
 #include "CoachCameraPawn.h"
 #include "UwhPlaybookSubsystem.h"
+#include "PuckActor.h"
+#include "SimHarness.h"
+#include "SnorkelerMovementComponent.h"
+#include "EngineUtils.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformTime.h"
+#include "TimerManager.h"
 #include "GameFramework/GameModeBase.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
 
 #include "Components/InputComponent.h"
+#include "Containers/Ticker.h"
+#include "EngineUtils.h"
+#include "PuckActor.h"
+#include "UnrealClient.h"
+#include "Dom/JsonObject.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Kismet/GameplayStatics.h"
 #include "HAL/PlatformTime.h"
 #include "EnhancedInputSubsystems.h"
@@ -134,6 +151,23 @@ void ASnorkelerPlayerController::BeginPlay()
 	{
 		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 	}
+#if !UE_BUILD_SHIPPING
+	// Store-screenshot automation (docs/app_store_assets.md 5.2): a one-line trigger file dropped
+	// into the app's Saved dir runs one PhotoMode shot a few seconds after launch, then is deleted.
+	{
+		const FString TriggerPath = FPaths::ProjectSavedDir() / TEXT("photoshot.txt");
+		FString Trigger;
+		if (IsLocalController() && FFileHelper::LoadFileToString(Trigger, *TriggerPath))
+		{
+			IFileManager::Get().Delete(*TriggerPath);
+			Trigger = Trigger.TrimStartAndEnd();
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] trigger file: '%s'"), *Trigger);
+			FTimerHandle TriggerTimer;
+			GetWorldTimerManager().SetTimer(TriggerTimer,
+				FTimerDelegate::CreateWeakLambda(this, [this, Trigger]() { PhotoMode(Trigger); }), 3.0f, false);
+		}
+	}
+#endif
 }
 
 void ASnorkelerPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -194,6 +228,15 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey0));
 	MenuBinding(InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
 	MenuBinding(InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuMouseClick));
+
+	// The coach row on a keyboard (docs/coach_mode.md "In the app"). None of these letters is one the coach
+	// camera or the swimmer maps, and each handler returns at once unless the coach camera is up. P also works
+	// while the world is frozen, which is the point of it.
+	MenuBinding(InputComponent->BindKey(EKeys::P, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyPlay));
+	MenuBinding(InputComponent->BindKey(EKeys::N, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyNext));
+	MenuBinding(InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyReplay));
+	MenuBinding(InputComponent->BindKey(EKeys::X, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeySpeed));
+	MenuBinding(InputComponent->BindKey(EKeys::C, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyCamera));
 }
 
 // ---------------------------------------------------------------------------
@@ -479,6 +522,46 @@ void ASnorkelerPlayerController::UpdateLayout()
 		TouchState.ZoomTrackBottom = FVector2D::ZeroVector;
 		TouchState.ZoomTrackWidth = 0.f;
 	}
+
+	// The coach row (docs/coach_mode.md "In the app"): REPLAY, PLAY / PAUSE, NEXT, SPEED, CAMERA along the
+	// bottom-right, right-aligned where the thumb cluster sits, PLAY / PAUSE a size up. The left of the screen
+	// stays the pan stick and the right the orbit drag, as InjectCoachTouchInput already reads them; MENU is
+	// unchanged. The swimmer's cluster and VIEW are radius 0 while it is up.
+	const bool bCoach = IsCoachCameraActive();
+	bLayoutForCoach = bCoach;
+	TouchState.bCoachControls = bCoach;
+	static const ESnorkelerTouchButton CoachRow[] =
+	{
+		ESnorkelerTouchButton::CoachReplay, ESnorkelerTouchButton::CoachPlay, ESnorkelerTouchButton::CoachNext,
+		ESnorkelerTouchButton::CoachSpeed, ESnorkelerTouchButton::CoachCamera,
+	};
+	if (bCoach)
+	{
+		StickButton.Radius = 0.f;
+		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Dive)].Radius = 0.f;
+		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Rise)].Radius = 0.f;
+		ViewButton.Radius = 0.f;
+		AutoButton.Radius = 0.f;
+
+		const float SmallR = FMath::Max(8.f, CoachButtonRadius * PointPx);
+		const float PlayR = FMath::Max(SmallR, CoachPlayButtonRadius * PointPx);
+		const float RowY = SafeBottom - ButtonMarginY * PointPx - PlayR;
+		float RightEdge = SafeRight - ButtonMarginX * PointPx;
+		for (int32 Index = UE_ARRAY_COUNT(CoachRow) - 1; Index >= 0; --Index)
+		{
+			FSnorkelerTouchButtonState& Placed = TouchState.Buttons[static_cast<int32>(CoachRow[Index])];
+			Placed.Radius = (CoachRow[Index] == ESnorkelerTouchButton::CoachPlay) ? PlayR : SmallR;
+			Placed.Centre = FVector2D(RightEdge - Placed.Radius, RowY);
+			RightEdge -= Placed.Radius * 2.f + Gap;
+		}
+	}
+	else
+	{
+		for (const ESnorkelerTouchButton Which : CoachRow)
+		{
+			TouchState.Buttons[static_cast<int32>(Which)].Radius = 0.f;
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -607,6 +690,17 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		if (HitButton->Button == ESnorkelerTouchButton::Menu)
 		{
 			OpenMenu();
+			return;
+		}
+		const ESnorkelerTouchButton HitWhich = HitButton->Button;
+		// The coach row acts on the press; the finger is still tracked so the disc lights while it is down.
+		if (HitWhich >= ESnorkelerTouchButton::CoachReplay && HitWhich <= ESnorkelerTouchButton::CoachCamera)
+		{
+			PressCoachButton(HitWhich);
+			if (FindTouch(Index)) { return; }
+			Point.Role = ESnorkelerTouchRole::Button;
+			Point.Button = HitWhich;
+			Touches.Add(Point);
 			return;
 		}
 		Point.Role = ESnorkelerTouchRole::Button;
@@ -1347,6 +1441,10 @@ void ASnorkelerPlayerController::InjectCoachTouchInput(ACoachCameraPawn* Cam, fl
 			break;
 		}
 
+		case ESnorkelerTouchRole::Button:
+			TouchState.Buttons[static_cast<int32>(Point.Button)].bPressed = true;
+			break;
+
 		case ESnorkelerTouchRole::CoachZoom:
 		{
 			// Drag the second finger UP to zoom in, which is the pinch-out direction one-handed.
@@ -1363,6 +1461,509 @@ void ASnorkelerPlayerController::InjectCoachTouchInput(ACoachCameraPawn* Cam, fl
 		}
 
 		Point.Previous = Point.Current;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Coach session from the menu (docs/coach_mode.md "In the app")
+// ---------------------------------------------------------------------------
+// The console path (Coach.Load / Coach.Run / Coach.Cam) needs a console, and a Shipping build has none.
+// This is the same runtime driven from the COACH tile and the coach row: StartCoachPlay loads a play for
+// White, stages its setup (UUwhPlaybookSubsystem::Restart, which parks the swimmer as a spectator exactly as
+// the harness does) and hands the view to the overhead coach camera; LeaveCoachMode undoes all of it.
+namespace
+{
+	/** The side the menu loads plays for. The home menu's player is White, and so is every example play. */
+	constexpr EUwhTeam SnorkelerCoachTeam = EUwhTeam::White;
+
+	/** "wall-swing" -> "WALL SWING": a play's file-style name as a tile label. */
+	FString SnorkelerCoachTitle(const FString& Name)
+	{
+		FString Title = Name.Replace(TEXT("-"), TEXT(" ")).Replace(TEXT("_"), TEXT(" "));
+		Title.TrimStartAndEndInline();
+		return Title.ToUpper();
+	}
+}
+
+void ASnorkelerPlayerController::ScanCoachPlays()
+{
+	CoachPlays.Reset();
+
+	const FString Directory = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Playbook"));
+	TArray<FString> Files;
+	IFileManager::Get().FindFiles(Files, *FPaths::Combine(Directory, TEXT("*.json")), true, false);
+	Files.Sort();
+
+	for (const FString& FileName : Files)
+	{
+		if (CoachPlays.Num() > SnorkelerMenuAction_PlayLast - SnorkelerMenuAction_PlayFirst) { break; }
+
+		FSnorkelerCoachPlayEntry Entry;
+		Entry.File = FPaths::GetBaseFilename(FileName);
+
+		// Only the name and the description are read here; LoadPlayFromFile validates the whole play when it is
+		// picked, and a file that fails there says so in the header instead of vanishing from the list.
+		FString Json;
+		if (FFileHelper::LoadFileToString(Json, *FPaths::Combine(Directory, FileName)))
+		{
+			TSharedPtr<FJsonObject> Root;
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+			if (FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid())
+			{
+				FString Name;
+				if (Root->TryGetStringField(TEXT("name"), Name)) { Entry.Title = SnorkelerCoachTitle(Name); }
+				Root->TryGetStringField(TEXT("description"), Entry.Description);
+			}
+		}
+		if (Entry.Title.IsEmpty()) { Entry.Title = SnorkelerCoachTitle(Entry.File); }
+		CoachPlays.Add(MoveTemp(Entry));
+	}
+	UE_LOG(LogSnorkeler, Log, TEXT("[Coach] playbook: %d play(s) in %s"), CoachPlays.Num(), *Directory);
+}
+
+bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
+{
+	UWorld* World = GetWorld();
+	ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World);
+
+	auto Fail = [this](const FString& Why)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] could not start the play: %s"), *Why);
+		CoachMenuError = SnkText(ESnorkelerText::CoachPlayFailed);
+		// Stay on PLAYBOOK, with the reason in the header.
+		bMenuRequested = true;
+		MenuState.Page = ESnorkelerMenuPage::Coach;
+		UpdateMenuState();
+		return false;
+	};
+
+	if (!GM || !Book) { return Fail(TEXT("no game mode or playbook runtime in this world")); }
+	if (!CoachPlays.IsValidIndex(PlayIndex)) { return Fail(FString::Printf(TEXT("no play at index %d"), PlayIndex)); }
+	const FSnorkelerCoachPlayEntry Entry = CoachPlays[PlayIndex];
+
+	// A running world: nothing frozen by the last play, no pause left by the menu.
+	if (bCoachFrozen)
+	{
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+	}
+	SetMenuPause(false);
+
+	// Load first, so a broken file fails before the current game is torn down.
+	FString Error;
+	Book->UnloadAll();
+	if (!Book->LoadPlayFromFile(SnorkelerCoachTeam, Entry.File, Error)) { return Fail(Error); }
+
+	// An empty pool (no line-up, no referees) that the play's own setup then fills. StartSetup also hands a
+	// camera rig back and resets the match; a swimmer already parked by an earlier play stays parked.
+	GM->StartSetup(EUwhGameSetup::Coach);
+
+	// The demo profile (no steering noise, the play's seed) so REPLAY is a replay, but on the frame clock the
+	// rest of the game uses: a fixed 1/60 step would run a 120 Hz iPhone at double speed.
+	Book->bDemoUsesFixedStep = false;
+	Book->SetDemoMode(true);
+	if (!Book->Restart(Error))
+	{
+		Book->UnloadAll();
+		return Fail(Error);
+	}
+
+	SetCoachCamera(ECoachCameraMode::Overhead);
+	if (!IsCoachCameraActive())
+	{
+		Book->UnloadAll();
+		return Fail(TEXT("the coach camera could not be possessed"));
+	}
+	// PAUSE freezes the world; the camera must still pan and zoom over the frozen picture.
+	CoachCamera->SetTickableWhenPaused(true);
+	CoachCamera->SetFollowPuck(true);
+
+	ActiveCoachPlayFile = Entry.File;
+	CoachMenuError.Reset();
+	bMenuRequested = false;
+	MenuState.Page = ESnorkelerMenuPage::Main;
+	UpdateMenuState();
+	UpdateLayout();
+	UE_LOG(LogSnorkeler, Log, TEXT("[Coach] '%s' started from the menu."), *Entry.File);
+	return true;
+}
+
+void ASnorkelerPlayerController::LeaveCoachMode()
+{
+	const bool bCameraUp = IsCoachCameraActive() || ParkedPawn != nullptr;
+	if (ActiveCoachPlayFile.IsEmpty() && !bCameraUp) { return; }
+
+	if (bCoachFrozen)
+	{
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+	}
+
+	// Unloading also puts the play speed, the demo tuning and the breath rule back to the match's.
+	if (UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld()))
+	{
+		Book->UnloadAll();
+		Book->bDemoUsesFixedStep = true;
+	}
+
+	if (bCameraUp)
+	{
+		SetCoachCamera(ECoachCameraMode::Off);
+	}
+	// SetCoachCamera(Off) restores the flags it found, and the staging had already parked the swimmer by then;
+	// a menu session always starts from a swimmer in play, so that is what it goes back to.
+	if (ASnorkelerCharacter* Swimmer = GetSnorkeler())
+	{
+		Swimmer->bSpectator = false;
+		Swimmer->SetActorHiddenInGame(false);
+		Swimmer->SetActorEnableCollision(true);
+	}
+
+	ActiveCoachPlayFile.Reset();
+	// UnloadAll set the world back to x1; the player's own GAME SPEED is what a match runs at.
+	USnorkelerPlayerProfile::ApplyGameSpeed(this);
+	ReleaseAllTouches();
+	UpdateLayout();
+	UE_LOG(LogSnorkeler, Log, TEXT("[Coach] session ended."));
+}
+
+void ASnorkelerPlayerController::CoachPlayPause()
+{
+	if (!IsCoachCameraActive()) { return; }
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
+
+	// Over (or never started): PLAY is a replay.
+	if (!Book->IsStarted() || !Book->IsActive(SnorkelerCoachTeam))
+	{
+		CoachReplay();
+		return;
+	}
+	// Frozen by us, or held by a pause_on_enter phase: carry on.
+	if (bCoachFrozen || Book->IsPaused())
+	{
+		if (bCoachFrozen)
+		{
+			bCoachFrozen = false;
+			UGameplayStatics::SetGamePaused(this, false);
+		}
+		Book->Resume();
+		return;
+	}
+	// The play clock stops AND the picture freezes: Pause on its own only stops the clock and lets the swimmers
+	// swim on, which is not what a coach pointing at the screen means.
+	Book->Pause();
+	bCoachFrozen = UGameplayStatics::SetGamePaused(this, true);
+}
+
+void ASnorkelerPlayerController::CoachNext()
+{
+	if (!IsCoachCameraActive()) { return; }
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+	if (!Book || !Book->HasPlay(SnorkelerCoachTeam) || !Book->IsStarted()) { return; }
+	// The step is taken on the next advance, and nothing advances in a frozen world.
+	if (bCoachFrozen)
+	{
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+		Book->Resume();
+	}
+	Book->Step();
+}
+
+void ASnorkelerPlayerController::CoachReplay()
+{
+	if (!IsCoachCameraActive()) { return; }
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
+	if (bCoachFrozen)
+	{
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+	}
+	FString Error;
+	if (!Book->Restart(Error))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] replay failed: %s"), *Error);
+	}
+	ReleaseAllTouches();
+}
+
+void ASnorkelerPlayerController::CoachCycleSpeed()
+{
+	if (!IsCoachCameraActive()) { return; }
+	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+	if (!Book) { return; }
+	// x1 -> x0.5 -> x0.25 -> x1: slow enough to talk over, and every step reads at a glance.
+	const float Now = Book->GetPlaySpeed();
+	const float Next = (Now > 0.75f) ? 0.5f : ((Now > 0.375f) ? 0.25f : 1.f);
+	Book->SetPlaySpeed(Next);
+}
+
+void ASnorkelerPlayerController::CoachCycleCamera()
+{
+	if (!IsCoachCameraActive() || !CoachCamera) { return; }
+	const bool bFollowNow = (CoachCamera->GetMode() == ECoachCameraMode::Follow);
+	CoachCamera->SetMode(bFollowNow ? ECoachCameraMode::Overhead : ECoachCameraMode::Follow);
+}
+
+void ASnorkelerPlayerController::PressCoachButton(ESnorkelerTouchButton Button)
+{
+	switch (Button)
+	{
+	case ESnorkelerTouchButton::CoachReplay: CoachReplay(); break;
+	case ESnorkelerTouchButton::CoachPlay:   CoachPlayPause(); break;
+	case ESnorkelerTouchButton::CoachNext:   CoachNext(); break;
+	case ESnorkelerTouchButton::CoachSpeed:  CoachCycleSpeed(); break;
+	case ESnorkelerTouchButton::CoachCamera: CoachCycleCamera(); break;
+	default: break;
+	}
+}
+
+void ASnorkelerPlayerController::OnCoachKeyPlay()   { if (!MenuState.bOpen) { CoachPlayPause(); } }
+void ASnorkelerPlayerController::OnCoachKeyNext()   { if (!MenuState.bOpen) { CoachNext(); } }
+void ASnorkelerPlayerController::OnCoachKeyReplay() { if (!MenuState.bOpen) { CoachReplay(); } }
+void ASnorkelerPlayerController::OnCoachKeySpeed()  { if (!MenuState.bOpen) { CoachCycleSpeed(); } }
+void ASnorkelerPlayerController::OnCoachKeyCamera() { if (!MenuState.bOpen) { CoachCycleCamera(); } }
+
+void ASnorkelerPlayerController::CoachSmokeTest(const FString& Options)
+{
+#if UE_BUILD_SHIPPING
+	UE_LOG(LogSnorkeler, Warning, TEXT("[CoachSmoke] not available in Shipping."));
+#else
+	const bool bQuitWhenDone = Options.Contains(TEXT("quit"));
+	TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+	const double StartTime = FPlatformTime::Seconds();
+	struct FSmokeState
+	{
+		int32 Stage = 0;
+		double StageTime = 0.0;
+		int32 Failures = 0;
+		FVector PuckAtPause = FVector::ZeroVector;
+		float PlayTimeAtPause = 0.f;
+		FString PhaseBeforeNext;
+	};
+	TSharedRef<FSmokeState> State = MakeShared<FSmokeState>();
+	State->StageTime = StartTime;
+
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, State, bQuitWhenDone](float) -> bool
+	{
+		ASnorkelerPlayerController* PC = WeakThis.Get();
+		if (!PC) { return false; }
+		UWorld* World = PC->GetWorld();
+		UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World);
+		ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		const double Now = FPlatformTime::Seconds();
+		const double InStage = Now - State->StageTime;
+
+		auto Check = [State](bool bOk, const FString& What)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("[CoachSmoke] %s %s"), bOk ? TEXT("PASS") : TEXT("FAIL"), *What);
+			if (!bOk) { ++State->Failures; }
+		};
+		auto Shot = [](const TCHAR* Name)
+		{
+			FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("CoachSmoke_%s"), Name), true, false);
+			UE_LOG(LogSnorkeler, Log, TEXT("[CoachSmoke] screenshot %s"), Name);
+		};
+		auto Next = [State, Now]() { ++State->Stage; State->StageTime = Now; };
+		// Under -nullrhi there is no viewport, so nothing is laid out: the actions are then called directly and
+		// only the hit-testing goes unexercised.
+		const bool bHeadless = !FApp::CanEverRender();
+		auto PressMenuAction = [PC, bHeadless](int32 Action) -> bool
+		{
+			for (const FSnorkelerMenuItem& Item : PC->MenuState.Items)
+			{
+				if (Item.Action == Action) { return PC->HandleMenuPress(Item.Centre, 0); }
+			}
+			if (bHeadless && PC->MenuState.bOpen)
+			{
+				PC->ChooseMenuItem(Action);
+				return true;
+			}
+			return false;
+		};
+		// A real finger: down on the button's centre, the frame's injection, up again.
+		auto Tap = [PC, bHeadless](ESnorkelerTouchButton Which) -> bool
+		{
+			const FSnorkelerTouchButtonState& Button = PC->TouchState.Buttons[static_cast<int32>(Which)];
+			if (Button.Radius <= 0.f && bHeadless)
+			{
+				if (Which == ESnorkelerTouchButton::Menu) { PC->OpenMenu(); }
+				else { PC->PressCoachButton(Which); }
+				return true;
+			}
+			if (Button.Radius <= 0.f) { return false; }
+			const FVector2D Scale = PC->GetTouchLocationScale();
+			const FVector Location(Button.Centre.X / FMath::Max(0.001, Scale.X), Button.Centre.Y / FMath::Max(0.001, Scale.Y), 0.0);
+			PC->OnTouchBegin(ETouchIndex::Touch1, Location);
+			PC->OnTouchEnd(ETouchIndex::Touch1, Location);
+			return true;
+		};
+		// The first puck. An if, not a for-with-break: Apple clang rejects a loop whose increment never runs.
+		const APuckActor* Puck = nullptr;
+		if (World)
+		{
+			if (TActorIterator<APuckActor> It(World); It) { Puck = *It; }
+		}
+
+		switch (State->Stage)
+		{
+		case 0:
+			if (InStage < 3.0) { return true; }
+			// A render-less game skips the start menu (ASnorkelerGameMode::BeginPlay), so it is asked for there.
+			if (bHeadless) { PC->OpenMenu(); }
+			else { Check(PC->MenuState.bOpen, TEXT("the setup menu is open at level start")); }
+			Check(PressMenuAction(SnorkelerMenuAction_OpenCoach), TEXT("the COACH tile is on the home page and takes a press"));
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Coach, TEXT("COACH opens the PLAYBOOK page"));
+			Check(PC->CoachPlays.Num() >= 5, FString::Printf(TEXT("the playbook lists the bundled plays (%d)"), PC->CoachPlays.Num()));
+			Shot(TEXT("1_playbook"));
+			Next();
+			return true;
+		case 1:
+		{
+			if (InStage < 1.0) { return true; }
+			int32 WallSwing = INDEX_NONE;
+			for (int32 Index = 0; Index < PC->CoachPlays.Num(); ++Index)
+			{
+				if (PC->CoachPlays[Index].File.Equals(TEXT("wall-swing"), ESearchCase::IgnoreCase)) { WallSwing = Index; }
+			}
+			Check(WallSwing != INDEX_NONE, TEXT("wall-swing is in the list"));
+			Check(PressMenuAction(SnorkelerMenuAction_PlayFirst + FMath::Max(0, WallSwing)), TEXT("the play tile takes a press"));
+			Check(!PC->MenuState.bOpen, TEXT("the menu closes once the play starts"));
+			Check(PC->IsCoachCameraActive(), TEXT("the coach camera is possessed"));
+			Check(Book && Book->HasPlay(EUwhTeam::White) && Book->IsStarted(), TEXT("the play is loaded for White and started"));
+			Check(GM && GM->GetSetup() == EUwhGameSetup::Coach, TEXT("the game mode is in the COACH setup"));
+			Check(GM && GM->GetTeamPlayers(EUwhTeam::White).Num() + GM->GetTeamPlayers(EUwhTeam::Black).Num() > 0, TEXT("the play staged a line-up"));
+			Check(!FApp::UseFixedTimeStep(), TEXT("the menu session leaves the frame clock alone"));
+			Next();
+			return true;
+		}
+		case 2:
+			if (InStage < 4.0) { return true; }
+			if (!bHeadless)
+			{
+				Check(PC->TouchState.bCoachControls, TEXT("the touch state reports the coach row"));
+				Check(PC->TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::CoachPlay)].Radius > 0.f
+					&& PC->TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Stick)].Radius <= 0.f, TEXT("coach row laid out, swimmer cluster hidden"));
+			}
+			Check(PC->TouchState.bCoachRunning, TEXT("PLAY / PAUSE offers PAUSE while the play runs"));
+			Check(Book && Book->GetPlayTime(EUwhTeam::White) > 1.f, FString::Printf(TEXT("the play clock runs (%.2f s, phase %s)"),
+				Book ? Book->GetPlayTime(EUwhTeam::White) : -1.f, Book ? *Book->GetPhaseId(EUwhTeam::White) : TEXT("?")));
+			Shot(TEXT("2_running"));
+			Check(Tap(ESnorkelerTouchButton::CoachPlay), TEXT("PAUSE tapped"));
+			State->PuckAtPause = Puck ? Puck->GetActorLocation() : FVector::ZeroVector;
+			State->PlayTimeAtPause = Book ? Book->GetPlayTime(EUwhTeam::White) : 0.f;
+			Next();
+			return true;
+		case 3:
+			if (InStage < 1.5) { return true; }
+			Check(World && World->IsPaused(), TEXT("PAUSE freezes the world"));
+			Check(!PC->TouchState.bCoachRunning, TEXT("PLAY / PAUSE offers PLAY while paused"));
+			Check(!Puck || FVector::Dist(Puck->GetActorLocation(), State->PuckAtPause) < 0.5, TEXT("the puck does not move while paused"));
+			Check(Book && FMath::IsNearlyEqual(Book->GetPlayTime(EUwhTeam::White), State->PlayTimeAtPause, 0.01f), TEXT("the play clock does not move while paused"));
+			Shot(TEXT("3_paused"));
+			Check(Tap(ESnorkelerTouchButton::CoachSpeed), TEXT("SPEED tapped"));
+			Check(Book && FMath::IsNearlyEqual(Book->GetPlaySpeed(), 0.5f), TEXT("SPEED goes x1 -> x0.5"));
+			Check(Tap(ESnorkelerTouchButton::CoachCamera), TEXT("CAMERA tapped"));
+			Check(PC->CoachCamera && PC->CoachCamera->GetMode() == ECoachCameraMode::Follow, TEXT("CAMERA goes TOP -> FOLLOW"));
+			Check(Tap(ESnorkelerTouchButton::CoachPlay), TEXT("PLAY tapped"));
+			Check(World && !World->IsPaused(), TEXT("PLAY unfreezes the world"));
+			Next();
+			return true;
+		case 4:
+			if (InStage < 3.0) { return true; }
+			Shot(TEXT("4_follow_half_speed"));
+			Check(Book && Book->GetPlayTime(EUwhTeam::White) > State->PlayTimeAtPause + 0.5f, TEXT("the clock runs again after PLAY"));
+			State->PhaseBeforeNext = Book ? Book->GetPhaseId(EUwhTeam::White) : FString();
+			Check(Tap(ESnorkelerTouchButton::CoachNext), TEXT("NEXT tapped"));
+			Next();
+			return true;
+		case 5:
+			if (InStage < 1.0) { return true; }
+			UE_LOG(LogSnorkeler, Log, TEXT("[CoachSmoke] phase before NEXT '%s', after '%s' (a phase with no manual transition stays put)"),
+				*State->PhaseBeforeNext, Book ? *Book->GetPhaseId(EUwhTeam::White) : TEXT("?"));
+			Check(Tap(ESnorkelerTouchButton::CoachReplay), TEXT("REPLAY tapped"));
+			Check(Book && Book->IsStarted() && Book->GetPlayTime(EUwhTeam::White) < 0.5f, TEXT("REPLAY restages and restarts the clock"));
+			Next();
+			return true;
+		case 6:
+			if (InStage < 2.0) { return true; }
+			Check(Tap(ESnorkelerTouchButton::Menu) || (PC->OpenMenu(), true), TEXT("MENU tapped"));
+			Check(PC->MenuState.bOpen, TEXT("the pause menu opens over the play"));
+			Shot(TEXT("5_pause_menu"));
+			Check(PressMenuAction(SnorkelerMenuAction_EndGame), TEXT("END GAME armed"));
+			Check(PressMenuAction(SnorkelerMenuAction_EndGame), TEXT("END GAME confirmed"));
+			Next();
+			return true;
+		case 7:
+		{
+			if (InStage < 1.5) { return true; }
+			const ASnorkelerCharacter* Swimmer = PC->GetSnorkeler();
+			Check(!PC->IsCoachCameraActive(), TEXT("END GAME hands the view back"));
+			Check(Swimmer && !Swimmer->bSpectator && !Swimmer->IsHidden(), TEXT("the swimmer is back, visible and in the match"));
+			Check(Book && !Book->HasPlay(EUwhTeam::White), TEXT("the play is unloaded"));
+			Check(GM && GM->IsAwaitingSetup() && PC->MenuState.bOpen, TEXT("back on the setup menu"));
+			Check(World && !World->IsPaused(), TEXT("the world is not left frozen"));
+			Shot(TEXT("6_home_again"));
+			Next();
+			return true;
+		}
+		default:
+			if (InStage < 1.0) { return true; }
+			UE_LOG(LogSnorkeler, Log, TEXT("[CoachSmoke] DONE: %d failure(s)"), State->Failures);
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}
+	}));
+	UE_LOG(LogSnorkeler, Log, TEXT("[CoachSmoke] started"));
+#endif
+}
+
+void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+
+	FString Note = CoachMenuError;
+	if (Note.IsEmpty())
+	{
+		Note = SnkText(CoachPlays.Num() > 0 ? ESnorkelerText::CoachPageNote : ESnorkelerText::CoachNoPlays);
+	}
+	const float CursorY = AddMenuHeader(SnkText(ESnorkelerText::CoachPageTitle), Note, SizeX, SizeY) + 8.f * PointPx;
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 12.f * PointPx;
+
+	// Three across, as many rows as fit at 64 pt or more (a tall tile wraps its description onto two lines).
+	constexpr int32 Columns = 3;
+	const float MinTileH = 64.f * PointPx;
+	const int32 MaxRows = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (MinTileH + Gap)));
+	const int32 Shown = FMath::Min(CoachPlays.Num(), MaxRows * Columns);
+	const int32 Rows = FMath::Max(1, (Shown + Columns - 1) / Columns);
+	const float TileW = (AreaWidth - Gap * (Columns - 1)) / Columns;
+	const float TileH = FMath::Clamp((AreaBottom - CursorY - Gap * (Rows - 1)) / Rows, MinTileH, 130.f * PointPx);
+
+	for (int32 Index = 0; Index < Shown; ++Index)
+	{
+		const FSnorkelerCoachPlayEntry& Entry = CoachPlays[Index];
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::GameTile;
+		Item.Label = Entry.Title;
+		// Plays are written by the coach, in the coach's language, so their text is shown as written.
+		Item.Detail = Entry.Description;
+		Item.Action = SnorkelerMenuAction_PlayFirst + Index;
+		Item.bCurrent = !ActiveCoachPlayFile.IsEmpty() && Entry.File == ActiveCoachPlayFile;
+		Item.Badge = SnkText(ESnorkelerText::MenuPlaying);
+		Item.bPipsShowYou = false;
+		Item.HalfSize = FVector2D(TileW * 0.5f, TileH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + TileW * 0.5f + (Index % Columns) * (TileW + Gap),
+			CursorY + TileH * 0.5f + (Index / Columns) * (TileH + Gap));
+		MenuState.Items.Add(Item);
 	}
 }
 
@@ -1533,13 +2134,311 @@ void ASnorkelerPlayerController::SetMenuPause(bool bPause)
 	{
 		UGameplayStatics::SetGamePaused(this, false);
 		bPausedByMenu = false;
+		// The coach had frozen the picture before the menu came up: closing the menu must not start it again.
+		if (bCoachFrozen && IsCoachCameraActive())
+		{
+			UGameplayStatics::SetGamePaused(this, true);
+		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Photo mode (docs/app_store_assets.md 5.2): repeatable store-screenshot moments, dev builds only
+// ---------------------------------------------------------------------------
+namespace
+{
+	void SnorkelerSetCVarInt(const TCHAR* Name, int32 Value)
+	{
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			Var->Set(Value, ECVF_SetByConsole);
+		}
+	}
+
+#if !UE_BUILD_SHIPPING
+	struct FSnorkelerPhotoShot
+	{
+		const TCHAR* Name;
+		EUwhGameSetup Setup;
+		const TCHAR* VenueName;
+		/** USimScenarioLibrary spec (bots, place, puck, referees), or empty for the setup as it is. */
+		const TCHAR* Spec;
+		bool bPlaceHuman;
+		FVector HumanAt;
+		float HumanYaw;
+		bool bHumanDown;
+		bool bCarry;
+		bool bFirstPerson;
+		/** Control pitch (deg) after placing: negative looks down. */
+		float Pitch;
+		/** Control yaw relative to the body's yaw: the boom camera then sees the swimmer three-quarter on. */
+		float ViewYawOffset;
+		float Speed;
+		/** The auto script: "<real seconds>:<descend|release|flick|bump|shot> ...". */
+		const TCHAR* Script;
+		const TCHAR* Hint;
+	};
+
+	// White attacks EAST (goal line X 3750, trough X 3750..3786); the court is X 1250..3750, Y 500..2000.
+	// Surface capsule Z = water -10 - SurfaceFloatDepth 55; bottom capsule Z = -260 (the 40 cm swim capsule on the tile).
+	const FSnorkelerPhotoShot GSnorkelerPhotoShots[] =
+	{
+		{ TEXT("dive"), EUwhGameSetup::FreeSwim, TEXT("outdoor"), TEXT(""),
+		  true, FVector(2150.0, 1250.0, -65.0), 0.f, false, false, false, -22.f, 38.f, 0.25f,
+		  TEXT("0.5:descend 1.6:shot 2.4:shot 3.2:shot 4.2:shot 5.2:shot 5.3:release"),
+		  TEXT("hold DIVE; capture on the way down with the puck in view below") },
+		{ TEXT("mask"), EUwhGameSetup::OneVOne, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1375}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2760,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2460,1250]}"),
+		  true, FVector(2400.0, 1250.0, -260.0), 0.f, true, true, true, -22.f, 0.f, 0.5f,
+		  TEXT("1.2:shot 2.0:shot 2.8:shot 3.6:shot"),
+		  TEXT("first person, puck on the stick, the opponent ahead; capture at once") },
+		{ TEXT("flick"), EUwhGameSetup::ThreeVThree, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1250},{\"team\":\"Black\",\"y\":625},{\"team\":\"Black\",\"y\":1875},")
+		  TEXT("{\"team\":\"White\",\"y\":800},{\"team\":\"White\",\"y\":1900}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2560,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2320,1250]}"),
+		  true, FVector(2260.0, 1250.0, -260.0), 0.f, true, true, true, -14.f, 0.f, 0.25f,
+		  TEXT("0.8:flick 1.0:shot 1.3:shot 1.6:shot 1.9:shot 2.2:shot 2.6:shot"),
+		  TEXT("mask view: a full flick from the script lifts the puck over the defender ahead") },
+		{ TEXT("flick2"), EUwhGameSetup::ThreeVThree, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1250},{\"team\":\"Black\",\"y\":625},{\"team\":\"Black\",\"y\":1875},")
+		  TEXT("{\"team\":\"White\",\"y\":800},{\"team\":\"White\",\"y\":1900}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":2400,\"y\":1250,\"z\":-260,\"yaw\":180,\"down\":true,\"breath\":1}],\"puck\":[2320,1250]}"),
+		  true, FVector(2260.0, 1250.0, -260.0), 0.f, true, true, false, -8.f, 80.f, 0.25f,
+		  TEXT("0.8:flick 1.2:shot 1.6:shot 2.0:shot 2.5:shot 3.0:shot"),
+		  TEXT("side view of the same flick, the arc in profile over the defender") },
+		{ TEXT("six"), EUwhGameSetup::SixVSix, TEXT("outdoor"), TEXT(""),
+		  true, FVector(2130.0, 1250.0, -260.0), 0.f, true, true, false, -14.f, 40.f, 0.5f,
+		  TEXT("14:shot 17:shot 20:shot 23:shot 26:shot"),
+		  TEXT("on the bottom with the puck; the kickoff scrum forms on the human") },
+		{ TEXT("goal"), EUwhGameSetup::OneVOne, TEXT("outdoor"),
+		  TEXT("{\"human\":\"keep\",\"referees\":3,\"bots\":[{\"team\":\"Black\",\"y\":1375}],")
+		  TEXT("\"place\":[{\"bot\":0,\"x\":1600,\"y\":1250,\"z\":-65,\"yaw\":0,\"down\":false}],\"puck\":[3660,1250]}"),
+		  true, FVector(3600.0, 1250.0, -260.0), 0.f, true, true, true, -16.f, 0.f, 0.5f,
+		  TEXT("0.6:bump 1.2:shot 1.5:shot 1.8:shot 2.2:shot 2.8:shot 3.5:shot"),
+		  TEXT("mask view: the script bumps the puck into the trough; capture the GOAL banner with the goal ahead") },
+		{ TEXT("venues"), EUwhGameSetup::FreeSwim, TEXT("beach"), TEXT(""),
+		  true, FVector(2500.0, 1950.0, -65.0), -90.f, false, false, false, -12.f, 25.f, 1.0f,
+		  TEXT("1.5:shot 2.5:shot"),
+		  TEXT("at the surface facing south: palms, parasols and the sea; capture at once") },
+		{ TEXT("player"), EUwhGameSetup::FreeSwim, nullptr, TEXT(""),
+		  false, FVector::ZeroVector, 0.f, false, false, false, 0.f, 0.f, 1.0f,
+		  TEXT("1.5:shot"),
+		  TEXT("the PLAYER page is open; capture at once") },
+		{ TEXT("setup"), EUwhGameSetup::FreeSwim, nullptr, TEXT(""),
+		  false, FVector::ZeroVector, 0.f, false, false, false, 0.f, 0.f, 1.0f,
+		  TEXT("1.5:shot"),
+		  TEXT("the home menu is open; capture at once") },
+	};
+#endif
+}
+
+void ASnorkelerPlayerController::PhotoMode(const FString& ShotName)
+{
+#if UE_BUILD_SHIPPING
+	UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode: development builds only"));
+#else
+	// "<shot> [auto] [scale=<content scale factor>]"
+	TArray<FString> Tokens;
+	ShotName.TrimStartAndEnd().ToLower().ParseIntoArrayWS(Tokens);
+	const FString Shot = Tokens.Num() > 0 ? Tokens[0] : FString();
+	bool bAuto = false;
+	float ContentScale = 0.f;
+	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
+	{
+		if (Tokens[Index] == TEXT("auto")) { bAuto = true; }
+		else if (Tokens[Index].StartsWith(TEXT("scale="))) { ContentScale = FCString::Atof(*Tokens[Index].Mid(6)); }
+	}
+
+	if (Shot.IsEmpty() || Shot == TEXT("list") || Shot == TEXT("help"))
+	{
+		for (const FSnorkelerPhotoShot& S : GSnorkelerPhotoShots)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s: %s"), S.Name, S.Hint);
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode <shot> auto [scale=3.28]: the shot's own script acts and captures; PhotoMode off: speed x1, crosshairs back, HUD shown"));
+		return;
+	}
+	if (Shot == TEXT("off"))
+	{
+		PhotoAutoSteps.Empty();
+		bPhotoSession = false;
+		bPhotoHoldHuman = false;
+		USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, false);
+		SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 1);
+		SnorkelerSetCVarInt(TEXT("snorkeler.HudHide"), 0);
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode: off"));
+		return;
+	}
+	const FSnorkelerPhotoShot* Found = nullptr;
+	for (const FSnorkelerPhotoShot& S : GSnorkelerPhotoShots)
+	{
+		if (Shot == FString(S.Name).ToLower()) { Found = &S; break; }
+	}
+	if (!Found)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode: unknown shot '%s' - PhotoMode list"), *ShotName);
+		return;
+	}
+	UWorld* World = GetWorld();
+	ASnorkelerGameMode* GM = World ? Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(World)) : nullptr;
+	if (!GM)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode: no game mode"));
+		return;
+	}
+
+	// Store screenshots show the game as it is played: the touch overlay stays, its debug crosshairs go.
+	SnorkelerSetCVarInt(TEXT("snorkeler.TouchDebug"), 0);
+	SnorkelerSetCVarInt(TEXT("snorkeler.HudHide"), 0);
+	bPhotoSession = true;
+	// The engine's own on-screen warnings (the mobile sky-atmosphere notice among them) would sit in every frame.
+	ConsoleCommand(TEXT("DisableAllScreenMessages"));
+	if (ContentScale > 0.f)
+	{
+		// The phone renders at r.MobileContentScaleFactor 2 (1748 x 804 on a 16 Pro); the store wants
+		// 2868 x 1320. 3.28 x the 874-point width is exactly that, and a still does not care about fps.
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MobileContentScaleFactor")))
+		{
+			Var->Set(ContentScale, ECVF_SetByConsole);
+		}
+	}
+	if (Found->VenueName) { Venue(Found->VenueName); }
+
+	PhotoAutoSteps.Empty();
+	auto ArmScript = [this, Found, bAuto]()
+	{
+		if (!bAuto) { return; }
+		TArray<FString> Steps;
+		FString(Found->Script).ParseIntoArrayWS(Steps);
+		for (const FString& Step : Steps)
+		{
+			FString At, Action;
+			if (Step.Split(TEXT(":"), &At, &Action))
+			{
+				PhotoAutoSteps.Emplace(FCString::Atod(*At), Action.ToLower());
+			}
+		}
+		PhotoAutoSteps.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key < B.Key; });
+		PhotoAutoStart = FPlatformTime::Seconds();
+		PhotoAutoNext = 0;
+		PhotoAutoShot = Found->Name;
+		bPhotoHoldHuman = Found->bPlaceHuman;
+		UE_LOG(LogSnorkeler, Log, TEXT("[Photo] auto %s: %d steps"), Found->Name, PhotoAutoSteps.Num());
+	};
+
+	// The two menu shots: no game change, just the page.
+	if (Shot == TEXT("player") || Shot == TEXT("setup"))
+	{
+		bMenuRequested = true;
+		UpdateMenuState();
+		MenuState.Page = (Shot == TEXT("player")) ? ESnorkelerMenuPage::Player : ESnorkelerMenuPage::Main;
+		UpdateMenuState();
+		UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s: %s"), Found->Name, Found->Hint);
+		ArmScript();
+		return;
+	}
+
+	GM->StartSetup(Found->Setup);
+	if (MenuState.bOpen) { CloseMenu(); }
+	if (Found->Spec && *Found->Spec)
+	{
+		FString Error;
+		if (!USimScenarioLibrary::SetupScenario(this, Found->Spec, Error))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("PhotoMode %s: scenario failed: %s"), Found->Name, *Error);
+		}
+	}
+
+	ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(GetPawn());
+	TActorIterator<APuckActor> PuckIt(World);
+	APuckActor* Puck = PuckIt ? *PuckIt : nullptr;
+	if (Human && Found->bPlaceHuman)
+	{
+		Human->SetAutoPilot(false);
+		if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
+		{
+			if (Found->bHumanDown) { MC->ResetToBottomAt(Found->HumanAt); }
+			else                   { MC->ResetToSurfaceAt(Found->HumanAt); }
+		}
+		else
+		{
+			Human->SetActorLocation(Found->HumanAt, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		Human->SetActorRotation(FRotator(0.f, Found->HumanYaw, 0.f));
+		SetControlRotation(FRotator(Found->Pitch, Found->HumanYaw + Found->ViewYawOffset, 0.f));
+		if (Puck && Found->bCarry)
+		{
+			// The spec re-spotted the puck just ahead of the stick; hand it over now. TransferTo is the
+			// steal path and can refuse (play not live yet, a lock-out); then set both sides directly,
+			// exactly what a pick-up does.
+			bool bTaken = Puck->TransferTo(Human);
+			if (!bTaken)
+			{
+				Puck->SetCarrier(Human);
+				Human->CarriedPuck = Puck;
+				bTaken = Puck->GetCarrier() == Human;
+			}
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] puck handed to the human: %s"), bTaken ? TEXT("yes") : TEXT("no"));
+		}
+		if (Puck && Shot == TEXT("dive"))
+		{
+			Puck->ResetTo(FVector(2500.0, 1250.0, -298.5));
+		}
+	}
+	if (Human)
+	{
+		Human->SetFirstPerson(Found->bFirstPerson);
+	}
+	USnorkelerPlayerProfile::SetGameSpeed(this, Found->Speed, false);
+	UE_LOG(LogSnorkeler, Log, TEXT("PhotoMode %s (speed x%.2f): %s"), Found->Name, Found->Speed, Found->Hint);
+	ArmScript();
+#endif
+}
+
+void ASnorkelerPlayerController::TickPhotoAuto()
+{
+#if !UE_BUILD_SHIPPING
+	if (PhotoAutoNext >= PhotoAutoSteps.Num()) { return; }
+	if (bPhotoHoldHuman)
+	{
+		// A goal or a dead ball puts the human on auto-pilot (swim back to the wall); the shot wants it
+		// where it was placed, looking where it was pointed.
+		if (ASnorkelerCharacter* Held = Cast<ASnorkelerCharacter>(GetPawn())) { Held->SetAutoPilot(false); }
+	}
+	const double Elapsed = FPlatformTime::Seconds() - PhotoAutoStart;
+	while (PhotoAutoNext < PhotoAutoSteps.Num() && PhotoAutoSteps[PhotoAutoNext].Key <= Elapsed)
+	{
+		const FString Action = PhotoAutoSteps[PhotoAutoNext].Value;
+		const int32 StepIndex = PhotoAutoNext++;
+		ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(GetPawn());
+		USnorkelerMovementComponent* MC = Human ? Human->GetSnorkelerMovement() : nullptr;
+		if (Action == TEXT("descend") && MC)      { MC->SetDescendHeld(true); }
+		else if (Action == TEXT("release") && MC) { MC->SetDescendHeld(false); }
+		else if (Action == TEXT("flick") && Human) { Human->ReleasePuckWithStick(true, 1.f); }
+		else if (Action == TEXT("bump") && Human)  { Human->ReleasePuckWithStick(false); }
+		else if (Action == TEXT("shot"))
+		{
+			const FString Name = FString::Printf(TEXT("photo_%s_%d"), *PhotoAutoShot, StepIndex);
+			FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
+			UE_LOG(LogSnorkeler, Log, TEXT("[Photo] shot %s at %.1f s -> %s"), *Name, Elapsed, *FPaths::ScreenShotDir());
+			// One capture per frame: the next step waits for the following tick.
+			break;
+		}
+	}
+	if (PhotoAutoNext >= PhotoAutoSteps.Num())
+	{
+		UE_LOG(LogSnorkeler, Log, TEXT("[Photo] auto %s done"), *PhotoAutoShot);
+	}
+#endif
 }
 
 void ASnorkelerPlayerController::EndGameNow()
 {
 	EndGameArmedUntil = 0.0;
 	bMenuRequested = false;
+	// A coach session hands the swimmer back first, so the reset below finds it un-parked.
+	LeaveCoachMode();
 	SetMenuPause(false);
 	const UWorld* World = GetWorld();
 	if (ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
@@ -1644,6 +2543,11 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		UpdateLanguageLayout(SizeX, SizeY);
 		return;
 	}
+	if (MenuState.Page == ESnorkelerMenuPage::Coach)
+	{
+		UpdateCoachLayout(SizeX, SizeY);
+		return;
+	}
 
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
@@ -1661,9 +2565,7 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	const int32 CurrentSetup = bCanResume ? static_cast<int32>(GM->GetSetup()) : -100;
 
 	// Left: the name, then (paused) the score, RESUME and END GAME, with the GAME SETTINGS and PLAYER rows
-	// at the bottom. Right: the five games, three across the top row and two across the bottom, filling
-	// the rest of the safe area (the bottom tiles are wider, so 6 v 6's twelve pips and CAMERA RIG's
-	// longer detail get the room).
+	// at the bottom. Right: the six games, three across each row, filling the rest of the safe area.
 	const float ColumnW = FMath::Min(240.f * PointPx, AreaWidth * 0.32f);
 	const float ColumnCentreX = AreaLeft + ColumnW * 0.5f;
 	const float GridLeft = AreaLeft + ColumnW + 28.f * PointPx;
@@ -1680,6 +2582,9 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		{ EUwhGameSetup::SixVSix,     ESnorkelerText::SetupSixVSix,     ESnorkelerText::HomeSixVSixDetail,     6, 6, ESnorkelerText::Count,                true },
 		// CAMERA RIG (docs/camera_rig.md): the player films a 3 v 3 between bots, so no pip is "you".
 		{ EUwhGameSetup::CameraRig,   ESnorkelerText::SetupCameraRig,   ESnorkelerText::HomeCameraRigDetail,   3, 3, ESnorkelerText::HomeCameraRigCaption, false },
+		// COACH (docs/coach_mode.md "In the app"): opens the PLAYBOOK page rather than starting anything, so
+		// choosing it again while a play runs never restarts it; no pips, the play decides the line-up.
+		{ EUwhGameSetup::Coach,       ESnorkelerText::SetupCoach,       ESnorkelerText::HomeCoachDetail,       0, 0, ESnorkelerText::HomeCoachCaption,     false },
 	};
 	constexpr int32 TopRowCount = 3;
 	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Tiles)); ++Index)
@@ -1691,10 +2596,11 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		FSnorkelerMenuItem Item;
 		Item.Style = ESnorkelerMenuItemStyle::GameTile;
 		Item.Label = SnkText(Tiles[Index].Label);
-		Item.Action = static_cast<int32>(Tiles[Index].Setup);
-		Item.bCurrent = (Item.Action == CurrentSetup);
-		// Choosing the game being played starts it again from 0 : 0 (StartSetup -> ResetMatch).
-		Item.Detail = SnkText(Item.bCurrent ? ESnorkelerText::HomeRestartDetail : Tiles[Index].Detail);
+		const bool bCoachTile = (Tiles[Index].Setup == EUwhGameSetup::Coach);
+		Item.Action = bCoachTile ? static_cast<int32>(SnorkelerMenuAction_OpenCoach) : static_cast<int32>(Tiles[Index].Setup);
+		Item.bCurrent = (static_cast<int32>(Tiles[Index].Setup) == CurrentSetup);
+		// Choosing the game being played starts it again from 0 : 0 (StartSetup -> ResetMatch); COACH only opens its page.
+		Item.Detail = SnkText((Item.bCurrent && !bCoachTile) ? ESnorkelerText::HomeRestartDetail : Tiles[Index].Detail);
 		Item.Badge = SnkText(ESnorkelerText::MenuPlaying);
 		Item.PipsOwnTeam = Tiles[Index].OwnTeam;
 		Item.PipsOtherTeam = Tiles[Index].OtherTeam;
@@ -2191,14 +3097,27 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		return;
 	}
 	EndGameArmedUntil = 0.0;
-	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
-		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_Back)
+	if (Action >= SnorkelerMenuAction_PlayFirst && Action <= SnorkelerMenuAction_PlayLast)
 	{
+		// Closes the menu itself on success; on failure it stays on PLAYBOOK with the reason in the header.
+		StartCoachPlay(Action - SnorkelerMenuAction_PlayFirst);
+		return;
+	}
+	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
+		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_OpenCoach
+		|| Action == SnorkelerMenuAction_Back)
+	{
+		CoachMenuError.Reset();
 		switch (Action)
 		{
 		case SnorkelerMenuAction_OpenSettings: MenuState.Page = ESnorkelerMenuPage::Settings; break;
 		case SnorkelerMenuAction_OpenPlayer:   MenuState.Page = ESnorkelerMenuPage::Player; break;
 		case SnorkelerMenuAction_OpenLanguage: MenuState.Page = ESnorkelerMenuPage::Language; break;
+		case SnorkelerMenuAction_OpenCoach:
+			// Re-listed on every visit, so a play added to Content/Playbook while the game runs shows up.
+			ScanCoachPlays();
+			MenuState.Page = ESnorkelerMenuPage::Coach;
+			break;
 		default:
 			// BACK: LANGUAGE sits under GAME SETTINGS; every other page is one step from home.
 			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language) ? ESnorkelerMenuPage::Settings : ESnorkelerMenuPage::Main;
@@ -2269,6 +3188,8 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 	bMenuRequested = false;
 	if (Action >= 0)
 	{
+		// Any other game ends a coach session first: the swimmer is handed back before StartSetup resets it.
+		LeaveCoachMode();
 		// A new game from the pause menu starts in a running world.
 		SetMenuPause(false);
 		const UWorld* World = GetWorld();
@@ -2324,6 +3245,20 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 		return;
 	}
 
+	if (MenuState.Page == ESnorkelerMenuPage::Coach)
+	{
+		// PLAYBOOK: 1-9 the plays in the order they are shown, 0 back.
+		if (Number == 0)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_Back);
+		}
+		else if (CoachPlays.IsValidIndex(Number - 1))
+		{
+			ChooseMenuItem(SnorkelerMenuAction_PlayFirst + Number - 1);
+		}
+		return;
+	}
+
 	if (MenuState.Page == ESnorkelerMenuPage::Player)
 	{
 		// PLAYER: 1 toggles the body, 2 the stick hand, 3 steps through the preferred positions, 0 back.
@@ -2362,6 +3297,7 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 	case 5: ChooseMenuItem(SnorkelerMenuAction_OpenSettings); break;
 	case 6: ChooseMenuItem(SnorkelerMenuAction_OpenPlayer); break;
 	case 7: ChooseMenuItem(static_cast<int32>(EUwhGameSetup::CameraRig)); break;
+	case 8: ChooseMenuItem(SnorkelerMenuAction_OpenCoach); break;
 	// END GAME only exists over a running game, and needs pressing twice like the tile.
 	case 9: if (bGameRunning) { ChooseMenuItem(SnorkelerMenuAction_EndGame); } break;
 	default: break;
@@ -2400,6 +3336,9 @@ void ASnorkelerPlayerController::OnMenuMouseClick()
 
 void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 {
+#if !UE_BUILD_SHIPPING
+	TickPhotoAuto();
+#endif
 	// The cvar is polled rather than watched so `snorkeler.TouchControls 1` takes effect live in PIE.
 	RefreshEnabled();
 	UpdateMenuState();
@@ -2419,6 +3358,22 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		}
 	}
 
+	// The coach row's words (PLAY or PAUSE, x0.5, TOP or FOLLOW), read off the runtime every frame.
+	if (IsCoachCameraActive())
+	{
+		const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+		const bool bLive = Book && Book->HasPlay(SnorkelerCoachTeam) && Book->IsStarted() && Book->IsActive(SnorkelerCoachTeam);
+		TouchState.bCoachRunning = bLive && !Book->IsPaused() && !bCoachFrozen;
+		TouchState.CoachSpeed = Book ? Book->GetPlaySpeed() : 1.f;
+		TouchState.bCoachFollowCam = CoachCamera && CoachCamera->GetMode() == ECoachCameraMode::Follow;
+	}
+	else if (bCoachFrozen)
+	{
+		// The camera went away some other way (Coach.Cam off, a level change): never leave the world frozen.
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+	}
+
 	if (bTouchControlsEnabled)
 	{
 		int32 SizeX = 0;
@@ -2426,7 +3381,8 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		GetViewportSize(SizeX, SizeY);
 		// Relaid for a new viewport, and when the pawn under the controller changes kind (the CAMERA RIG
 		// swaps the swimmer's cluster for AUTO + ZOOM, EnterCameraRig / LeaveCameraRig swap it back).
-		if (SizeX != LayoutViewportX || SizeY != LayoutViewportY || (GetCameraRig() != nullptr) != bLayoutForCameraRig)
+		if (SizeX != LayoutViewportX || SizeY != LayoutViewportY || (GetCameraRig() != nullptr) != bLayoutForCameraRig
+			|| IsCoachCameraActive() != bLayoutForCoach)
 		{
 			UpdateLayout();
 		}

@@ -25,6 +25,9 @@ enum class EUwhGameSetup : uint8
 	/** The player operates the belt camera and films a bots-only match (docs/camera_rig.md). Appended
 	    after SixVSix so the menu's setup actions 0..3 keep their values; this is action 4. */
 	CameraRig    UMETA(DisplayName = "Camera rig"),
+	/** Coach mode from the menu (docs/coach_mode.md "In the app"): an empty pool the player controller then
+	    stages a playbook play into and watches through the coach camera. Appended: action 5. */
+	Coach        UMETA(DisplayName = "Coach"),
 };
 
 /** A goal has just been counted for `Scoring`, before the restart timer is armed. Plain (non-dynamic)
@@ -266,7 +269,7 @@ public:
 	    one opponent, 3v3 two teammates and three opponents, 6v6 five and six; referees in every match)
 	    and start it with ResetMatch. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void StartSetup(EUwhGameSetup Setup);
-	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6` / `PlayMode camera`. */
+	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6` / `PlayMode camera` / `PlayMode coach` (an empty pool; plays come from the COACH menu). */
 	UFUNCTION(Exec) void PlayMode(const FString& ModeName);
 
 	// ---- camera rig (docs/camera_rig.md) ---------------------------------------------

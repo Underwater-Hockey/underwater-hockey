@@ -348,6 +348,7 @@ FString ASnorkelerRefTable::MakeStatusLine(const ASnorkelerGameMode* GM) const
 	case EUwhGameSetup::SixVSix:     SetupWord = TEXT("6v6"); break;
 	// The scoreboard's distance-field font is ASCII only (docs/ref_table.md), so the rig is just "CAM".
 	case EUwhGameSetup::CameraRig:   SetupWord = TEXT("CAM"); break;
+	case EUwhGameSetup::Coach:       SetupWord = TEXT("COACH"); break;
 	case EUwhGameSetup::FreeSwim:
 	default:                         break;
 	}

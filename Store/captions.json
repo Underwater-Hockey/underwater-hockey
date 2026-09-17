@@ -1,0 +1,155 @@
+{
+  "_comment": "Store screenshot captions per shot and language (docs/app_store_assets.md 4.1). Headlines under 30 characters. Only 'en' has been reviewed; the other nine are first drafts for phase 2 and need a native check before use. anchor: bl / tl / tr / br / bc / tc / ml (b bottom, t top, m middle; l left, r right, c centre); scale shrinks the caption; offset [dx, dy] px nudges it; layout overrides bleed / framed per shot.",
+  "layout": "bleed",
+  "languages": [
+    "en",
+    "fr",
+    "es",
+    "de",
+    "nl",
+    "it",
+    "pt",
+    "tr",
+    "ja",
+    "zh"
+  ],
+  "reviewed": [
+    "en"
+  ],
+  "shots": [
+    {
+      "key": "dive",
+      "anchor": "bl",
+      "captions": {
+        "en": "Dive for the puck",
+        "fr": "Plongez sur le palet",
+        "es": "Sumérgete a por el disco",
+        "de": "Tauch nach dem Puck",
+        "nl": "Duik naar de puck",
+        "it": "Tuffati sul puck",
+        "pt": "Mergulhe atrás do disco",
+        "tr": "Pak için dal",
+        "ja": "パックへ潜れ",
+        "zh": "潜水追球"
+      }
+    },
+    {
+      "key": "mask",
+      "anchor": "bl",
+      "captions": {
+        "en": "See it from the mask",
+        "fr": "Vue depuis le masque",
+        "es": "Míralo desde la máscara",
+        "de": "Der Blick aus der Maske",
+        "nl": "Kijk vanuit je masker",
+        "it": "La vista dalla maschera",
+        "pt": "Veja pela máscara",
+        "tr": "Maskenin içinden gör",
+        "ja": "マスク越しの視界",
+        "zh": "面镜第一视角"
+      }
+    },
+    {
+      "key": "flick",
+      "anchor": "bl",
+      "captions": {
+        "en": "Tap to bump, hold to flick",
+        "fr": "Touchez, ou maintenez",
+        "es": "Toca o mantén pulsado",
+        "de": "Tippen oder halten",
+        "nl": "Tik voor een duw, houd vast",
+        "it": "Tocca o tieni premuto",
+        "pt": "Toque ou segure",
+        "tr": "Dokun ya da basılı tut",
+        "ja": "タップで押す 長押しで飛ばす",
+        "zh": "轻点推球 长按挑球"
+      }
+    },
+    {
+      "key": "six",
+      "anchor": "bl",
+      "captions": {
+        "en": "Full 6 v 6 matches",
+        "fr": "Des matchs en 6 contre 6",
+        "es": "Partidos de 6 contra 6",
+        "de": "Ganze 6-gegen-6-Spiele",
+        "nl": "Volledige 6-tegen-6",
+        "it": "Partite 6 contro 6",
+        "pt": "Partidas de 6 contra 6",
+        "tr": "Tam 6'ya 6 maçlar",
+        "ja": "6対6のフルマッチ",
+        "zh": "完整的6对6比赛"
+      }
+    },
+    {
+      "key": "goal",
+      "anchor": "bl",
+      "captions": {
+        "en": "Referees signal every goal",
+        "fr": "Les arbitres sifflent les buts",
+        "es": "Los árbitros señalan los goles",
+        "de": "Schiris zeigen jedes Tor",
+        "nl": "Scheidsrechters bij elk doel",
+        "it": "Gli arbitri segnalano i gol",
+        "pt": "Os árbitros sinalizam os gols",
+        "tr": "Hakemler her golü gösterir",
+        "ja": "審判がゴールを判定",
+        "zh": "裁判判定每一个进球"
+      }
+    },
+    {
+      "key": "venues",
+      "anchor": "bl",
+      "captions": {
+        "en": "Indoor, outdoor or beach",
+        "fr": "Piscine, plein air ou plage",
+        "es": "Cubierta, exterior o playa",
+        "de": "Halle, Freibad oder Strand",
+        "nl": "Binnen, buiten of strand",
+        "it": "Coperta, all'aperto o spiaggia",
+        "pt": "Coberta, ao ar livre ou praia",
+        "tr": "Kapalı, açık ya da plaj",
+        "ja": "屋内・屋外・ビーチ",
+        "zh": "室内、室外或海滩"
+      }
+    },
+    {
+      "key": "player",
+      "anchor": "tc",
+      "captions": {
+        "en": "Play as you",
+        "fr": "Jouez comme vous êtes",
+        "es": "Juega como tú",
+        "de": "Spiel als du selbst",
+        "nl": "Speel als jezelf",
+        "it": "Gioca come sei",
+        "pt": "Jogue do seu jeito",
+        "tr": "Kendin gibi oyna",
+        "ja": "自分らしく",
+        "zh": "打造你的选手"
+      },
+      "scale": 0.6,
+      "offset": [
+        0,
+        -80
+      ]
+    },
+    {
+      "key": "setup",
+      "anchor": "ml",
+      "captions": {
+        "en": "Free swim to 6 v 6",
+        "fr": "De la nage libre au 6 contre 6",
+        "es": "De nado libre a 6 contra 6",
+        "de": "Vom Schwimmen bis 6 gegen 6",
+        "nl": "Van vrij zwemmen tot 6-tegen-6",
+        "it": "Dal nuoto libero al 6 contro 6",
+        "pt": "Do nado livre ao 6 contra 6",
+        "tr": "Serbest yüzmeden 6'ya 6'ya",
+        "ja": "自由遊泳から6対6まで",
+        "zh": "从自由游泳到6对6"
+      },
+      "scale": 0.8
+    }
+  ]
+}

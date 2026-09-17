@@ -1573,7 +1573,7 @@ void UUwhPlaybookSubsystem::SetDemoMode(bool bOn)
 		// headless harness runs its whole batch under FApp::SetUseFixedTimeStep(true), and taking
 		// that away from it (or "restoring" it afterwards) would change every run in the batch.
 		const bool bGameWorld = World && (World->WorldType == EWorldType::Game || World->WorldType == EWorldType::PIE);
-		if (bGameWorld && !FApp::UseFixedTimeStep())
+		if (bGameWorld && bDemoUsesFixedStep && !FApp::UseFixedTimeStep())
 		{
 			GUwhPlaybookRuntime.bPrevUseFixedTimeStep = FApp::UseFixedTimeStep();
 			GUwhPlaybookRuntime.PrevFixedDeltaTime = FApp::GetFixedDeltaTime();
