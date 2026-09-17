@@ -418,7 +418,7 @@ void ASnorkelerCharacter::ApplyHandednessRig()
 	const bool bLeft = IsLeftHanded();
 
 	// The pusher's parts mirror across the stick frame's XZ plane: location Y, yaw and roll negated,
-	// and the Y scale flipped too - the MK1 plate is not symmetric about its own axis (the hook curls
+	// and the Y scale flipped too - the pusher plate is not symmetric about its own axis (the hook curls
 	// to one side), so only a real mirror of its geometry keeps the hook curling back toward the
 	// swimmer from the other side. The renderer handles the negative scale by reversing the cull mode.
 	// A mirror is its own inverse, so switching back restores the right-handed layout exactly.
@@ -1091,12 +1091,12 @@ void ASnorkelerCharacter::BuildBody()
 	StickRoot = MakeJoint(this, TEXT("StickRoot"), JointHandR, StickGripOffset);
 	StickRoot->SetRelativeRotation(StickGripRotation);
 
-	// One smooth plate modelled on the Layer3D "MK1" 3D-printed underwater-hockey stick
-	// (SnorkelerStickMesh.*), replacing the old handle box, butt ball, finger grooves, knuckle guard
-	// and four stepped blade boxes: a straight 13 cm handle, a small step down where it meets the
-	// blade, then a blade that bows away from the hook side and sweeps back into a rounded, upturned
-	// tip - 35 x 9 x 2 cm, inside the CMAS box. The hook still curls toward -Y (back toward the
-	// swimmer, as a real pusher's does), the handle centre is still the origin, so the grip, the flick
+	// One smooth plate (SnorkelerStickMesh.*) whose outline is traced from a reference render of a
+	// pusher, replacing the old handle box, butt ball, finger grooves, knuckle guard and four stepped
+	// blade boxes: a straight ~3 cm handle, a small step down where it meets the blade, then a blade
+	// whose top edge rises in an S-curve while the hook side hollows out into a rounded hook tip -
+	// 35 x 6.9 x 2 cm, inside the CMAS box. The hook still curls toward -Y (back toward the swimmer,
+	// as a real pusher's does), the handle centre is still the origin, so the grip, the flick
 	// wind-up, the handedness mirror and the carry anchor are all unchanged.
 	// BuildBody runs in the constructor (every part is a default subobject), which is no place to build
 	// a mesh - class defaults are made at startup and during the cook, before there is a renderer. So
@@ -1126,7 +1126,7 @@ void ASnorkelerCharacter::BuildBody()
 // ---------------------------------------------------------------------------
 void ASnorkelerCharacter::ResolveBodyShapes()
 {
-	// The MK1 pusher plate (SnorkelerStickMesh): BuildBody made it as a placeholder box in the
+	// The pusher plate (SnorkelerStickMesh): BuildBody made it as a placeholder box in the
 	// constructor; now there is a renderer, put the shared runtime-built mesh on it. The mesh is
 	// authored in the stick frame, so the part goes back to the frame origin at unit scale - keeping
 	// the sign of the Y scale, which the handedness mirror may already have flipped. The material

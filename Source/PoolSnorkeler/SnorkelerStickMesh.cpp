@@ -8,34 +8,49 @@
 #include "UObject/Package.h"
 
 // ---------------------------------------------------------------------------
-// The MK1 pusher (docs: CLAUDE.md "Procedural body", the pusher paragraph).
+// The pusher (docs: CLAUDE.md "Procedural body", the pusher paragraph).
 //
-// The reference is Layer3D's MK1 (ebay item 155123242695): a single thin plate, no separate handle,
-// guard or blade pieces. Seen edge-on it is a straight line with a small step where the handle meets
-// the blade (the handle is the THICKER side of the step); seen face-on a narrow straight handle flows
-// into a wider blade that bows away from the hook side and sweeps back into a rounded, upturned tip.
-// The puck is played on the blade - see ASnorkelerCharacter::PuckCarryAlongStick. No dimensions are
-// published, so the outline below is read off the product photos and scaled to the CMAS limit: 35 cm
-// long, ~9 cm across the hook, 2 cm thick at the grip - inside the 350 x 100 x 50 mm box.
+// A single thin plate, no separate handle, guard or blade pieces. The outline is traced from a side
+// render of the stick (the reference picked on 2026-09-17; the app icon is drawn from the same trace,
+// _STICK_TRACE in Scripts/gen_store_assets.py) and scaled to the CMAS 35 cm length: a straight ~3 cm
+// handle whose lower edge dips slightly, a small step where it meets the blade, then a blade whose
+// top edge rises in a long S-curve while the hook side hollows out and sweeps back into a rounded
+// hook tip - 35 x 6.9 cm, 2 cm thick at the grip, inside the CMAS 350 x 100 x 50 mm box. The puck is
+// played on the blade - see ASnorkelerCharacter::PuckCarryAlongStick.
 //
 // The plate is extruded along its centre line in stations, each station a rectangle (centre Y,
-// half-width, centre Z, half-thickness), with a quarter-round cap of stations at each end. Faces are
-// flat-shaded quads (separate vertices per face) so the thin edges read crisply under the pool lights:
-// ~60 stations x 4 faces = ~480 triangles.
+// half-width, centre Z, half-thickness), placed at the outline table's own X values (denser at the
+// two ends and the step) and closed with a flat face at each end. Faces are flat-shaded quads
+// (separate vertices per face) so the thin edges read crisply under the pool lights: 47 segments x 4
+// faces + 2 end faces = 380 triangles.
 // ---------------------------------------------------------------------------
 namespace
 {
 	// Prefixed names: UBT unity-builds the module into one translation unit.
 
-	constexpr int32 SnkStickCount = 10;
-	/** Along the stick (cm, handle centre = 0). The first and last entries are where the rounded caps start. */
-	const float SnkStickX[SnkStickCount]         = { -5.0f, -3.0f, 3.0f, 6.5f, 9.0f, 12.0f, 16.0f, 20.0f, 23.5f, 25.5f };
-	/** Centre line across the stick (cm): the blade first bows AWAY from the hook (+Y), then sweeps back
-	    past the handle line into the upturned tip on the hook side (-Y). The last turn is kept gentle
-	    so the rounded tip grows out of the blade instead of reading as a separate bulb. */
-	const float SnkStickCentreY[SnkStickCount]   = {  0.0f,  0.0f, 0.0f, 0.0f, 0.3f,  0.8f,  1.2f,  0.8f, -1.2f, -2.0f };
-	/** Half the plate's width (cm): a 3 cm handle widening to a ~6 cm blade. */
-	const float SnkStickHalfWidth[SnkStickCount] = {  1.5f,  1.5f, 1.5f, 1.5f, 1.9f,  2.5f,  2.9f,  3.1f,  3.1f,  3.0f };
+	constexpr int32 SnkStickCount = 48;
+	/** Along the stick (cm, handle centre = 0): butt at -6.47, handle-to-blade step at 6.4, hook tip at 28.5. */
+	const float SnkStickX[SnkStickCount] = {
+		-6.47f, -6.30f, -6.00f, -5.50f, -4.90f, -4.20f, -3.50f, -2.50f, -1.50f, -0.50f, 0.50f, 1.50f,
+		2.50f, 3.50f, 4.50f, 5.50f, 5.90f, 6.40f, 6.50f, 6.90f, 7.50f, 8.50f, 9.50f, 10.50f,
+		11.50f, 12.50f, 13.50f, 14.50f, 15.50f, 16.50f, 17.50f, 18.50f, 19.50f, 20.50f, 21.50f, 22.50f,
+		23.50f, 24.50f, 25.50f, 26.00f, 26.50f, 27.00f, 27.40f, 27.75f, 28.00f, 28.20f, 28.35f, 28.50f
+	};
+	/** Centre line across the stick (cm): 0 at the grip, rising along the blade (the top edge's S-curve
+	    and the hollow on the hook side both move it toward +Y) and falling back into the hook tip. */
+	const float SnkStickCentreY[SnkStickCount] = {
+		0.69f, 0.83f, 0.76f, 0.65f, 0.54f, 0.42f, 0.33f, 0.22f, 0.11f, 0.03f, -0.02f, -0.03f,
+		-0.01f, 0.05f, 0.17f, 0.34f, 0.42f, 0.53f, 0.56f, 0.66f, 0.81f, 1.08f, 1.37f, 1.63f,
+		1.85f, 2.03f, 2.17f, 2.28f, 2.37f, 2.42f, 2.45f, 2.44f, 2.39f, 2.31f, 2.17f, 1.99f,
+		1.76f, 1.44f, 1.03f, 0.77f, 0.51f, 0.27f, 0.18f, 0.20f, 0.20f, 0.19f, 0.18f, 0.16f
+	};
+	/** Half the plate's width (cm): ~1.5 at the handle, ~1.7 along the blade, 3 across the hook tip. */
+	const float SnkStickHalfWidth[SnkStickCount] = {
+		0.23f, 0.63f, 0.88f, 1.13f, 1.33f, 1.46f, 1.52f, 1.53f, 1.52f, 1.50f, 1.50f, 1.51f,
+		1.55f, 1.61f, 1.69f, 1.78f, 1.81f, 1.85f, 1.85f, 1.87f, 1.90f, 1.91f, 1.87f, 1.83f,
+		1.78f, 1.75f, 1.73f, 1.71f, 1.70f, 1.69f, 1.70f, 1.72f, 1.77f, 1.83f, 1.93f, 2.06f,
+		2.22f, 2.45f, 2.73f, 2.88f, 3.01f, 3.05f, 2.85f, 2.51f, 2.12f, 1.69f, 1.25f, 0.45f
+	};
 
 	struct FSnkStickStation
 	{
@@ -46,24 +61,6 @@ namespace
 		float HalfThick = 0.f;
 	};
 
-	/** Catmull-Rom through (Xs[i], Ys[i]), clamped at both ends; Xs strictly increasing. */
-	float SnkStickSpline(const float* Xs, const float* Ys, int32 Count, float At)
-	{
-		if (At <= Xs[0]) { return Ys[0]; }
-		if (At >= Xs[Count - 1]) { return Ys[Count - 1]; }
-		int32 Seg = 0;
-		while (Seg < Count - 2 && At > Xs[Seg + 1]) { ++Seg; }
-		const float T = (At - Xs[Seg]) / FMath::Max(KINDA_SMALL_NUMBER, Xs[Seg + 1] - Xs[Seg]);
-		const float P0 = Ys[FMath::Max(Seg - 1, 0)];
-		const float P1 = Ys[Seg];
-		const float P2 = Ys[Seg + 1];
-		const float P3 = Ys[FMath::Min(Seg + 2, Count - 1)];
-		const float T2 = T * T;
-		const float T3 = T2 * T;
-		return 0.5f * ((2.f * P1) + (P2 - P0) * T + (2.f * P0 - 5.f * P1 + 4.f * P2 - P3) * T2
-			+ (3.f * P1 - P0 - 3.f * P2 + P3) * T3);
-	}
-
 	float SnkStickSmoothStep(float Edge0, float Edge1, float Value)
 	{
 		const float T = FMath::Clamp((Value - Edge0) / (Edge1 - Edge0), 0.f, 1.f);
@@ -71,52 +68,25 @@ namespace
 	}
 
 	/** A 2 cm thick handle centred on the grip, a 1.2 cm blade set 1.2 cm lower so it rides on the tile,
-	    and a smooth step between them over X 6.5..11 - the small kink in the MK1's edge-on photo. */
+	    and a short smooth step between them over X 5.6..7.2 - the notch in the reference render's edge. */
 	void SnkStickThickness(float At, float& OutCentreZ, float& OutHalfThick)
 	{
-		const float Blend = SnkStickSmoothStep(6.5f, 11.f, At);
+		const float Blend = SnkStickSmoothStep(5.6f, 7.2f, At);
 		OutCentreZ = FMath::Lerp(0.f, -1.2f, Blend);
 		OutHalfThick = FMath::Lerp(1.0f, 0.6f, Blend);
 	}
 
-	FSnkStickStation SnkStickMakeStation(float StationX, float WidthScale, float SampleX)
-	{
-		FSnkStickStation Station;
-		Station.X = StationX;
-		Station.CentreY = SnkStickSpline(SnkStickX, SnkStickCentreY, SnkStickCount, SampleX);
-		Station.HalfWidth = SnkStickSpline(SnkStickX, SnkStickHalfWidth, SnkStickCount, SampleX) * WidthScale;
-		SnkStickThickness(SampleX, Station.CentreZ, Station.HalfThick);
-		return Station;
-	}
-
+	/** One station per outline table entry: the table is already sampled densely where the outline turns. */
 	void SnkStickBuildStations(TArray<FSnkStickStation>& Out)
 	{
-		const float ButtX = SnkStickX[0];
-		const float TipX = SnkStickX[SnkStickCount - 1];
-		const int32 CapSteps = 5;
-
-		// Rounded butt: a quarter circle of the handle's half-width behind the first station.
-		const float ButtRadius = SnkStickHalfWidth[0];
-		for (int32 CapStep = CapSteps; CapStep >= 1; --CapStep)
+		for (int32 Index = 0; Index < SnkStickCount; ++Index)
 		{
-			const float Angle = UE_HALF_PI * static_cast<float>(CapStep) / static_cast<float>(CapSteps);
-			Out.Add(SnkStickMakeStation(ButtX - ButtRadius * FMath::Sin(Angle), FMath::Cos(Angle), ButtX));
-		}
-
-		const float BodySpacing = 0.75f;
-		const int32 BodySteps = FMath::Max(1, FMath::CeilToInt((TipX - ButtX) / BodySpacing));
-		for (int32 BodyStep = 0; BodyStep <= BodySteps; ++BodyStep)
-		{
-			const float StationX = FMath::Lerp(ButtX, TipX, static_cast<float>(BodyStep) / static_cast<float>(BodySteps));
-			Out.Add(SnkStickMakeStation(StationX, 1.f, StationX));
-		}
-
-		// Rounded tip: a quarter circle of the blade's end half-width past the last station.
-		const float TipRadius = SnkStickHalfWidth[SnkStickCount - 1];
-		for (int32 CapStep = 1; CapStep <= CapSteps; ++CapStep)
-		{
-			const float Angle = UE_HALF_PI * static_cast<float>(CapStep) / static_cast<float>(CapSteps);
-			Out.Add(SnkStickMakeStation(TipX + TipRadius * FMath::Sin(Angle), FMath::Cos(Angle), TipX));
+			FSnkStickStation Station;
+			Station.X = SnkStickX[Index];
+			Station.CentreY = SnkStickCentreY[Index];
+			Station.HalfWidth = SnkStickHalfWidth[Index];
+			SnkStickThickness(Station.X, Station.CentreZ, Station.HalfThick);
+			Out.Add(Station);
 		}
 	}
 
@@ -140,9 +110,8 @@ const TArray<FVector>& SnorkelerStickMesh::GetMK1HullPoints()
 		SnkStickBuildStations(Stations);
 		for (int32 Index = 0; Index < Stations.Num(); ++Index)
 		{
-			// Stations are 0.75 cm apart along the body, so every other one is plenty for a floor test;
-			// the last (the very end of the tip cap) is always kept, the first is the end of the butt cap.
-			if (Index % 2 != 0 && Index != Stations.Num() - 1) { continue; }
+			// Every station, both ends included: the table is densest exactly where the plate turns
+			// (the hook tip), which is also where it is most likely to touch the floor.
 			const FSnkStickStation& Station = Stations[Index];
 			for (const double SideY : { -1.0, 1.0 })
 			{
@@ -231,6 +200,17 @@ UStaticMesh* SnorkelerStickMesh::GetMK1()
 		AddQuad(LeftBottom0, RightBottom0, RightBottom1, LeftBottom1, BottomNormal);
 		AddQuad(LeftTop0, LeftBottom0, LeftBottom1, LeftTop1, SnkStickEdgeNormal(LeftTop0, LeftTop1, true));
 		AddQuad(RightTop0, RightTop1, RightBottom1, RightBottom0, SnkStickEdgeNormal(RightTop0, RightTop1, false));
+	}
+
+	// Flat end faces: the traced outline ends in a short square-cut butt and a narrow end on the hook tip.
+	for (const bool bButt : { true, false })
+	{
+		const FSnkStickStation& S = bButt ? Stations[0] : Stations.Last();
+		const FVector LeftTop(S.X, S.CentreY - S.HalfWidth, S.CentreZ + S.HalfThick);
+		const FVector RightTop(S.X, S.CentreY + S.HalfWidth, S.CentreZ + S.HalfThick);
+		const FVector RightBottom(S.X, S.CentreY + S.HalfWidth, S.CentreZ - S.HalfThick);
+		const FVector LeftBottom(S.X, S.CentreY - S.HalfWidth, S.CentreZ - S.HalfThick);
+		AddQuad(LeftTop, RightTop, RightBottom, LeftBottom, FVector(bButt ? -1.0 : 1.0, 0.0, 0.0));
 	}
 
 	UPackage* const Package = GetTransientPackage();
