@@ -464,6 +464,10 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	const int32 Seed = static_cast<int32>(SimHarnessNumber(SpecPtr, TEXT("seed"), 0.0));
 	FMath::RandInit(Seed);
 	FMath::SRandInit(Seed);
+	// ...and pin the bots' own streams to this seed rather than to a draw from the global generator,
+	// which in serve mode carries the state of every run before this one. Done BEFORE the bots are
+	// spawned below, because OnPossess is what seeds each controller.
+	ASnorkelerAIController::SetDeterministicSeed(Seed);
 	FRandomStream Rng(Seed);
 
 	// ---- 4. the human ------------------------------------------------------------

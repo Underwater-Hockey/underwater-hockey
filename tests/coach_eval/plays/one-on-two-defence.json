@@ -82,6 +82,17 @@
       "do": "chase_puck"
      },
      {
+      "when": "me.dist_to(puck) > 330",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 120
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
       "when": "me.dist_to(puck) > 260",
       "do": {
        "press": "open"
@@ -138,6 +149,17 @@
      {
       "when": "puck.loose",
       "do": "chase_puck"
+     },
+     {
+      "when": "me.dist_to(puck) > 330",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 120
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
      },
      {
       "when": "me.dist_to(puck) > 260",
