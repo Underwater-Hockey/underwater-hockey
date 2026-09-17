@@ -29,6 +29,11 @@
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
+#include "HAL/PlatformProcess.h"
+
+/** The app's Privacy Policy / Terms of Use page (Store/web/privacy-and-terms.html on Vercel); /privacy and /terms
+    redirect to the two sections. */
+static const TCHAR* const SnorkelerLegalUrl = TEXT("https://underwater-hockey.vercel.app");
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -2640,6 +2645,27 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	MenuState.Items.Add(SettingsRow);
 	MenuState.Items.Add(PlayerRow);
 
+	// PRIVACY POLICY / TERMS OF USE: two short full-width rows above GAME SETTINGS on the home menu (the
+	// paused column is full; half-width chips truncated the labels). They open the app's web page
+	// (SnorkelerLegalUrl) in the system browser.
+	if (!bCanResume)
+	{
+		const float LegalH = 30.f * PointPx;
+		const float LegalGap = 6.f * PointPx;
+		FSnorkelerMenuItem TermsRow;
+		TermsRow.Style = ESnorkelerMenuItemStyle::Row;
+		TermsRow.Label = SnkText(ESnorkelerText::HomeTerms);
+		TermsRow.Action = SnorkelerMenuAction_OpenTerms;
+		TermsRow.HalfSize = FVector2D(ColumnW * 0.5f, LegalH * 0.5f);
+		TermsRow.Centre = FVector2D(ColumnCentreX, SettingsRow.Centre.Y - RowH * 0.5f - LegalGap - LegalH * 0.5f);
+		FSnorkelerMenuItem PrivacyRow = TermsRow;
+		PrivacyRow.Label = SnkText(ESnorkelerText::HomePrivacy);
+		PrivacyRow.Action = SnorkelerMenuAction_OpenPrivacy;
+		PrivacyRow.Centre = FVector2D(ColumnCentreX, TermsRow.Centre.Y - LegalH - LegalGap);
+		MenuState.Items.Add(PrivacyRow);
+		MenuState.Items.Add(TermsRow);
+	}
+
 	// The wordmark: the App Store name, the second line in the accent colour. A little smaller on the
 	// pause menu (the score and two buttons share the column) and on a short screen.
 	const bool bShortScreen = AreaHeight < 330.f * PointPx;
@@ -3124,6 +3150,14 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 			break;
 		}
 		UpdateMenuState();
+		return;
+	}
+	if (Action == SnorkelerMenuAction_OpenPrivacy || Action == SnorkelerMenuAction_OpenTerms)
+	{
+		// The legal page lives on the web (Store/web, deployed with Vercel); Safari opens over the game.
+		const FString Url = FString(SnorkelerLegalUrl) + ((Action == SnorkelerMenuAction_OpenPrivacy) ? TEXT("/privacy") : TEXT("/terms"));
+		UE_LOG(LogSnorkeler, Log, TEXT("[Menu] opening %s"), *Url);
+		FPlatformProcess::LaunchURL(*Url, nullptr, nullptr);
 		return;
 	}
 	if (Action == SnorkelerMenuAction_Signal)

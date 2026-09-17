@@ -281,6 +281,8 @@ void ASnorkelerHUD::UpdateFrameMetrics()
 		FullY = FMath::RoundToInt(Canvas->ClipY + static_cast<float>(CanvasOrigin.Y));
 	}
 
+	ViewportFullX = static_cast<float>(FullX);
+	ViewportFullY = static_cast<float>(FullY);
 	PointScale = ASnorkelerPlayerController::GetPointScale(FullX, FullY);
 	const FSnorkelerSafeArea Safe = ASnorkelerPlayerController::GetUiSafeArea(FullX, FullY);
 	const float CanvasLeft = static_cast<float>(CanvasOrigin.X);
@@ -1063,10 +1065,17 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 // transform.
 void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
 {
-	// Dim the whole screen, safe-zone margins included (the canvas origin is inset, so start behind it).
+	// Dim the whole screen, safe-zone margins included: the canvas origin is inset by the left / top
+	// insets, and the bottom / right insets are not the same size (on a phone in landscape the top inset
+	// is 0 and the bottom one is the home indicator), so the rectangle runs from behind the origin to the
+	// whole viewport (ViewportFullX / Y from the player's viewport: UCanvas::ApplySafeZoneTransform shrinks
+	// the canvas's own SizeX / SizeY as well as ClipX / ClipY), plus a margin. Symmetric insets left the
+	// home-indicator strip undimmed on the phone.
 	const float OriginX = static_cast<float>(CanvasOrigin.X);
 	const float OriginY = static_cast<float>(CanvasOrigin.Y);
-	DrawRect(MenuDimColor, -OriginX, -OriginY, Canvas->ClipX + OriginX * 2.f + 4.f, Canvas->ClipY + OriginY * 2.f + 4.f);
+	const float FullW = FMath::Max(ViewportFullX, Canvas->ClipX + OriginX * 2.f);
+	const float FullH = FMath::Max(ViewportFullY, Canvas->ClipY + OriginY * 2.f);
+	DrawRect(MenuDimColor, -OriginX - 4.f, -OriginY - 4.f, FullW + 8.f, FullH + 8.f);
 
 	// Text blocks the controller laid out for English get their widths checked here, since only the HUD can
 	// measure text: the header note first (it is right-aligned), then the title gets what is left of its line.

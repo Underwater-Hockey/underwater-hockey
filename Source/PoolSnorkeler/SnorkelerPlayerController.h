@@ -107,6 +107,9 @@ enum ESnorkelerMenuAction : int32
 	/** GAME SETTINGS: toggles the underwater signal between the electronic buzzer and the deck
 	    referee's pipe (docs/signals.md). There are only two, so the row is a toggle, not a page. */
 	SnorkelerMenuAction_Signal = 360,
+	/** Home menu: the PRIVACY POLICY / TERMS OF USE chips open the app's web page in the system browser. */
+	SnorkelerMenuAction_OpenPrivacy = 370,
+	SnorkelerMenuAction_OpenTerms = 371,
 	/** Home page: the COACH tile, which opens the PLAYBOOK page. */
 	SnorkelerMenuAction_OpenCoach = 105,
 	/** PLAYBOOK: SnorkelerMenuAction_PlayFirst + index into the scanned play list (400 .. 499). */
