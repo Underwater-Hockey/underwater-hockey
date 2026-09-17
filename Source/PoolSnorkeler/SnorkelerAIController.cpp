@@ -481,18 +481,53 @@ void ASnorkelerAIController::SetSubState(const FString& NewSub)
 // ---------------------------------------------------------------------------
 // A. Reaction randomness
 // ---------------------------------------------------------------------------
+namespace
+{
+	/** The run seed, while one is pinned; see ASnorkelerAIController::SetDeterministicSeed. */
+	int32 GSnorkelerRunSeed = 0;
+	bool bGSnorkelerHasRunSeed = false;
+}
+
+void ASnorkelerAIController::SetDeterministicSeed(int32 Seed, UWorld* World)
+{
+	GSnorkelerRunSeed = Seed;
+	bGSnorkelerHasRunSeed = true;
+	// Anything already possessed was seeded under the old rule, so give it the new one now.
+	if (World)
+	{
+		for (TActorIterator<ASnorkelerAIController> It(World); It; ++It)
+		{
+			ASnorkelerAIController* AI = *It;
+			if (IsValid(AI)) { AI->SeedRandom(AI->GetPawn()); }
+		}
+	}
+}
+
+void ASnorkelerAIController::ClearDeterministicSeed()
+{
+	bGSnorkelerHasRunSeed = false;
+}
+
 void ASnorkelerAIController::SeedRandom(const APawn* ForPawn)
 {
-	// Profile-name hash + a draw from the engine's global generator: two bots spawned in the same
-	// frame still end up with different streams. The global draw (rather than this controller's
-	// address or the spawn time, which the first version mixed in) keeps a whole match reproducible
-	// when the sim harness has seeded the engine (FMath::RandInit in USimScenarioLibrary::SetupScenario)
-	// and the time step is fixed; in normal play the engine seeds that generator from the clock at
-	// start-up, so nothing repeats from one session to the next.
 	// The profile name ("Bot-White-3"), not the actor name: the engine numbers actors per spawn, so
 	// hashing that gave every re-spawned line-up fresh reaction delays.
 	uint32 H = ForPawn ? GetTypeHash(NameOf(Cast<ASnorkelerCharacter>(ForPawn))) : 0u;
-	H ^= static_cast<uint32>(FMath::Rand()) * 40503u;
+	if (bGSnorkelerHasRunSeed)
+	{
+		// A run seed is pinned (the sim harness, or coach mode's demo profile): the stream is a pure
+		// function of (seed, profile name). It deliberately does NOT touch the engine's global
+		// generator, because in the warm -SimServe process that generator carries the draws of every
+		// run before this one, and mixing it in was what made the same spec score differently from
+		// one batch to the next (_findings/_reproducibility.md).
+		H = HashCombine(H, GetTypeHash(GSnorkelerRunSeed));
+	}
+	else
+	{
+		// Normal play: a draw from the engine's global generator, which is seeded from the clock at
+		// start-up, so two sessions of the same match do not play out identically.
+		H ^= static_cast<uint32>(FMath::Rand()) * 40503u;
+	}
 
 	Rng.Initialize(static_cast<int32>(H & 0x7fffffffu));
 	bRngSeeded = true;
@@ -2729,7 +2764,18 @@ void ASnorkelerAIController::SwimToPoint(ASnorkelerCharacter* Me, USnorkelerMove
 		bSprintNow = bSprint && D > 150.f;
 		// Sprint in, brake over the last 90 cm: a taper spread over the whole arrive distance crawled
 		// in at a third of cruise and a live defender beat the receiver to the landing spot.
-		const float Stop = CoachArriveStopDistance;
+		float Stop = CoachArriveStopDistance;
+		// A puck that has STOPPED is not going to be overshot, and standing off it loses it: the
+		// pick-up goes to whoever is nearest on the frame the lock expires, so a receiver holding at
+		// 80 cm was beaten by every defender willing to close the last stretch. Go and get it.
+		if (const APuckActor* P = CachedPuck.Get())
+		{
+			if (P->GetMotionState() == EPuckMotion::Resting && !P->IsCarried()
+				&& Dist2Df(Point, P->GetActorLocation()) < 60.f)
+			{
+				Stop = FMath::Min(Stop, FMath::Max(0.f, CoachArriveRestStopDistance));
+			}
+		}
 		if (D <= Stop)
 		{
 			// On the spot: hold it, facing the puck, rather than coasting through. Drifting 20 cm while

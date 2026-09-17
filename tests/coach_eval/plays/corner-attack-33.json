@@ -145,10 +145,24 @@
    "rules": {
     "CF": [
      {
-      "when": "me.carrying",
+      "when": "me.carrying and player(LF).down and player(LF).dist_to(nearPost) < 120",
       "do": {
        "pass_to": "LF",
        "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and t_in_phase > 3",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "hold": "wallSpot",
+       "face": "LF"
       }
      },
      {
@@ -318,5 +332,5 @@
    "when": "event.goal"
   }
  ],
- "notes": "From tests/coach_eval/scenarios.json 'corner-attack-33' (UWH wiki 3-3 diagrams). Two flicks straight up the end wall: RF -> CF at (0.96, 0.78) is 2.85 m, CF -> LF at (0.95, 0.62) is 2.4 m, both inside the 3 m coach-mode flick. LF is staged on the surface, so his first job is to drop on to the near post (go_to depth bottom) - a receiver on the surface cannot pick a puck up. Their LB is static on the wall between RF and CF: the pass is kinematic and goes straight past him."
+ "notes": "From tests/coach_eval/scenarios.json 'corner-attack-33' (UWH wiki 3-3 diagrams). Two flicks straight up the end wall: RF -> CF at (0.96, 0.78) is 2.85 m, CF -> LF at (0.95, 0.62) is 2.4 m, both inside the 3 m coach-mode flick. LF is staged on the surface, so his first job is to drop on to the near post (go_to depth bottom) - a receiver on the surface cannot pick a puck up, and CF holds the puck on the wall until he is down and on the post rather than flicking into an empty near post. Their LB is static on the wall between RF and CF: the pass is kinematic and goes straight past him."
 }

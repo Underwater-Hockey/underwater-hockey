@@ -1736,9 +1736,32 @@ bool UUwhPlaybookSubsystem::IsPendingPasser(const ASnorkelerCharacter* Who) cons
 bool UUwhPlaybookSubsystem::IsPassReservedAgainst(const ASnorkelerCharacter* Who) const
 {
 	if (!Who || !bStarted) { return false; }
-	const FTeamState& S = TeamState(Who->GetTeam());
-	return S.bLoaded && !S.bEnded && S.PendingPasser.IsValid() && S.PendingReceiver.IsValid()
-		&& S.PendingReceiver.Get() != Who && S.PlayTime <= S.PendingReceiverUntil;
+	for (const FTeamState* S : { &White, &Black })
+	{
+		if (!S->bLoaded || S->bEnded) { continue; }
+		if (!S->PendingPasser.IsValid() || !S->PendingReceiver.IsValid()) { continue; }
+		if (S->PlayTime > S->PendingReceiverUntil) { continue; }
+		const ASnorkelerCharacter* Receiver = S->PendingReceiver.Get();
+		if (!IsValid(Receiver) || Receiver == Who) { continue; }
+
+		// Our own side: refused outright, passer included, so a teammate on the normal tree running
+		// through the lane cannot take a pass the coach gave to somebody else.
+		if (Receiver->GetTeam() == Who->GetTeam()) { return true; }
+
+		// Their side: a pass in the air is a fair contest and stays one. It is only once the puck has
+		// STOPPED, with the man it was aimed at standing over it, that the pick-up became a coin toss
+		// over a few centimetres - and losing that is not a defence reading the pass, it is the pass
+		// not arriving. So the defence is refused in exactly that case and in no other.
+		if (PassArrivalRadius <= 0.f) { continue; }
+		const APuckActor* Puck = GUwhPlaybookRuntime.Puck.Get();
+		if (!Puck || Puck->GetMotionState() != EPuckMotion::Resting) { continue; }
+		if (FVector::Dist2D(Receiver->GetActorLocation(), Puck->GetActorLocation())
+			<= static_cast<double>(PassArrivalRadius))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void UUwhPlaybookSubsystem::NotifyPuckReleased(ASnorkelerCharacter* By, EUwhPuckRelease Kind)
@@ -2499,21 +2522,14 @@ void UwhPlaybookRebuildActions(const FUwhPlayPhase& Phase, EUwhTeam Team, const 
 		// The implicit "the pass is for me, go and get it" chase is a CONTROL decision, so it is for
 		// bots only: a human is never steered by the play, and telling them to chase a puck they can
 		// see perfectly well would be a cue that says nothing.
-		// The passer stands still while the pass is on its way: left on its own tree it chased its
-		// own pass, re-took it 20 cm from the receiver and shot (the strike play's CB), because the
-		// tree's loose-puck claim knows nothing about who the pass was for.
-		if (AI && bReceiverArmed && Bot == InOutPendingPasser.Get())
-		{
-			FUwhResolvedAction Passed;
-			Passed.Verb = EUwhPlayVerb::Wait;
-			Passed.PhaseId = Phase.Id;
-			Passed.RuleId = Phase.Id + TEXT("/passed");
-			Passed.Position = PosName;
-			const TWeakObjectPtr<const ASnorkelerCharacter> Key(Bot);
-			InOutLastRuleId.Add(Key, Passed.RuleId);
-			OutActions.Add(Key, MoveTemp(Passed));
-			continue;
-		}
+		// The passer must not chase its own pass: left on the normal tree it re-took the puck 20 cm
+		// from the receiver and shot (the strike play's CB), because the tree's loose-puck claim
+		// knows nothing about who the pass was for. It is only the CHASE that is wrong, though - a
+		// passer whose own rule says "follow him and swim alongside" is doing what the coach asked,
+		// and freezing it instead broke exactly that instruction (strike-231-flick-left's forwards
+		// drifted past 3 m apart while RF stood still for the whole flight). So the rules still run,
+		// and only a chase - explicit or fallen through to the normal tree - becomes a wait.
+		const bool bIsPendingPasser = (AI && bReceiverArmed && Bot == InOutPendingPasser.Get());
 		if (AI && bReceiverArmed && Bot == InOutPendingReceiver.Get())
 		{
 			FUwhResolvedAction Receive;
@@ -2537,7 +2553,23 @@ void UwhPlaybookRebuildActions(const FUwhPlayPhase& Phase, EUwhTeam Team, const 
 		}
 		const TArray<FUwhPlayRule>* Rules = Phase.Rules.Find(PosName);
 		if (!Rules) { Rules = Phase.Rules.Find(TEXT("*")); }
-		if (!Rules || Rules->Num() == 0) { continue; }
+		if (!Rules || Rules->Num() == 0)
+		{
+			// No rule for this position in this phase: normally the bot just runs its own tree. A
+			// passer may not, for the reason above, so it is held instead.
+			if (bIsPendingPasser)
+			{
+				FUwhResolvedAction Passed;
+				Passed.Verb = EUwhPlayVerb::Wait;
+				Passed.PhaseId = Phase.Id;
+				Passed.RuleId = Phase.Id + TEXT("/passed");
+				Passed.Position = PosName;
+				const TWeakObjectPtr<const ASnorkelerCharacter> PasserKey(Bot);
+				InOutLastRuleId.Add(PasserKey, Passed.RuleId);
+				OutActions.Add(PasserKey, MoveTemp(Passed));
+			}
+			continue;
+		}
 
 		FUwhPlaybookScope BotScope = TeamScope;
 		BotScope.Bot = Bot;
@@ -2545,7 +2577,18 @@ void UwhPlaybookRebuildActions(const FUwhPlayPhase& Phase, EUwhTeam Team, const 
 		FUwhPlaybookSensors Sensors(Tick, BotScope);
 
 		FUwhResolvedAction Action;
-		if (!UwhPlaybookPickRule(*Rules, Sensors, BotScope, Tick, Bot, Phase.Id, Action)) { continue; }
+		const bool bPicked = UwhPlaybookPickRule(*Rules, Sensors, BotScope, Tick, Bot, Phase.Id, Action);
+		if (!bPicked && !bIsPendingPasser) { continue; }
+		// Nothing matched, or what matched was a chase: hold instead of falling through to the tree,
+		// which would send the passer after the puck it has just played.
+		if (bIsPendingPasser
+			&& (!bPicked || Action.Verb == EUwhPlayVerb::ChasePuck || Action.Verb == EUwhPlayVerb::Default))
+		{
+			Action = FUwhResolvedAction();
+			Action.Verb = EUwhPlayVerb::Wait;
+			Action.PhaseId = Phase.Id;
+			Action.RuleId = Phase.Id + TEXT("/passed");
+		}
 		// Whose rule list it came from - which may be the "*" list, so it is stamped here where the
 		// asking position is known rather than inside the resolver. The HUD labels the human's cue
 		// with it ("LW: hold off the far wall").
@@ -2764,6 +2807,10 @@ void UwhPlaybookApplyDemoTuning(UWorld* World, int32 Seed, bool bHasSeed)
 		// anything in the engine that reaches for FMath::Rand / FMath::FRand has to be pinned too.
 		FMath::RandInit(Seed);
 		FMath::SRandInit(Seed);
+		// And the bots' own streams, which otherwise mix in a draw from the global generator and so
+		// depend on everything that ran before them in this process. Controllers that already exist
+		// were seeded the old way, so they are re-seeded here under the new rule.
+		ASnorkelerAIController::SetDeterministicSeed(Seed, World);
 	}
 }
 

@@ -623,7 +623,7 @@ protected:
 	/** The live (not release-pending) point for this finger, or null. */
 	FSnorkelerTouchPoint* FindTouch(int32 FingerIndex);
 	/** Clears the stick / look / sprint state a finger with this role was holding. */
-	void ClearRoleState(ESnorkelerTouchRole Role);
+	void ClearRoleState(ESnorkelerTouchRole InRole);
 	/** Multiplier from the Location a BindTouch delegate receives to GetViewportSize() pixels.
 	    snorkeler.TouchScale overrides it; otherwise (1, 1) unless the platform says otherwise. */
 	FVector2D GetTouchLocationScale() const;
