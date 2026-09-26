@@ -585,6 +585,42 @@ def build_simple(name, color, roughness, metallic=0.0, specular=0.5):
     return mat
 
 
+def build_skin_material():
+    """M_Skin: the swimmers' skin (skinned body + head), subsurface-scattering instead of M_Plastic.
+
+    Skin under a plain default-lit shader reads as painted vinyl: light stops dead at the surface, so
+    the terminator is hard and the shadow side goes muddy grey. The Subsurface shading model lets
+    light bleed a little way through and come back out warm (SubsurfaceTint x Color), which softens
+    the terminator and keeps the shadow side alive - the single biggest cue that separates skin from
+    plastic. Specular 0.4 is skin's ~2.8% F0 (M_Plastic uses the 4% default).
+
+    Same `Color` / `Roughness` parameters as M_Plastic, so ASnorkelerCharacter::ApplyGearMaterials
+    tints it per swimmer exactly as before (and falls back to M_Plastic if this asset is missing).
+    Mobile renders the Subsurface model as default lit - the look degrades to exactly the old one.
+    """
+    mat = new_material("M_Skin")
+    set_props(mat, [("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)], "M_Skin")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.60, 0.37, 0.25, 1))
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    r = node(mat, unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Roughness", default_value=0.5)
+    connect_prop(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    s = node(mat, unreal.MaterialExpressionConstant, -600, 300, r=0.4)
+    connect_prop(s, "", unreal.MaterialProperty.MP_SPECULAR)
+    tint = node(mat, unreal.MaterialExpressionVectorParameter, -600, 420, parameter_name="SubsurfaceTint",
+                default_value=unreal.LinearColor(1.0, 0.42, 0.28, 1))
+    sss = node(mat, unreal.MaterialExpressionMultiply, -400, 420)
+    connect(col, "", sss, "A")
+    connect(tint, "", sss, "B")
+    sss_gain = node(mat, unreal.MaterialExpressionMultiply, -250, 420, const_b=1.0)
+    connect(sss, "", sss_gain, "A")
+    connect_prop(sss_gain, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+    amount = node(mat, unreal.MaterialExpressionScalarParameter, -600, 560, parameter_name="Subsurface", default_value=0.3)
+    connect_prop(amount, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat, instanced=False)
+    return mat
+
+
 def build_grate_material():
     """dark grate with a fine world-space slot pattern faked through roughness/normal-free stripes"""
     mat = new_material("M_Grate")
@@ -1332,6 +1368,7 @@ def build_materials(tex):
                      ("courtline", lambda: build_simple("M_CourtLine", (0.95, 0.86, 0.08, 1), 0.30)),
                      ("goal", lambda: build_simple("M_Goal", (0.05, 0.05, 0.06, 1), 0.35, metallic=0.6)),
                      ("grate", build_grate_material),
+                     ("skin", build_skin_material),
                      ("pp", lambda: build_underwater_pp(tex)),
                      ("water", lambda: build_water_material(tex))]:
         try:

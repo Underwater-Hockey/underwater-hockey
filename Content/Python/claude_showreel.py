@@ -45,6 +45,19 @@ SHOTS = [
                           (5.0, (1480, 1250, -245), (48, 10, 0))]),
 ]
 
+# Player close-ups (reel='players'): each shot orbits the swimmer nearest the puck when the shot
+# starts (not the human, not a referee), in that swimmer's own heading frame, so the framing is the
+# same from one recording to the next even though the bots' play is not. az = azimuth from the
+# swimmer's facing (0 = in front, 90 = its right side, 180 = behind), el = elevation, aim = 'body'
+# (capsule centre), 'head' (HeadGear) or 'feet' (80 cm behind the capsule centre, at the fins).
+SHOTS_PLAYERS = [
+    ('orbit_side', 6.0, {'dist': 185.0, 'az': (55.0, 140.0), 'el': (14.0, 10.0), 'aim': 'body'}),
+    ('fins', 4.0, {'dist': 150.0, 'az': (205.0, 165.0), 'el': (20.0, 14.0), 'aim': 'feet'}),
+    ('face', 4.5, {'dist': 90.0, 'az': (35.0, -25.0), 'el': (6.0, 10.0), 'aim': 'head'}),
+    ('top', 3.5, {'dist': 230.0, 'az': (100.0, 60.0), 'el': (55.0, 45.0), 'aim': 'body'}),
+]
+REELS = {'pool': SHOTS, 'players': SHOTS_PLAYERS}
+
 
 def _smooth(x):
     x = max(0.0, min(1.0, x))
@@ -94,22 +107,75 @@ def _puck():
     return p[0] if p else None
 
 
+def _shots():
+    return _S.get('shots', SHOTS)
+
+
 def total_seconds():
-    return sum(s[1] for s in SHOTS)
+    return sum(s[1] for s in _shots())
 
 
 def _shot_at(t):
     acc = 0.0
-    for name, dur, keys in SHOTS:
+    shots = _shots()
+    for name, dur, keys in shots:
         if t < acc + dur:
             return name, t - acc, dur, keys
         acc += dur
-    name, dur, keys = SHOTS[-1][0], SHOTS[-1][1], SHOTS[-1][2]
+    name, dur, keys = shots[-1][0], shots[-1][1], shots[-1][2]
     return name, dur, dur, keys
+
+
+def _pick_subject():
+    """The swimmer nearest the puck (bots only: not the human, a referee or a spectator)."""
+    puck = _S.get('puck')
+    pl = puck.get_actor_location() if puck else unreal.Vector(2500, 1250, -298)
+    best, bd = None, 1e18
+    for a in _actors(unreal.SnorkelerCharacter):
+        if not a.get_editor_property('ai_pawn') or a.get_editor_property('referee') or a.get_editor_property('spectator'):
+            continue
+        d = (a.get_actor_location() - pl).length()
+        if d < bd:
+            best, bd = a, d
+    return best
+
+
+def _orbit(name, lt, dur, spec):
+    if _S.get('orbit_shot') != name:
+        _S['orbit_shot'] = name
+        _S['subject'] = _pick_subject()
+        _S['orbit_aim'] = None
+    a = _S.get('subject')
+    if a is None:
+        return name, (2500, 1250, -150), (0, 0, 0)
+    f = _smooth(lt / max(dur, 1e-4))
+    loc = a.get_actor_location()
+    yaw_body = a.get_actor_rotation().yaw
+    if spec['aim'] == 'head':
+        h = a.get_editor_property('head_gear').get_world_location()
+        aim = (h.x, h.y, h.z)
+    elif spec['aim'] == 'feet':
+        fw = a.get_actor_forward_vector()
+        aim = (loc.x - fw.x * 80.0, loc.y - fw.y * 80.0, loc.z)
+    else:
+        aim = (loc.x, loc.y, loc.z)
+    # the aim point is smoothed so the camera does not inherit the kick's jitter
+    prev = _S.get('orbit_aim')
+    aim = aim if prev is None else _lerp(prev, aim, 1.0 - math.exp(-_S['dt'] * 6.0))
+    _S['orbit_aim'] = aim
+    az = spec['az'][0] + (spec['az'][1] - spec['az'][0]) * f
+    el = spec['el'][0] + (spec['el'][1] - spec['el'][0]) * f
+    yaw = math.radians(yaw_body + az)
+    ce = math.cos(math.radians(el))
+    d = spec['dist']
+    pos = (aim[0] + d * ce * math.cos(yaw), aim[1] + d * ce * math.sin(yaw), aim[2] + d * math.sin(math.radians(el)))
+    return name, pos, _look_rot(pos, aim)
 
 
 def _pose(t):
     name, lt, dur, keys = _shot_at(t)
+    if isinstance(keys, dict):
+        return _orbit(name, lt, dur, keys)
     if keys == 'track':
         puck = _S.get('puck')
         p = puck.get_actor_location() if puck else unreal.Vector(2500, 1250, -298)
@@ -169,7 +235,7 @@ def _apply(t):
     return name
 
 
-def start(prefix, fps=30, dilation=0.04, res=(1280, 720), match='3v3', seed=7, kickoff_wait=3.0):
+def start(prefix, fps=30, dilation=0.04, res=(1280, 720), match='3v3', seed=7, kickoff_wait=3.0, reel='pool'):
     """Restart a match (fixed skill seed), then record the SHOTS list. match=None keeps the current game."""
     stop()
     w = _world()
@@ -187,7 +253,7 @@ def start(prefix, fps=30, dilation=0.04, res=(1280, 720), match='3v3', seed=7, k
     pc = unreal.GameplayStatics.get_player_controller(w, 0)
     pc.set_view_target_with_blend(cam, 0.0)
     t0 = unreal.GameplayStatics.get_time_seconds(w)
-    _S.update(dict(prefix=prefix, fps=fps, dilation=dilation, res=res, cam=cam, comp=comp, pc=pc, world=w,
+    _S.update(dict(shots=REELS[reel], prefix=prefix, fps=fps, dilation=dilation, res=res, cam=cam, comp=comp, pc=pc, world=w,
                    puck=_puck(), t0=t0 + kickoff_wait, next_t=0.0, frame=0, done=False, dt=1.0 / fps,
                    armed=False, last=None))
     _apply(0.0)
@@ -211,6 +277,7 @@ def _tick(dt):
             _apply(0.0)
             return
         S['armed'] = True
+        S['orbit_shot'] = None   # pick the close-up subject from the play as it is now, not at kickoff
         unreal.GameplayStatics.set_global_time_dilation(w, S['dilation'])
     if t < S['next_t']:
         return
