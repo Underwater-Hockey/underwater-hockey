@@ -6,6 +6,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/StaticMesh.h"
@@ -249,6 +250,9 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 
 	CaptureWorld();
 	EnsureBuilt(NewVenue);
+	ShowParts(DeckParts, true);
+	ShowParts(OutdoorParts, NewVenue == EUwhVenue::Outdoor);
+	for (UTextRenderComponent* Sign : OutdoorTexts) { if (IsValid(Sign)) { Sign->SetVisibility(NewVenue == EUwhVenue::Outdoor); } }
 	ShowParts(IndoorParts, NewVenue == EUwhVenue::Indoor);
 	ShowParts(BeachParts, NewVenue == EUwhVenue::Beach);
 	ApplyWorldLook(NewVenue);
@@ -434,6 +438,17 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 // ---------------------------------------------------------------------------
 void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 {
+	// The deck kit belongs to every venue: built with whichever venue comes first, shown always.
+	if (!bDeckBuilt)
+	{
+		bDeckBuilt = true;
+		BuildDeck();
+	}
+	if (ForVenue == EUwhVenue::Outdoor && !bOutdoorBuilt)
+	{
+		bOutdoorBuilt = true;
+		BuildOutdoor();
+	}
 	if (ForVenue == EUwhVenue::Indoor && !bIndoorBuilt)
 	{
 		bIndoorBuilt = true;
@@ -654,6 +669,25 @@ void ASnorkelerVenue::BuildIndoor()
 		AddTiledSpan(Seats, FVector(400.0, 3330.0 + Tier * 150.0, 0.0), FVector(4600.0, HallY1, 60.0 * (Tier + 1)), TileLen);
 	}
 
+	// --- club banners on the long walls, above the tiled band: 2 cm proud of the wall, two colours
+	// with a white stripe across the middle.
+	{
+		UInstancedStaticMeshComponent* const BannerA = KitPart(IndoorParts, CubeMesh, IndoorBannerColorA, 0.8f);
+		UInstancedStaticMeshComponent* const BannerB = KitPart(IndoorParts, CubeMesh, IndoorBannerColorB, 0.8f);
+		UInstancedStaticMeshComponent* const Stripe = KitPart(IndoorParts, CubeMesh, DeckWhiteColor, 0.8f);
+		int32 Index = 0;
+		for (double PosX = 250.0; PosX <= 4750.0; PosX += 900.0, ++Index)
+		{
+			for (const double WallY : { HallY0 + 2.0, HallY1 - 2.0 })
+			{
+				if (WallY > 0.0 && PosX > 350.0 && PosX < 4650.0) { continue; }   // the north stand hides the middle
+				UInstancedStaticMeshComponent* const Banner = (Index % 2 == 0) ? BannerA : BannerB;
+				AddBox(Banner, FVector(PosX, WallY, 440.0), FVector(170.0, 2.0, 300.0));
+				AddBox(Stripe, FVector(PosX, WallY + (WallY < 0.0 ? 1.5 : -1.5), 470.0), FVector(170.0, 1.0, 36.0));
+			}
+		}
+	}
+
 	FinishParts(IndoorParts);
 }
 
@@ -785,6 +819,10 @@ void ASnorkelerVenue::BuildBeach()
 		AddSpan(White, FVector(TowerX - 4.0, TowerY - 4.0, GroundTop + 336.0), FVector(TowerX + 4.0, TowerY + 4.0, GroundTop + 514.0));
 	}
 
+	// --- deck showers at the two north corners, arms toward the pool.
+	AddShower(BeachParts, FVector(-330.0, 2980.0, 0.0), FVector(1.0, -1.0, 0.0));
+	AddShower(BeachParts, FVector(5330.0, 2980.0, 0.0), FVector(-1.0, -1.0, 0.0));
+
 	FinishParts(BeachParts);
 }
 
@@ -820,4 +858,399 @@ void ASnorkelerVenue::AddPalm(UInstancedStaticMeshComponent* Trunk, UInstancedSt
 		const FQuat FrondRot = FRotationMatrix::MakeFromXZ(FrondDir, FVector::UpVector).ToQuat();
 		AddChecked(Fronds, FTransform(FrondRot, Cursor + FrondDir * 165.0, FVector(3.4, 0.8, 0.06)));
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Kit helpers
+// ---------------------------------------------------------------------------
+UInstancedStaticMeshComponent* ASnorkelerVenue::KitPart(TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Into, UStaticMesh* Mesh,
+	const FLinearColor& Color, float RoughnessValue, bool bMetal)
+{
+	// One component per (group, mesh, material) - the whole deck kit is a dozen draws, not hundreds.
+	const FString Key = FString::Printf(TEXT("%p|%s|%s|%.2f|%d"), &Into, Mesh ? *Mesh->GetName() : TEXT("-"),
+		*Color.ToString(), RoughnessValue, bMetal ? 1 : 0);
+	if (TObjectPtr<UInstancedStaticMeshComponent>* Found = KitCache.Find(Key)) { return *Found; }
+	UMaterialInterface* const Material = bMetal ? LoadMaterial(MetalMaterial) : MakeTint(LoadMaterial(PlasticMaterial), Color, RoughnessValue);
+	UInstancedStaticMeshComponent* const Part = MakePart(Into, TEXT("VenueKit"), Mesh, Material, false);
+	KitCache.Add(Key, Part);
+	return Part;
+}
+
+void ASnorkelerVenue::AddBox(UInstancedStaticMeshComponent* Part, const FVector& Centre, const FVector& Size, const FQuat& Rotation)
+{
+	AddChecked(Part, FTransform(Rotation, Centre, Size / 100.0));
+}
+
+void ASnorkelerVenue::AddRod(UInstancedStaticMeshComponent* Part, const FVector& A, const FVector& B, double Radius)
+{
+	const FVector Delta = B - A;
+	const double Length = Delta.Size();
+	if (Length < 0.01) { return; }
+	const FQuat Rotation = FRotationMatrix::MakeFromZ(Delta / Length).ToQuat();
+	AddChecked(Part, FTransform(Rotation, (A + B) * 0.5, FVector(Radius * 2.0 / 100.0, Radius * 2.0 / 100.0, Length / 100.0)));
+}
+
+void ASnorkelerVenue::AddShower(TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Into, const FVector& Base, const FVector& Facing)
+{
+	UInstancedStaticMeshComponent* const Steel = KitPart(Into, CylinderMesh, FLinearColor::White, 0.3f, true);
+	UInstancedStaticMeshComponent* const Dark = KitPart(Into, CubeMesh, DeckDarkColor, 0.5f);
+	const FVector Dir = FVector(Facing.X, Facing.Y, 0.0).GetSafeNormal();
+	const FVector Top = Base + FVector(0.0, 0.0, 225.0);
+	AddRod(Steel, Base, Top, 4.5);                                                  // column
+	AddRod(Steel, Top - FVector(0.0, 0.0, 4.0), Top + Dir * 38.0, 2.5);             // arm
+	AddRod(Steel, Top + Dir * 38.0 - FVector(0.0, 0.0, 2.0), Top + Dir * 38.0 - FVector(0.0, 0.0, 8.0), 9.0);   // rose
+	AddBox(Dark, Base + Dir * 6.0 + FVector(0.0, 0.0, 120.0), FVector(8.0, 8.0, 8.0));   // push button
+	AddBox(Dark, Base + Dir * 38.0 + FVector(0.0, 0.0, 0.3), FVector(46.0, 46.0, 0.8));  // drain plate
+}
+
+void ASnorkelerVenue::AddDeckText(const FString& Text, const FVector& Location, const FVector& ReadDirection, float WorldSize)
+{
+	// TextRender faces its local +X and reads along local -Y with local +Z up the letters. Painted on the
+	// deck it faces up (+Z) and reads along ReadDirection, so local Y = -ReadDirection.
+	const FName UniqueName = MakeUniqueObjectName(this, UTextRenderComponent::StaticClass(), FName(TEXT("DeckMarking")));
+	UTextRenderComponent* const Marking = NewObject<UTextRenderComponent>(this, UniqueName, RF_Transient);
+	Marking->SetupAttachment(GetRootComponent());
+	Marking->SetText(FText::FromString(Text));
+	Marking->SetHorizontalAlignment(EHTA_Center);
+	Marking->SetVerticalAlignment(EVRTA_TextCenter);
+	Marking->SetWorldSize(WorldSize);
+	Marking->SetTextRenderColor(DeckMarkingColor.ToFColor(true));
+	Marking->SetCastShadow(false);
+	Marking->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Marking->SetCanEverAffectNavigation(false);
+	Marking->SetWorldLocationAndRotation(Location, FRotationMatrix::MakeFromXY(FVector::UpVector, -ReadDirection).Rotator());
+	Marking->RegisterComponent();
+	AddInstanceComponent(Marking);
+	DeckTexts.Add(Marking);
+}
+
+// ---------------------------------------------------------------------------
+// POOL DECK - what every pool has, in every venue
+// ---------------------------------------------------------------------------
+// Placed round what is already on the deck: backstroke-flag posts at X 500 / 4500 and ladders at
+// X 1000 / 4000 on both long sides, starting blocks along both end walls (lanes Y 250..2250), the
+// referees' table box (X 2150..2850, Y -450..-80) and the chief referee's station at X ~2950 on the
+// south deck. The sub boxes are in the water off the north side (White X 1750..2250, Black
+// 2750..3250), so the team benches sit on the deck behind them with the lifeguard chair between.
+// Nothing here has collision (a swimmer who climbs out walks through a bench rather than snagging the
+// camera on it) or casts a shadow.
+void ASnorkelerVenue::BuildDeck()
+{
+	UInstancedStaticMeshComponent* const White = KitPart(DeckParts, CubeMesh, DeckWhiteColor, 0.45f);
+	UInstancedStaticMeshComponent* const WhiteRod = KitPart(DeckParts, CylinderMesh, DeckWhiteColor, 0.45f);
+	UInstancedStaticMeshComponent* const Rescue = KitPart(DeckParts, CubeMesh, DeckRescueColor, 0.5f);
+	UInstancedStaticMeshComponent* const Wood = KitPart(DeckParts, CubeMesh, DeckWoodColor, 0.7f);
+	UInstancedStaticMeshComponent* const Steel = KitPart(DeckParts, CubeMesh, FLinearColor::White, 0.3f, true);
+	UInstancedStaticMeshComponent* const SteelRod = KitPart(DeckParts, CylinderMesh, FLinearColor::White, 0.3f, true);
+	UInstancedStaticMeshComponent* const Dark = KitPart(DeckParts, CubeMesh, DeckDarkColor, 0.4f);
+	UInstancedStaticMeshComponent* const DarkRod = KitPart(DeckParts, CylinderMesh, DeckDarkColor, 0.4f);
+	UInstancedStaticMeshComponent* const Blue = KitPart(DeckParts, CubeMesh, DeckKickboardBlue, 0.5f);
+	UInstancedStaticMeshComponent* const Yellow = KitPart(DeckParts, CubeMesh, DeckKickboardYellow, 0.5f);
+	UInstancedStaticMeshComponent* const Bin = KitPart(DeckParts, CylinderMesh, DeckBinColor, 0.6f);
+	UInstancedStaticMeshComponent* const RopeRed = KitPart(DeckParts, CylinderMesh, DeckRopeRed, 0.5f);
+	UInstancedStaticMeshComponent* const RopeBlue = KitPart(DeckParts, CylinderMesh, DeckRopeBlue, 0.5f);
+
+	// --- lifeguard chair: north side, midway between the two teams' benches, facing the pool (-Y).
+	{
+		const FVector Base(2500.0, 2840.0, 0.0);
+		const double SeatZ = 175.0;
+		for (const double SX : { -1.0, 1.0 })
+		{
+			for (const double SY : { -1.0, 1.0 })
+			{
+				AddRod(WhiteRod, Base + FVector(SX * 52.0, SY * 44.0, 0.0), Base + FVector(SX * 38.0, SY * 30.0, SeatZ), 3.5);
+			}
+			// side rails and armrests
+			AddRod(WhiteRod, Base + FVector(SX * 45.0, -37.0, 90.0), Base + FVector(SX * 45.0, 37.0, 90.0), 2.5);
+			AddRod(WhiteRod, Base + FVector(SX * 40.0, -32.0, SeatZ + 28.0), Base + FVector(SX * 40.0, 30.0, SeatZ + 28.0), 2.5);
+			AddRod(WhiteRod, Base + FVector(SX * 40.0, -32.0, SeatZ), Base + FVector(SX * 40.0, -32.0, SeatZ + 28.0), 2.5);
+		}
+		AddBox(White, Base + FVector(0.0, 0.0, SeatZ + 3.0), FVector(86.0, 70.0, 6.0));                  // seat
+		AddBox(White, Base + FVector(0.0, 34.0, SeatZ + 45.0), FVector(86.0, 5.0, 70.0));                 // backrest
+		AddBox(White, Base + FVector(0.0, -62.0, 95.0), FVector(70.0, 22.0, 4.0));                        // footrest
+		for (double RungZ = 35.0; RungZ < SeatZ; RungZ += 35.0)                                           // ladder at the back
+		{
+			AddRod(WhiteRod, Base + FVector(-38.0, 50.0 - RungZ * 0.08, RungZ), Base + FVector(38.0, 50.0 - RungZ * 0.08, RungZ), 2.2);
+		}
+		AddBox(Rescue, Base + FVector(0.0, 37.5, SeatZ + 60.0), FVector(40.0, 1.5, 14.0));                // red band on the back
+		AddBox(Rescue, Base + FVector(52.0, -10.0, SeatZ + 10.0), FVector(12.0, 90.0, 10.0),
+			FQuat(FVector::XAxisVector, FMath::DegreesToRadians(-30.0)));                                  // rescue tube, propped
+	}
+
+	// --- team benches on the north deck behind each team's sub box, backs to the pool's far side.
+	for (const double CentreX : { 2000.0, 3000.0 })
+	{
+		const double Y = 2900.0;
+		for (int32 Slat = 0; Slat < 3; ++Slat)
+		{
+			AddBox(Wood, FVector(CentreX, Y - 14.0 + Slat * 14.0, 45.0), FVector(560.0, 12.0, 4.0));
+		}
+		AddBox(Wood, FVector(CentreX, Y + 26.0, 72.0), FVector(560.0, 3.0, 12.0));
+		AddBox(Wood, FVector(CentreX, Y + 26.0, 88.0), FVector(560.0, 3.0, 12.0));
+		for (double LegX = CentreX - 250.0; LegX <= CentreX + 250.0; LegX += 125.0)
+		{
+			AddBox(Steel, FVector(LegX, Y, 21.0), FVector(5.0, 40.0, 42.0));
+			AddBox(Steel, FVector(LegX, Y + 26.0, 70.0), FVector(5.0, 3.0, 56.0));
+		}
+	}
+
+	// --- pace clocks at the west end (north corner) and the east end (south corner), facing the pool.
+	for (const FVector& ClockBase : { FVector(-430.0, 2780.0, 0.0), FVector(5430.0, -280.0, 0.0) })
+	{
+		const FVector Face = (ClockBase.X < 2500.0) ? FVector::ForwardVector : FVector::BackwardVector;
+		const FVector Up = FVector::UpVector;
+		const FVector Side = FVector::CrossProduct(Up, Face);
+		const FVector Centre = ClockBase + FVector(0.0, 0.0, 250.0);
+		AddBox(Steel, ClockBase + FVector(0.0, 0.0, 2.0), FVector(50.0, 50.0, 4.0));
+		AddRod(SteelRod, ClockBase, Centre - Up * 40.0, 5.0);
+		AddRod(DarkRod, Centre - Face * 5.0, Centre + Face * 1.0, 52.0);                              // rim / body
+		AddRod(WhiteRod, Centre + Face * 1.0, Centre + Face * 2.0, 46.0);                             // dial
+		for (int32 Tick = 0; Tick < 12; ++Tick)
+		{
+			const double Angle = Tick * UE_TWO_PI / 12.0;
+			const FVector Radial = Up * FMath::Cos(Angle) + Side * FMath::Sin(Angle);
+			const bool bQuarter = (Tick % 3 == 0);
+			const FQuat Along = FRotationMatrix::MakeFromXZ(Face, Radial).ToQuat();                   // local Z along the radius
+			AddBox(Dark, Centre + Face * 2.4 + Radial * (bQuarter ? 38.0 : 40.0), FVector(0.6, bQuarter ? 3.0 : 1.6, bQuarter ? 10.0 : 6.0), Along);
+		}
+		// hands: minute, second (sweep, in the rescue colour) and a centre boss
+		const FVector Minute = (Up * FMath::Cos(1.1) + Side * FMath::Sin(1.1));
+		const FVector Second = (Up * FMath::Cos(3.6) + Side * FMath::Sin(3.6));
+		AddBox(Dark, Centre + Face * 3.0 + Minute * 16.0, FVector(0.6, 3.0, 34.0), FRotationMatrix::MakeFromXZ(Face, Minute).ToQuat());
+		AddBox(Rescue, Centre + Face * 3.6 + Second * 17.0, FVector(0.6, 1.4, 42.0), FRotationMatrix::MakeFromXZ(Face, Second).ToQuat());
+		AddRod(DarkRod, Centre + Face * 2.0, Centre + Face * 4.5, 2.5);
+	}
+
+	// --- lane-rope storage reels on the east end deck: the ropes are off over the court (UWH), so
+	// they are wound up here in their FR colours. Axle along Y, on an A-frame with wheels.
+	for (const double ReelY : { 560.0, 1940.0 })
+	{
+		const FVector Axle(5360.0, ReelY, 78.0);
+		const double HalfW = 100.0;
+		AddRod(SteelRod, Axle - FVector(0.0, HalfW + 16.0, 0.0), Axle + FVector(0.0, HalfW + 16.0, 0.0), 4.0);
+		for (const double SY : { -1.0, 1.0 })
+		{
+			const FVector End = Axle + FVector(0.0, SY * HalfW, 0.0);
+			AddRod(WhiteRod, End - FVector(0.0, 2.0, 0.0), End + FVector(0.0, 2.0, 0.0), 64.0);         // flange
+			for (const double SX : { -1.0, 1.0 })                                                       // A-frame legs
+			{
+				const FVector Foot = End + FVector(SX * 55.0, SY * 12.0, -66.0);
+				AddRod(SteelRod, End + FVector(0.0, SY * 12.0, 0.0), Foot, 3.0);
+				AddRod(DarkRod, Foot + FVector(0.0, -5.0, 0.0), Foot + FVector(0.0, 5.0, 0.0), 12.0);   // wheel
+			}
+		}
+		// wound rope: three ropes side by side, the float colours alternating as they do on a real reel
+		UInstancedStaticMeshComponent* const Bands[3] = { RopeBlue, WhiteRod, RopeRed };
+		for (int32 Band = 0; Band < 3; ++Band)
+		{
+			const double Y0 = -HalfW + 2.0 + Band * (2.0 * HalfW - 4.0) / 3.0;
+			const double Y1 = Y0 + (2.0 * HalfW - 4.0) / 3.0 - 1.0;
+			AddRod(Bands[Band], Axle + FVector(0.0, Y0, 0.0), Axle + FVector(0.0, Y1, 0.0), 52.0 - Band * 3.0);
+		}
+	}
+
+	// --- kickboard rack on the west end deck, south corner.
+	{
+		const FVector Base(-420.0, 330.0, 0.0);
+		for (const double SX : { -1.0, 1.0 })
+		{
+			for (const double SY : { -1.0, 1.0 })
+			{
+				AddRod(SteelRod, Base + FVector(SX * 28.0, SY * 62.0, 0.0), Base + FVector(SX * 28.0, SY * 62.0, 105.0), 2.0);
+			}
+		}
+		for (const double ShelfZ : { 12.0, 58.0 })
+		{
+			AddBox(Steel, Base + FVector(0.0, 0.0, ShelfZ), FVector(58.0, 126.0, 2.0));
+			for (const double StackY : { -30.0, 30.0 })
+			{
+				for (int32 Board = 0; Board < 9; ++Board)
+				{
+					UInstancedStaticMeshComponent* const Colour = ((Board + (StackY > 0.0 ? 1 : 0)) % 2 == 0) ? Blue : Yellow;
+					AddBox(Colour, Base + FVector(0.0, StackY, ShelfZ + 2.6 + Board * 3.3), FVector(46.0, 52.0, 3.0),
+						FQuat(FVector::UpVector, FMath::DegreesToRadians(((Board * 7) % 5 - 2) * 1.5)));   // not perfectly stacked
+				}
+			}
+		}
+		AddBox(Steel, Base + FVector(0.0, 0.0, 104.0), FVector(58.0, 126.0, 2.0));
+	}
+
+	// --- lifebuoys on posts, two per long side, facing the water.
+	for (const FVector& PostBase : { FVector(1500.0, -300.0, 0.0), FVector(3650.0, -300.0, 0.0),
+		FVector(1450.0, 2820.0, 0.0), FVector(3550.0, 2820.0, 0.0) })
+	{
+		const FVector Face = (PostBase.Y < 1250.0) ? FVector::RightVector : FVector::LeftVector;
+		const FVector Centre = PostBase + FVector(0.0, 0.0, 135.0) + Face * 6.0;
+		AddRod(SteelRod, PostBase, PostBase + FVector(0.0, 0.0, 180.0), 3.5);
+		constexpr int32 Segments = 12;
+		constexpr double RingRadius = 30.0;
+		for (int32 Segment = 0; Segment < Segments; ++Segment)
+		{
+			const double Angle = (Segment + 0.5) * UE_TWO_PI / Segments;
+			const FVector Radial = FVector::UpVector * FMath::Cos(Angle) + FVector::ForwardVector * FMath::Sin(Angle);
+			const FVector Tangent = FVector::CrossProduct(Face, Radial);
+			AddBox((Segment / 2) % 2 == 0 ? Rescue : White, Centre + Radial * RingRadius, FVector(12.0, 12.0, RingRadius * UE_TWO_PI / Segments + 1.5),
+				FRotationMatrix::MakeFromZY(Tangent, Face).ToQuat());
+		}
+	}
+
+	// --- bins at the four deck corners.
+	for (const FVector& BinBase : { FVector(-520.0, -520.0, 0.0), FVector(-520.0, 3020.0, 0.0),
+		FVector(5520.0, 3020.0, 0.0), FVector(5520.0, -520.0, 0.0) })
+	{
+		AddRod(Bin, BinBase, BinBase + FVector(0.0, 0.0, 88.0), 24.0);
+		AddRod(DarkRod, BinBase + FVector(0.0, 0.0, 88.0), BinBase + FVector(0.0, 0.0, 93.0), 26.0);
+	}
+
+	// --- painted deck markings along both long sides, read standing on the deck facing the water:
+	// NO DIVING alternating with the depth (the basin is 3 m throughout, water 2.9 m below the coping).
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		static const double MarkX[4] = { 750.0, 1800.0, 3300.0, 4250.0 };
+		const bool bDepth = (Index % 2 == 1);
+		const FString Text = bDepth ? TEXT("3.0 M") : TEXT("NO DIVING");
+		const float Size = bDepth ? 60.f : 44.f;
+		AddDeckText(Text, FVector(MarkX[Index], -175.0, 0.4), FVector::BackwardVector, Size);        // south side
+		AddDeckText(Text, FVector(5000.0 - MarkX[Index], 2675.0, 0.4), FVector::ForwardVector, Size); // north side
+	}
+
+	FinishParts(DeckParts);
+}
+
+// ---------------------------------------------------------------------------
+// OUTDOOR POOL - the grass, fenced, with a changing block, trees and a lawn
+// ---------------------------------------------------------------------------
+void ASnorkelerVenue::BuildOutdoor()
+{
+	const double G = SnorkelerVenueGroundZ;
+	UInstancedStaticMeshComponent* const Fence = KitPart(OutdoorParts, CubeMesh, OutdoorFenceColor, 0.55f);
+	UInstancedStaticMeshComponent* const Walls = KitPart(OutdoorParts, CubeMesh, OutdoorBuildingColor, 0.85f);
+	UInstancedStaticMeshComponent* const Roof = KitPart(OutdoorParts, CubeMesh, OutdoorRoofColor, 0.7f);
+	UInstancedStaticMeshComponent* const Doors = KitPart(OutdoorParts, CubeMesh, OutdoorDoorColor, 0.5f);
+	UInstancedStaticMeshComponent* const Glass = KitPart(OutdoorParts, CubeMesh, FLinearColor(0.10f, 0.14f, 0.17f), 0.1f);
+	UInstancedStaticMeshComponent* const Trunk = KitPart(OutdoorParts, CylinderMesh, OutdoorTrunkColor, 0.9f);
+	UInstancedStaticMeshComponent* const Canopy = KitPart(OutdoorParts, CylinderMesh, OutdoorUmbrellaColor, 0.6f);
+	UInstancedStaticMeshComponent* const White = KitPart(OutdoorParts, CubeMesh, DeckWhiteColor, 0.5f);
+	UInstancedStaticMeshComponent* const WhiteRod = KitPart(OutdoorParts, CylinderMesh, DeckWhiteColor, 0.5f);
+	UInstancedStaticMeshComponent* const Path = MakePart(OutdoorParts, TEXT("OutdoorPath"), CubeMesh, LoadMaterial(DeckMaterial), false);
+	UStaticMesh* LeafMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Pool/Meshes/SM_SphereLow.SM_SphereLow"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!LeafMesh) { LeafMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"), nullptr, LOAD_NoWarn | LOAD_Quiet); }
+	UInstancedStaticMeshComponent* const Leaves = LeafMesh ? KitPart(OutdoorParts, LeafMesh, OutdoorLeafColor, 0.8f) : nullptr;
+
+	// --- perimeter fence 80 cm off the deck edge: posts every 2.5 m, top and bottom rails, pickets every
+	// 15 cm, with a 3 m gate on the west side leading to the changing block.
+	{
+		constexpr double Off = 80.0;
+		const double X0 = SnorkelerVenueDeckX0 - Off, X1 = SnorkelerVenueDeckX1 + Off;
+		const double Y0 = SnorkelerVenueDeckY0 - Off, Y1 = SnorkelerVenueDeckY1 + Off;
+		const double H = 150.0;
+		const double GateY0 = 1100.0, GateY1 = 1400.0;
+		auto Run = [&](const FVector& A, const FVector& B)
+		{
+			const FVector D = B - A;
+			const double Len = D.Size();
+			const FVector Dir = D / Len;
+			const FQuat Rot = FRotationMatrix::MakeFromX(Dir).ToQuat();
+			for (const double RailZ : { G + 12.0, G + H - 6.0 })
+			{
+				AddBox(Fence, (A + B) * 0.5 + FVector(0.0, 0.0, RailZ), FVector(Len, 4.0, 4.0), Rot);
+			}
+			const int32 Posts = FMath::Max(1, FMath::RoundToInt(Len / 250.0));
+			for (int32 P = 0; P <= Posts; ++P)
+			{
+				AddBox(Fence, A + D * (double(P) / Posts) + FVector(0.0, 0.0, G + H * 0.5 + 5.0), FVector(7.0, 7.0, H + 10.0));
+			}
+			const int32 Pickets = FMath::FloorToInt(Len / 15.0);
+			for (int32 P = 1; P < Pickets; ++P)
+			{
+				AddBox(Fence, A + Dir * (P * 15.0) + FVector(0.0, 0.0, G + H * 0.5), FVector(2.0, 2.0, H - 4.0));
+			}
+		};
+		Run(FVector(X0, Y0, 0.0), FVector(X1, Y0, 0.0));
+		Run(FVector(X0, Y1, 0.0), FVector(X1, Y1, 0.0));
+		Run(FVector(X1, Y0, 0.0), FVector(X1, Y1, 0.0));
+		Run(FVector(X0, Y0, 0.0), FVector(X0, GateY0, 0.0));
+		Run(FVector(X0, GateY1, 0.0), FVector(X0, Y1, 0.0));
+		// the path from the gate across the grass to the changing block's doors
+		constexpr double BlockFaceX = -2000.0;   // the changing block's east (door) face, below
+		AddBox(Path, FVector((BlockFaceX + X0) * 0.5, (GateY0 + GateY1) * 0.5, G + 1.0), FVector(X0 - BlockFaceX, GateY1 - GateY0, 4.0));
+	}
+
+	// --- changing block on the west lawn: walls, an overhanging flat roof, two doors and a window band
+	// facing the pool, and a sign.
+	{
+		const double BX0 = -3200.0, BX1 = -2000.0, BY0 = 250.0, BY1 = 2250.0, H = 330.0;
+		AddBox(Walls, FVector((BX0 + BX1) * 0.5, (BY0 + BY1) * 0.5, G + H * 0.5), FVector(BX1 - BX0, BY1 - BY0, H));
+		AddBox(Roof, FVector((BX0 + BX1) * 0.5, (BY0 + BY1) * 0.5, G + H + 10.0), FVector(BX1 - BX0 + 80.0, BY1 - BY0 + 80.0, 20.0));
+		for (const double DoorY : { 900.0, 1600.0 })
+		{
+			AddBox(Doors, FVector(BX1 + 2.0, DoorY, G + 105.0), FVector(4.0, 110.0, 210.0));
+			AddBox(White, FVector(BX1 + 3.0, DoorY, G + 230.0), FVector(3.0, 120.0, 10.0));
+		}
+		AddBox(Glass, FVector(BX1 + 2.0, 380.0 + 250.0, G + 250.0), FVector(3.0, 500.0, 60.0));
+		AddBox(Glass, FVector(BX1 + 2.0, 2120.0 - 250.0, G + 250.0), FVector(3.0, 500.0, 60.0));
+		const FName SignName = MakeUniqueObjectName(this, UTextRenderComponent::StaticClass(), FName(TEXT("OutdoorSign")));
+		UTextRenderComponent* const Sign = NewObject<UTextRenderComponent>(this, SignName, RF_Transient);
+		Sign->SetupAttachment(GetRootComponent());
+		Sign->SetText(FText::FromString(TEXT("CHANGING ROOMS")));
+		Sign->SetHorizontalAlignment(EHTA_Center);
+		Sign->SetVerticalAlignment(EVRTA_TextCenter);
+		Sign->SetWorldSize(36.f);
+		Sign->SetTextRenderColor(OutdoorDoorColor.ToFColor(true));
+		Sign->SetCastShadow(false);
+		Sign->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Sign->SetWorldLocationAndRotation(FVector(BX1 + 4.0, 1250.0, G + 295.0), FRotator(0.0, 0.0, 0.0));
+		Sign->RegisterComponent();
+		AddInstanceComponent(Sign);
+		OutdoorTexts.Add(Sign);
+	}
+
+	// --- trees round the lawn, well outside the fence: a trunk and three overlapping crowns each.
+	struct FSnorkelerVenueTree { double X, Y, Height, Crown; };
+	static const FSnorkelerVenueTree Trees[] =
+	{
+		{ -2600.0, -1600.0, 420.0, 230.0 }, { -700.0, -2000.0, 380.0, 200.0 }, { 1300.0, -2300.0, 460.0, 250.0 },
+		{ 3600.0, -2200.0, 400.0, 220.0 }, { 5900.0, -1800.0, 440.0, 240.0 }, { 7200.0, 300.0, 380.0, 210.0 },
+		{ 7300.0, 2500.0, 470.0, 250.0 }, { 6000.0, 4500.0, 420.0, 230.0 }, { 3200.0, 4900.0, 450.0, 260.0 },
+		{ 700.0, 4700.0, 400.0, 220.0 }, { -1900.0, 4000.0, 430.0, 240.0 }, { -3900.0, 3300.0, 390.0, 210.0 },
+	};
+	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Trees)); ++Index)
+	{
+		const FSnorkelerVenueTree& T = Trees[Index];
+		const FVector Base(T.X, T.Y, G);
+		AddRod(Trunk, Base, Base + FVector(0.0, 0.0, T.Height + T.Crown * 0.3), 16.0);
+		if (!Leaves) { continue; }
+		const double Turn = Index * 1.7;
+		for (int32 C = 0; C < 3; ++C)
+		{
+			const double A = Turn + C * UE_TWO_PI / 3.0;
+			const FVector Offset(FMath::Cos(A) * T.Crown * 0.45, FMath::Sin(A) * T.Crown * 0.45, T.Crown * (0.15 + 0.2 * C));
+			const double R = T.Crown * (1.0 - 0.12 * C);
+			AddChecked(Leaves, FTransform(FQuat::Identity, Base + FVector(0.0, 0.0, T.Height) + Offset, FVector(R / 50.0, R / 50.0, R * 0.85 / 50.0)));
+		}
+	}
+
+	// --- lawn umbrellas with a pair of loungers each, north of the fence.
+	for (double PosX = 800.0; PosX <= 4200.0; PosX += 1130.0)
+	{
+		const double PosY = 3750.0;
+		AddRod(WhiteRod, FVector(PosX, PosY, G), FVector(PosX, PosY, G + 240.0), 3.0);
+		AddChecked(Canopy, FTransform(FQuat::Identity, FVector(PosX, PosY, G + 240.0), FVector(2.4, 2.4, 0.12)));
+		for (const double Side : { -90.0, 90.0 })
+		{
+			const double SeatX = PosX + Side;
+			AddBox(White, FVector(SeatX, PosY + 20.0, G + 18.0), FVector(62.0, 170.0, 8.0));
+			AddBox(White, FVector(SeatX, PosY - 80.0, G + 50.0), FVector(62.0, 70.0, 6.0), FQuat(FVector::XAxisVector, FMath::DegreesToRadians(-50.0)));
+			for (const double LegY : { -55.0, 95.0 })
+			{
+				AddBox(White, FVector(SeatX, PosY + LegY, G + 8.0), FVector(58.0, 4.0, 16.0));
+			}
+		}
+	}
+
+	// --- deck showers at the two north corners.
+	AddShower(OutdoorParts, FVector(-330.0, 2980.0, 0.0), FVector(1.0, -1.0, 0.0));
+	AddShower(OutdoorParts, FVector(5330.0, 2980.0, 0.0), FVector(-1.0, -1.0, 0.0));
+
+	FinishParts(OutdoorParts);
 }

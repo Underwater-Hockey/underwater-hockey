@@ -8,7 +8,11 @@
 //   INDOOR POOL   a covered hall: deck-coloured floor out to four walls, a tiled band, a high
 //                 glazing strip, a roof with frosted roof-lights, steel trusses, light fittings and
 //                 a stand along the north side. Sun and sky light turned down, clouds hidden.
-//   OUTDOOR POOL  the level exactly as build_level.py saved it (grass, open sky). Nothing is added.
+//   OUTDOOR POOL  the level's own look (grass, open sky), plus a fenced lawn: a changing block, trees,
+//                 umbrellas and loungers, deck showers.
+//
+// Every venue also gets the pool-deck kit (BuildDeck): lifeguard chair, team benches, pace clocks,
+// lane-rope reels, a kickboard rack, lifebuoys, bins and painted NO DIVING / depth markings.
 //   BEACH POOL    sand instead of grass, a shore ramp down to an opaque sea to the south, palms,
 //                 parasols with loungers and a lifeguard tower. Warmer, brighter sun, clearer air.
 //
@@ -179,6 +183,34 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Venue|Beach") float BeachWaterSkyStrength = 1.8f;
 	UPROPERTY(EditAnywhere, Category = "Venue|Beach") float BeachWaterGlitterStrength = 3.5f;
 
+	// ---- pool deck: the kit every pool has, shown in every venue (BuildDeck) ---------------------
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckWhiteColor = FLinearColor(0.90f, 0.90f, 0.88f);
+	/** Lifebuoys, the lifeguard chair's rescue tube and the pace clocks' sweep hands. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckRescueColor = FLinearColor(0.92f, 0.22f, 0.04f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckWoodColor = FLinearColor(0.40f, 0.25f, 0.13f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckKickboardBlue = FLinearColor(0.04f, 0.20f, 0.62f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckKickboardYellow = FLinearColor(0.95f, 0.72f, 0.05f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckBinColor = FLinearColor(0.05f, 0.20f, 0.11f);
+	/** Clock rims and hands, reel wheels, bin lids, shower drains. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckDarkColor = FLinearColor(0.03f, 0.03f, 0.035f);
+	/** Lane-rope floats wound on the storage reels (the same FR colours the pool's ropes use). */
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckRopeRed = FLinearColor(0.75f, 0.06f, 0.05f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckRopeBlue = FLinearColor(0.03f, 0.12f, 0.55f);
+	/** The painted NO DIVING / depth markings along both long sides. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Deck") FLinearColor DeckMarkingColor = FLinearColor(0.40f, 0.015f, 0.012f);
+
+	// ---- outdoor extras (BuildOutdoor) ---------------------------------------------------------
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorFenceColor = FLinearColor(0.08f, 0.18f, 0.11f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorBuildingColor = FLinearColor(0.84f, 0.80f, 0.71f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorRoofColor = FLinearColor(0.28f, 0.29f, 0.31f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorDoorColor = FLinearColor(0.07f, 0.26f, 0.52f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorTrunkColor = FLinearColor(0.26f, 0.19f, 0.12f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorLeafColor = FLinearColor(0.10f, 0.30f, 0.08f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Outdoor") FLinearColor OutdoorUmbrellaColor = FLinearColor(0.06f, 0.33f, 0.68f);
+	/** Club banners on the hall's long walls (indoor). */
+	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorBannerColorA = FLinearColor(0.70f, 0.08f, 0.08f);
+	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorBannerColorB = FLinearColor(0.04f, 0.18f, 0.50f);
+
 protected:
 	/** Finds the level's sun, sky light, fog, clouds, grass and water once and remembers their values. */
 	void CaptureWorld();
@@ -189,6 +221,25 @@ protected:
 	void EnsureBuilt(EUwhVenue ForVenue);
 	void BuildIndoor();
 	void BuildBeach();
+	/** Deck kit common to every pool (all venues): lifeguard chair, team benches, pace clocks, lane-rope
+	    reels, kickboard rack, lifebuoys, bins and the painted deck markings. */
+	void BuildDeck();
+	/** OUTDOOR extras on the grass: perimeter fence with a gate, changing block, trees, lawn umbrellas
+	    and loungers, deck showers. */
+	void BuildOutdoor();
+
+	/** One ISM per (group, mesh, colour, roughness), made on first use: a tinted M_Plastic, or M_Metal
+	    when bMetal. Parts land in Into and are registered by FinishParts. */
+	UInstancedStaticMeshComponent* KitPart(TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Into, UStaticMesh* Mesh,
+		const FLinearColor& Color, float RoughnessValue, bool bMetal = false);
+	/** A unit-cylinder instance from A to B (engine cylinder: 100 cm tall along Z, 100 cm across). */
+	void AddRod(UInstancedStaticMeshComponent* Part, const FVector& A, const FVector& B, double Radius);
+	/** Box centred at Centre, Size in cm, optional rotation. */
+	void AddBox(UInstancedStaticMeshComponent* Part, const FVector& Centre, const FVector& Size, const FQuat& Rotation = FQuat::Identity);
+	/** A deck shower column (post, arm, head, button, drain plate) standing at Base, arm toward Facing. */
+	void AddShower(TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Into, const FVector& Base, const FVector& Facing);
+	/** A flat, upward-facing painted marking read by someone standing on the deck facing the pool. */
+	void AddDeckText(const FString& Text, const FVector& Location, const FVector& ReadDirection, float WorldSize);
 	/** Shows / hides a venue's parts, turning their collision on and off with them. */
 	void ShowParts(const TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Parts, bool bShow);
 
@@ -217,6 +268,14 @@ protected:
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> IndoorParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> BeachParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> DeckParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> OutdoorParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> DeckTexts;
+	/** Text shown with the OUTDOOR venue only (the changing block's sign). */
+	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> OutdoorTexts;
+	UPROPERTY(Transient) TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> KitCache;
+	/** Low-poly sphere (SM_SphereLow from build_level.py) for tree canopies; the engine sphere if missing. */
+	UPROPERTY() TObjectPtr<UStaticMesh> SphereMesh;
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> BuiltMaterials;
 	/** The water plane's venue MID (created on the first non-outdoor switch). */
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> WaterMID;
@@ -225,5 +284,7 @@ protected:
 	EUwhVenue CurrentVenue = EUwhVenue::Outdoor;
 	bool bIndoorBuilt = false;
 	bool bBeachBuilt = false;
+	bool bDeckBuilt = false;
+	bool bOutdoorBuilt = false;
 	bool bSavedVenueApplied = false;
 };
