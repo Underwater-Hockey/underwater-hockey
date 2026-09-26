@@ -56,7 +56,20 @@ SHOTS_PLAYERS = [
     ('face', 4.5, {'dist': 90.0, 'az': (35.0, -25.0), 'el': (6.0, 10.0), 'aim': 'head'}),
     ('top', 3.5, {'dist': 230.0, 'az': (100.0, 60.0), 'el': (55.0, 45.0), 'aim': 'body'}),
 ]
-REELS = {'pool': SHOTS, 'players': SHOTS_PLAYERS}
+# Deck and surroundings (reel='deck'): per venue, a high wide from the south-east corner and an
+# eye-level dolly along the north deck. SHOT_VENUE switches the venue (console `Venue ...`) as each
+# shot starts; the reel ends back on OUTDOOR, the default.
+SHOTS_DECK = []
+SHOT_VENUE = {}
+for _v in ('outdoor', 'indoor', 'beach'):
+    SHOTS_DECK += [
+        ('%s_wide' % _v, 4.0, [(0.0, (5950, -1250, 880), (-17, 138, 0)),
+                               (4.0, (5750, -1350, 820), (-16, 146, 0))]),
+        ('%s_deck' % _v, 4.0, [(0.0, (5520, 2560, 175), (-4, 172, 0)),
+                               (4.0, (4700, 2520, 175), (-5, 178, 0))]),
+    ]
+    SHOT_VENUE['%s_wide' % _v] = _v
+REELS = {'pool': SHOTS, 'players': SHOTS_PLAYERS, 'deck': SHOTS_DECK}
 
 
 def _smooth(x):
@@ -227,6 +240,11 @@ def _spawn_camera():
 
 def _apply(t):
     name, loc, rot = _pose(t)
+    if name != _S.get('last_shot'):
+        _S['last_shot'] = name
+        venue = SHOT_VENUE.get(name)
+        if venue:
+            unreal.SystemLibrary.execute_console_command(_S['world'], 'Venue %s' % venue)
     cam = _S['cam']
     cam.set_actor_location_and_rotation(unreal.Vector(*loc), unreal.Rotator(roll=rot[2], pitch=rot[0], yaw=rot[1]),
                                         False, True)
@@ -305,6 +323,8 @@ def stop():
         except Exception:
             pass
     n = S.get('frame', 0)
+    if S.get('shots') is SHOTS_DECK and S.get('world') is not None:
+        unreal.SystemLibrary.execute_console_command(S['world'], 'Venue outdoor')
     try:
         unreal.GameplayStatics.set_global_time_dilation(S['world'], 1.0)
         human = _human()

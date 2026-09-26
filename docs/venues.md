@@ -39,6 +39,7 @@ X -630..5630, Y -630..3130 at Z 0; the grass sits at Z -20.
 | Steel | mullions every 6 m, trusses every 8.2 m at Z 1060..1150, purlins along the roof-light edges | `M_Metal` |
 | Light fittings | 21 slim boxes hung at Z 980..1000 in three rows over the pool | white tint |
 | Stand | 6 stepped tiers on the north side, X 400..4600, Y 3330..4300, up to Z 360 | seat blue |
+| Banners | club banners (170 x 300) every 9 m along the south wall and at both ends of the north wall, above the tiled band, with a white stripe | banner red / blue / white |
 
 Lighting (all tunables under `Venue|Indoor`):
 * Sun intensity x0.45, cool white.
@@ -53,9 +54,38 @@ reasons for this design:
 * The iOS config renders **no dynamic point lights at all** (`r.MobileNumDynamicPointLights=0`).
 * A roof that shadowed the hall would leave its lighting to one mobile shadow cascade.
 
-### OUTDOOR POOL: the level as saved
+### THE POOL DECK: the kit every pool has (all three venues)
 
-Nothing is added. On the first switch, the venue actor records the original values:
+`BuildDeck`, built with whichever venue is chosen first and shown in every venue. Placed round what
+already stands on the deck (flag posts at X 500 / 4500, ladders at X 1000 / 4000, starting blocks on
+both end decks, the referees' table box and the chief referee's station at X ~2950 on the south
+side). Nothing has collision or casts a shadow.
+
+| Part | Where | Geometry |
+|---|---|---|
+| Lifeguard chair | north deck, X 2500, Y 2840, facing the pool | 4 splayed legs, rails, seat 175 cm up, backrest with a red band, rear ladder, rescue tube |
+| Team benches | north deck behind the sub boxes, centred X 2000 / 3000, Y 2900 | 5.6 m, three wood slats + two back slats on steel legs |
+| Pace clocks | west end deck (-430, 2780) facing +X, east end deck (5430, -280) facing -X | post, dark body, white dial, 12 ticks, minute hand, red sweep hand |
+| Lane-rope reels | east end deck, X 5360, Y 560 / 1940, axle along Y | flanges, three wound ropes in blue / white / red (the ropes are off over the UWH court), A-frame legs, wheels |
+| Kickboard rack | west end deck (-420, 330) | steel frame, two shelves of blue / yellow boards, slightly skewed |
+| Lifebuoys | posts at X 1500 / 3650 south and 1450 / 3550 north | ring of 12 segments, orange / white in pairs, facing the water |
+| Bins | the four deck corners | green cylinder + dark lid |
+| Deck markings | along both long sides (south Y -175, north Y 2675) | TextRender painted flat: NO DIVING alternating with 3.0 M, read standing on the deck facing the water (`DeckMarkingColor`) |
+
+### OUTDOOR POOL: the level's own look, plus a fenced lawn
+
+`BuildOutdoor` adds, on the grass (none of it touches the saved level's lights or planes):
+
+| Part | Geometry |
+|---|---|
+| Fence | 80 cm off the deck edge, 1.5 m: posts every 2.5 m, top and bottom rails, pickets every 15 cm; a 3 m gate on the west side (Y 1100..1400) |
+| Path | deck tiles from the gate to the changing block |
+| Changing block | X -3200..-2000, Y 250..2250, 3.3 m: walls, overhanging flat roof, two blue doors and two window bands facing the pool, a CHANGING ROOMS sign (TextRender, hidden in the other venues) |
+| Trees | 12 round the lawn: trunk + three overlapping low-poly crowns (`SM_SphereLow`, engine sphere as fallback) |
+| Lawn | 4 blue umbrellas with a pair of loungers each, north of the fence |
+| Showers | deck corners (-330, 2980) / (5330, 2980): column, arm, rose, button, drain plate |
+
+The level itself is still restored exactly: on the first switch, the venue actor records the original values:
 * sun intensity and `FColor`;
 * sky light intensity and colour;
 * fog density, start distance and colour;
@@ -75,6 +105,7 @@ off by a unit. The water gets its original material back, not a MID.
 | White | foam line at the waterline, parasol poles, 10 loungers, lifeguard tower | white tint |
 | Palms | 12 palms, each a curved 5-segment cube trunk plus 8 drooping fronds; none in front of the referees' table | trunk / frond tints |
 | Canopies | 5 parasols plus the tower roof (flattened engine cylinders) | red tint |
+| Showers | two deck showers at the north corners, as outdoors | steel / dark |
 
 The sea lies to the south, behind the referees' side, so the long shot across the pool ends in a
 horizon.
@@ -156,9 +187,10 @@ chosen, and at no other time.
 
 | Venue | Added parts (draws) | Instances | Triangles | Hidden level draws | **Net draws** |
 |---|---:|---:|---:|---:|---:|
-| Outdoor | 0 | 0 | 0 | 0 | **0** |
-| Indoor | 7: floor, wall, tile band, glass, steel, fittings, stand | 241 cubes | ~2,900 | 8 grass planes | **-1** |
-| Beach | 6: sand, sea, white, trunks, fronds, canopies | 451 cubes + 6 cylinders | ~5,400 + ~1,150 = **~6,550** | 8 grass planes | **-2** |
+| Deck (every venue) | 13 ISMs + 8 deck markings | ~190 cubes + ~65 cylinders | ~2,300 + ~12,300 = **~14,600** | 0 | **+21** |
+| Outdoor | 13 ISMs + 1 sign | ~1,470 cubes (the fence is ~1,360 of them) + ~30 cylinders + 36 low-poly spheres | ~17,600 + ~5,700 + ~6,000 = **~29,300** | 0 | **+14** |
+| Indoor | 10: floor, wall, tile band, glass, steel, fittings, stand, 2 banner colours + stripe | 241 cubes | ~2,900 | 8 grass planes | **-1** |
+| Beach | 8: sand, sea, white, trunks, fronds, canopies, shower steel + dark | 451 cubes + 6 cylinders | ~5,400 + ~1,150 = **~6,550** | 8 grass planes | **-2** |
 
 The level itself has 8 grass planes: 4 strips reaching 200 m past the deck and 4 coarse ones on to
 10 km (`build_horizon_ground` in `Scripts/build_level.py`), so the outdoor view pays 4 draws more than
