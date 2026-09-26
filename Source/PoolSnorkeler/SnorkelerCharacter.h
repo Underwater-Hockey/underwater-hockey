@@ -397,6 +397,9 @@ protected:
 	    two swimmers read apart at a glance underwater; White keeps GloveColor (blue). */
 	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor BlackTeamGloveColor = FLinearColor(0.85f, 0.06f, 0.06f);
 	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> GearMaterial;
+	/** Skin (body + head): M_Skin from Scripts/build_level.py, a subsurface-scattering material with the same
+	    Color / Roughness parameters as GearMaterial, which it falls back to when missing. */
+	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> SkinMaterial;
 	bool bHasSkeletalBody = false;
 	void BuildBody();
 	void ApplyGearMaterials();

@@ -6,6 +6,7 @@
 #include "SnorkelerPlayerProfile.h"
 #include "SnorkelerWaterAudio.h"
 #include "SnorkelerStickMesh.h"
+#include "SnorkelerGearMesh.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -151,6 +152,7 @@ ASnorkelerCharacter::ASnorkelerCharacter(const FObjectInitializer& ObjectInitial
 	Breath = CreateDefaultSubobject<UBreathComponent>(TEXT("Breath"));
 
 	GearMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic")));
+	SkinMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_Skin.M_Skin")));
 
 	// Low-poly stand-ins for the engine primitives, generated at the same 100 cm size by
 	// Scripts/build_level.py. Soft paths with a graceful fallback, like every other asset the C++
@@ -1165,6 +1167,38 @@ void ASnorkelerCharacter::ResolveBodyShapes()
 		}
 	}
 
+	// Fins and mask (SnorkelerGearMesh): the same swap. The pocket cylinder becomes the moulded foot
+	// pocket, the first blade box the whole bent, railed blade, and the second blade box is emptied
+	// (it stays in FinMeshes so the in-water visibility toggle and the materials need no change). The
+	// mask box becomes the twin-lens frame and the lens box the two glass panes. All are authored in
+	// the joint frame the placeholder hangs from, so the part goes back to its origin at unit scale.
+	auto UseGenerated = [](UStaticMeshComponent* Part, UStaticMesh* Generated)
+	{
+		if (!Part || !Generated || Part->GetStaticMesh() == Generated) { return; }
+		Part->SetStaticMesh(Generated);
+		Part->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+		Part->SetRelativeScale3D(FVector::OneVector);
+	};
+	if (UStaticMesh* const Pocket = SnorkelerGearMesh::GetFinPocket())
+	{
+		UStaticMesh* const Blade = SnorkelerGearMesh::GetFinBlade();
+		for (UStaticMeshComponent* Part : FinMeshes)
+		{
+			if (!Part) { continue; }
+			const FString N = Part->GetName();
+			if (N.StartsWith(TEXT("FinPocket")))       { UseGenerated(Part, Pocket); }
+			else if (N.StartsWith(TEXT("FinBladeA")))  { UseGenerated(Part, Blade); }
+			else if (N.StartsWith(TEXT("FinBladeB")) && Blade) { Part->SetStaticMesh(nullptr); }
+		}
+	}
+	for (UStaticMeshComponent* Part : GearMeshes)
+	{
+		if (!Part) { continue; }
+		const FString N = Part->GetName();
+		if (N == TEXT("Mask"))          { UseGenerated(Part, SnorkelerGearMesh::GetMaskFrame()); }
+		else if (N == TEXT("MaskLens")) { UseGenerated(Part, SnorkelerGearMesh::GetMaskLens()); }
+	}
+
 	// Soft paths with a graceful fallback: Scripts/build_level.py generates these at the SAME 100 cm
 	// size as the engine primitives, so nothing in BuildBody's scale maths changes. Missing assets
 	// simply leave the engine shapes in place and the Windows build looks exactly as it did.
@@ -1508,13 +1542,22 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		return M;
 	};
 	UMaterialInterface* Black  = MID(FLinearColor(0.02f, 0.02f, 0.025f), 0.5f);
-	UMaterialInterface* Lens   = MID(FLinearColor(0.35f, 0.55f, 0.7f), 0.05f);
+	UMaterialInterface* Lens   = MID(FLinearColor(0.025f, 0.04f, 0.05f), 0.04f);   // dark tempered glass: reads by its reflections
 	UMaterialInterface* FinCol = MID(FLinearColor(0.90f, 0.78f, 0.05f), 0.45f);   // high-visibility yellow blades
 	// CMAS caps are white or black by team; the AI opponent plays Black, so its cap, suit and glove
 	// are tinted from the Gear|Team colours and read as a different swimmer at a glance.
 	const bool bBlackTeam = (Team == EUwhTeam::Black);
 	UMaterialInterface* Suit   = MID(bBlackTeam ? BlackTeamSuitColor : WhiteTeamSuitColor, 0.6f);
-	UMaterialInterface* Skin   = MID(ResolveSkinColor(), SkinRoughness);   // wet skin: smoother than the old 0.7
+	// Skin gets its own base when it exists (subsurface scattering; see M_Skin in build_level.py).
+	UMaterialInterface* Skin = nullptr;
+	if (UMaterialInterface* SkinBase = SkinMaterial.LoadSynchronous())
+	{
+		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(SkinBase, this);
+		M->SetVectorParameterValue(TEXT("Color"), ResolveSkinColor());
+		M->SetScalarParameterValue(TEXT("Roughness"), SkinRoughness);
+		Skin = M;
+	}
+	if (!Skin) { Skin = MID(ResolveSkinColor(), SkinRoughness); }   // wet skin: smoother than the old 0.7
 	// CapTint is the per-swimmer shade (1,1,1 = the plain team colour): it is what tells two bots in
 	// the same kit apart. FLinearColor's operator* is component-wise, alpha included, and both
 	// operands carry alpha 1.
