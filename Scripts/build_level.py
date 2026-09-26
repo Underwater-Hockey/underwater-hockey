@@ -10,7 +10,8 @@ or from a shell (drop the .exe on Linux/macOS):
 What it does (each stage is independent and logged; failures fall back rather than abort):
   1. imports RawAssets/*.png and *.wav into /Game/Pool/Textures and /Game/Pool/Audio
   2. builds materials: M_PoolTile (world-aligned triplanar, tint param), M_Deck, M_Plastic, M_Metal,
-     M_Grate, M_Grass and PP_Underwater (tint + depth fog + animated caustics)
+     M_Grate, M_Grass and PP_Underwater (per-channel absorption over the in-water path, directional
+     in-scatter, animated caustics, light shafts)
   3. creates /Game/Pool/Maps/PoolLevel with sun, sky, fog, clouds, exposure, ground, the OlympicPoolActor,
      a Water-plugin lake sized to the basin (fallback: translucent plane), the UWH court with its two
      goal triggers, and a PlayerStart in the water against the west (team White) end wall
@@ -625,60 +626,160 @@ def set_blendable_location(mat, want_after_tonemap=True):
     warn("no known BlendableLocation enum value found; leaving default")
 
 
+# Underwater water column (PP_Underwater). HLSL for the two Custom nodes; the inputs are wired in
+# build_underwater_pp. Everything here runs after tonemapping, i.e. on display-referred colour.
+#
+# In-water path length. SceneDepth only sees OPAQUE geometry, so a ray that leaves the water through
+# the translucent surface "hits" the sky kilometres away - and a depth fog then paints the whole upper
+# half of an underwater view one flat colour: no Snell's window, no silvery surface, no sun. What
+# absorbs light is the WATER the ray crosses, so the path is clipped at the surface plane: any pixel
+# above WaterZ contributes only (WaterZ - CamZ) / D.z of water. (The general case also handles a
+# camera above the plane, which the pawns never blend in, but a coach / rig camera might.)
+_UW_PATH_HLSL = r"""
+float dist = length(V);
+float3 D = V / max(dist, 0.001);
+float pz = CamZ + V.z;
+float path = dist;
+if (CamZ <= WaterZ) {
+    if (pz > WaterZ && D.z > 0.0001) { path = min(dist, (WaterZ - CamZ) / D.z); }
+} else {
+    path = (pz < WaterZ && D.z < -0.0001) ? max(0.0, dist - (CamZ - WaterZ) / -D.z) : 0.0;
+}
+return max(path, 0.0);
+"""
+
+# Beer-Lambert per channel + single-scattering in-scatter. Pure water absorbs red roughly ten times
+# faster than blue, so near things keep their colour (skin, an orange vest, the yellow court lines)
+# and lose red first with distance, while the in-scattered light that replaces them is brighter
+# looking up toward the surface than down into the deep, and brighter again looking toward the
+# (refracted) sun - the forward-scattering lobe that makes open water glow up-sun.
+_UW_FOG_HLSL = r"""
+float dist = max(length(V), 0.001);
+float3 D = V / dist;
+float3 T = exp(-Path / max(AbsorbDistance, 1.0));
+float up = saturate(D.z * 0.5 + 0.5);
+float3 inscatter = lerp(FogDeep, FogUp, pow(up, GradientPower));
+float sd = saturate(dot(D, normalize(SunDirWater)));
+inscatter *= 1.0 + SunGlow * pow(sd, SunGlowPower);
+float3 lit = Scene * Tint + Caustic * exp(-dist / CausticFade);
+return lit * T + inscatter * (1.0 - T) + Shafts;
+"""
+
+# Light shafts. March the in-water part of the view ray; at each sample, follow the refracted sun ray
+# back up to the surface and read the (blurred, animated) caustic pattern there. Every sample on a
+# line parallel to the sun maps to the same surface point, so the pattern is smeared into shafts
+# along the sun direction by construction - this is the standard single-scattering god-ray
+# integral, with the surface's caustic focusing as the light cookie. A high mip keeps it soft, so a
+# fixed (unjittered) sample pattern does not band; it fades with depth below the surface and with
+# distance from the eye.
+_UW_SHAFT_HLSL = r"""
+float dist = length(V);
+float3 D = V / max(dist, 0.001);
+float3 S = normalize(SunDirWater);
+float L = min(Path, ShaftMaxDistance);
+float acc = 0.0;
+const int N = 16;
+[loop] for (int i = 0; i < N; ++i)
+{
+    float s = (i + 0.5) / N * L;
+    float3 P = float3(0, 0, CamZ) + D * s;          // XY relative to the camera
+    float h = max(WaterZ - P.z, 0.0);               // depth of the sample below the surface
+    float2 q = CamXY + P.xy + S.xy * (h / max(S.z, 0.25));
+    float c1 = Tex.SampleLevel(TexSampler, q * ShaftScale + Time * float2(0.021, 0.013), ShaftMip).r;
+    float c2 = Tex.SampleLevel(TexSampler, q * ShaftScale * 0.71 + Time * float2(-0.017, 0.019), ShaftMip).r;
+    float c = saturate(c1 * c2 * 2.2 - 0.12);
+    acc += c * exp(-h / ShaftDepthFade) * exp(-s / ShaftFade);
+}
+acc *= L / (N * 100.0);                             // per metre of water crossed
+float phase = 0.35 + 0.65 * pow(saturate(dot(D, S)), 3.0);
+return ShaftColor * (acc * phase * ShaftStrength);
+"""
+
+
+def custom_node(mat, x, y, code, inputs, out_type="CMOT_FLOAT3", desc="Custom"):
+    """A MaterialExpressionCustom with named inputs; returns the node. `inputs` is a list of names,
+    wired afterwards with connect(src, out, node, name)."""
+    n = node(mat, unreal.MaterialExpressionCustom, x, y)
+    n.set_editor_property("code", code)
+    n.set_editor_property("output_type", getattr(unreal.CustomMaterialOutputType, out_type))
+    n.set_editor_property("description", desc)
+    ins = []
+    for name in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", name)
+        ins.append(ci)
+    n.set_editor_property("inputs", ins)
+    return n
+
+
 def build_underwater_pp(tex):
-    """tint + depth fog + animated caustics on up-facing surfaces below the waterline"""
+    """The water column seen from under the surface: per-channel absorption over the in-water path,
+    directional in-scatter, caustics on up-facing surfaces and (desktop) light shafts.
+
+    Applied After Tonemapping on the pawn / coach / rig cameras whenever the lens is under the plane
+    (see ASnorkelerCharacter::ConfigureCameraPostProcess). See the _UW_*_HLSL notes above for the
+    maths. Every tunable is a parameter:
+      Tint            residual colour of the first metre (was a strong cyan multiply on everything)
+      AbsorbDistance  per-channel 1/e distance in cm (red goes first)
+      FogUp/FogDeep   in-scattered colour looking at the surface / into the deep, GradientPower between
+      SunGlow(Power)  forward-scattering lobe toward SunDirWater (the sun refracted into the water)
+      CausticStrength / CausticFade   floor caustics
+      Shaft*          light shafts (desktop only; ES3.1 gets none)
+    """
     mat = new_material("PP_Underwater")
     mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
     set_blendable_location(mat, True)
 
     scene = node(mat, unreal.MaterialExpressionSceneTexture, -1400, -200,
                  scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
-    depth = node(mat, unreal.MaterialExpressionSceneDepth, -1400, 200)
-
-    # --- fog factor: saturate(depth / FogDistance) with a soft power curve
-    fogdist = node(mat, unreal.MaterialExpressionScalarParameter, -1250, 300, parameter_name="FogDistance", default_value=2600.0)
-    div = node(mat, unreal.MaterialExpressionDivide, -1100, 200)
-    connect(depth, "", div, "A")
-    connect(fogdist, "", div, "B")
-    sat = node(mat, unreal.MaterialExpressionSaturate, -950, 200)
-    connect(div, "", sat, "Input")
-    fogpow = node(mat, unreal.MaterialExpressionPower, -800, 200, const_exponent=0.8)
-    connect(sat, "", fogpow, "Base")
-
-    # --- tinted scene colour
-    tint = node(mat, unreal.MaterialExpressionVectorParameter, -1250, -350, parameter_name="Tint",
-                default_value=unreal.LinearColor(0.70, 0.88, 1.0, 1.0))
-    # SceneTexture.Color is float4; VectorParameter's default pin is float3 (RGB). Mask to RGB first or the
-    # multiply fails to compile ("Arithmetic between types float4 and float3 are undefined").
+    # SceneTexture.Color is float4; mask to RGB before any float3 maths.
     scene_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1250, -200, r=True, g=True, b=True, a=False)
     connect(scene, "Color", scene_rgb, "Input")
-    tinted = node(mat, unreal.MaterialExpressionMultiply, -1100, -250)
-    connect(scene_rgb, "", tinted, "A")
-    connect(tint, "", tinted, "B")
+
+    # --- view ray: V = pixel world position (reconstructed from scene depth) - camera position.
+    # The subtraction happens in a graph node so large-world-coordinate types are resolved before
+    # anything reaches HLSL; the Custom nodes only ever see camera-relative float3s.
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1400, 600)
+    campos = node(mat, unreal.MaterialExpressionCameraPositionWS, -1400, 450)
+    vray = node(mat, unreal.MaterialExpressionSubtract, -1250, 500)
+    connect(wpos, "", vray, "A")
+    connect(campos, "", vray, "B")
+    camz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 380, r=False, g=False, b=True, a=False)
+    connect(campos, "", camz, "Input")
+    camxy = node(mat, unreal.MaterialExpressionComponentMask, -1250, 300, r=True, g=True, b=False, a=False)
+    connect(campos, "", camxy, "Input")
+    waterz = node(mat, unreal.MaterialExpressionScalarParameter, -1250, 1150, parameter_name="WaterZ", default_value=WATER_Z)
+
+    path = custom_node(mat, -1050, 450, _UW_PATH_HLSL, ["V", "CamZ", "WaterZ"], "CMOT_FLOAT1", "InWaterPath")
+    connect(vray, "", path, "V")
+    connect(camz, "", path, "CamZ")
+    connect(waterz, "", path, "WaterZ")
+
+    tint = node(mat, unreal.MaterialExpressionVectorParameter, -1250, -350, parameter_name="Tint",
+                default_value=unreal.LinearColor(0.93, 0.98, 1.0, 1.0))
 
     # --- caustics: two panned samples of the caustic texture on world XY, masked to up-facing pixels below the water
-    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1400, 600)
-    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1250, 600, r=True, g=True, b=False, a=False)
+    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1250, 700, r=True, g=True, b=False, a=False)
     connect(wpos, "", wxy, "Input")
-    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1100, 560, const_b=1.0 / 260.0)
-    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1100, 700, const_b=1.0 / 190.0)
+    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1100, 660, const_b=1.0 / 260.0)
+    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1100, 800, const_b=1.0 / 190.0)
     connect(wxy, "", uv1, "A")
     connect(wxy, "", uv2, "A")
-    pan1 = node(mat, unreal.MaterialExpressionPanner, -950, 560, speed_x=0.035, speed_y=0.02)
-    pan2 = node(mat, unreal.MaterialExpressionPanner, -950, 700, speed_x=-0.025, speed_y=0.03)
+    pan1 = node(mat, unreal.MaterialExpressionPanner, -950, 660, speed_x=0.035, speed_y=0.02)
+    pan2 = node(mat, unreal.MaterialExpressionPanner, -950, 800, speed_x=-0.025, speed_y=0.03)
     connect(uv1, "", pan1, "Coordinate")
     connect(uv2, "", pan2, "Coordinate")
-    c1 = node(mat, unreal.MaterialExpressionTextureSample, -800, 560, texture=tex["caustics"])
-    c2 = node(mat, unreal.MaterialExpressionTextureSample, -800, 700, texture=tex["caustics"])
+    c1 = node(mat, unreal.MaterialExpressionTextureSample, -800, 660, texture=tex["caustics"])
+    c2 = node(mat, unreal.MaterialExpressionTextureSample, -800, 800, texture=tex["caustics"])
     for c in (c1, c2):
         c.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     connect(pan1, "", c1, "UVs")
     connect(pan2, "", c2, "UVs")
-    cmul = node(mat, unreal.MaterialExpressionMultiply, -650, 620)
+    cmul = node(mat, unreal.MaterialExpressionMultiply, -650, 720)
     connect(c1, "R", cmul, "A")
     connect(c2, "R", cmul, "B")
-    strength = node(mat, unreal.MaterialExpressionScalarParameter, -650, 760, parameter_name="CausticStrength", default_value=0.9)
-    cstr = node(mat, unreal.MaterialExpressionMultiply, -500, 620)
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -650, 860, parameter_name="CausticStrength", default_value=1.1)
+    cstr = node(mat, unreal.MaterialExpressionMultiply, -500, 720)
     connect(cmul, "", cstr, "A")
     connect(strength, "", cstr, "B")
 
@@ -701,7 +802,6 @@ def build_underwater_pp(tex):
     # below-water mask: saturate((WaterZ - worldZ) / 60)
     wz = node(mat, unreal.MaterialExpressionComponentMask, -1250, 1050, r=False, g=False, b=True, a=False)
     connect(wpos, "", wz, "Input")
-    waterz = node(mat, unreal.MaterialExpressionScalarParameter, -1250, 1150, parameter_name="WaterZ", default_value=WATER_Z)
     sub = node(mat, unreal.MaterialExpressionSubtract, -1100, 1080)
     connect(waterz, "", sub, "A")
     connect(wz, "", sub, "B")
@@ -712,31 +812,69 @@ def build_underwater_pp(tex):
     mask = node(mat, unreal.MaterialExpressionMultiply, -650, 950)
     connect(nzs, "", mask, "A")
     connect(below, "", mask, "B")
-    # fade caustics with distance (they're a near-field effect)
-    om = node(mat, unreal.MaterialExpressionOneMinus, -650, 250)
-    connect(fogpow, "", om, "Input")
-    mask2 = node(mat, unreal.MaterialExpressionMultiply, -500, 850)
-    connect(mask, "", mask2, "A")
-    connect(om, "", mask2, "B")
-    caus = node(mat, unreal.MaterialExpressionMultiply, -350, 700)
+    caus = node(mat, unreal.MaterialExpressionMultiply, -350, 800)
     connect(cstr, "", caus, "A")
-    connect(mask2, "", caus, "B")
+    connect(mask, "", caus, "B")
     # caustic light is modulated by the scene colour so it looks like light on the surface, not paint
-    caus_col = node(mat, unreal.MaterialExpressionMultiply, -200, 500)
+    caus_col = node(mat, unreal.MaterialExpressionMultiply, -200, 700)
     connect(caus, "", caus_col, "A")
-    connect(tinted, "", caus_col, "B")
-    lit = node(mat, unreal.MaterialExpressionAdd, -50, 0)
-    connect(tinted, "", lit, "A")
-    connect(caus_col, "", lit, "B")
+    connect(scene_rgb, "", caus_col, "B")
 
-    # --- fog blend
-    fogcol = node(mat, unreal.MaterialExpressionVectorParameter, -200, 300, parameter_name="FogColor",
-                  default_value=unreal.LinearColor(0.09, 0.36, 0.52, 1.0))
-    lerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 150, 100)
-    connect(lit, "", lerp, "A")
-    connect(fogcol, "", lerp, "B")
-    connect(fogpow, "", lerp, "Alpha")
-    connect_prop(lerp, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # --- the sun under water: SunDir of M_Water (pitch -48, yaw 35: 48 deg elevation) refracted by
+    # Snell (sin 42 / 1.333 -> 30 deg off vertical), pointing TOWARD the sun.
+    sundirw = node(mat, unreal.MaterialExpressionVectorParameter, -500, 1250, parameter_name="SunDirWater",
+                   default_value=unreal.LinearColor(-0.411, -0.288, 0.865, 1))
+    sundir3 = node(mat, unreal.MaterialExpressionComponentMask, -350, 1250, r=True, g=True, b=True, a=False)
+    connect(sundirw, "", sundir3, "Input")
+
+    # --- light shafts (desktop only)
+    caus_tex = node(mat, unreal.MaterialExpressionTextureObject, -500, 1400, texture=tex["caustics"])
+    ttime = node(mat, unreal.MaterialExpressionTime, -500, 1500)
+    shafts = custom_node(mat, -200, 1300, _UW_SHAFT_HLSL,
+                         ["V", "Path", "CamZ", "CamXY", "WaterZ", "SunDirWater", "Tex", "Time", "ShaftScale",
+                          "ShaftMip", "ShaftMaxDistance", "ShaftFade", "ShaftDepthFade", "ShaftStrength", "ShaftColor"],
+                         "CMOT_FLOAT3", "LightShafts")
+    for name, default in [("ShaftScale", 1.0 / 420.0), ("ShaftMip", 3.0), ("ShaftMaxDistance", 1800.0),
+                          ("ShaftFade", 1100.0), ("ShaftDepthFade", 260.0), ("ShaftStrength", 0.30)]:
+        p = node(mat, unreal.MaterialExpressionScalarParameter, -500, 1600 + len(name), parameter_name=name,
+                 default_value=default)
+        connect(p, "", shafts, name)
+    shaftcol = node(mat, unreal.MaterialExpressionVectorParameter, -500, 1900, parameter_name="ShaftColor",
+                    default_value=unreal.LinearColor(0.70, 0.93, 1.0, 1))
+    shaftcol3 = node(mat, unreal.MaterialExpressionComponentMask, -350, 1900, r=True, g=True, b=True, a=False)
+    connect(shaftcol, "", shaftcol3, "Input")
+    connect(shaftcol3, "", shafts, "ShaftColor")
+    for src, pin in [(vray, "V"), (path, "Path"), (camz, "CamZ"), (camxy, "CamXY"), (waterz, "WaterZ"),
+                     (sundir3, "SunDirWater"), (caus_tex, "Tex"), (ttime, "Time")]:
+        connect(src, "", shafts, pin)
+    # MOBILE: a 16-tap loop per pixel over the whole screen is exactly the kind of cost a phone GPU
+    # cannot pay; ES3.1 gets no shafts (the switch compiles the branch out).
+    no_shafts = node(mat, unreal.MaterialExpressionConstant3Vector, -200, 1500, constant=unreal.LinearColor(0, 0, 0, 1))
+    shafts_sw = mobile_switch(mat, 0, 1300, shafts, no_shafts, "PP_Underwater light shafts")
+
+    # --- water column: absorption + in-scatter over the in-water path
+    fog = custom_node(mat, 150, 0, _UW_FOG_HLSL,
+                      ["Scene", "Tint", "Caustic", "V", "Path", "AbsorbDistance", "FogUp", "FogDeep", "GradientPower",
+                       "SunDirWater", "SunGlow", "SunGlowPower", "CausticFade", "Shafts"],
+                      "CMOT_FLOAT3", "WaterColumn")
+    tint3 = node(mat, unreal.MaterialExpressionComponentMask, -1100, -350, r=True, g=True, b=True, a=False)
+    connect(tint, "", tint3, "Input")
+    for pname, col in [("AbsorbDistance", (600.0, 1800.0, 2700.0)),
+                       ("FogUp", (0.24, 0.62, 0.74)),
+                       ("FogDeep", (0.02, 0.17, 0.28))]:
+        v = node(mat, unreal.MaterialExpressionVectorParameter, -200, 200 + 120 * len(pname), parameter_name=pname,
+                 default_value=unreal.LinearColor(col[0], col[1], col[2], 1))
+        m3 = node(mat, unreal.MaterialExpressionComponentMask, -50, 200 + 120 * len(pname), r=True, g=True, b=True, a=False)
+        connect(v, "", m3, "Input")
+        connect(m3, "", fog, pname)
+    for pname, default in [("GradientPower", 1.3), ("SunGlow", 0.9), ("SunGlowPower", 6.0), ("CausticFade", 1400.0)]:
+        p = node(mat, unreal.MaterialExpressionScalarParameter, -50, 700 + 10 * len(pname), parameter_name=pname,
+                 default_value=default)
+        connect(p, "", fog, pname)
+    for src, pin in [(scene_rgb, "Scene"), (tint3, "Tint"), (caus_col, "Caustic"), (vray, "V"), (path, "Path"),
+                     (sundir3, "SunDirWater"), (shafts_sw, "Shafts")]:
+        connect(src, "", fog, pin)
+    connect_prop(fog, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat, instanced=False)
     return mat
 
@@ -973,32 +1111,106 @@ def build_water_material(tex):
     emis_front = mobile_switch(mat, 1540, 1250, emis_front_desktop, skyfres, "M_Water sun glitter")
 
     # ----------------------------------------------------------------- back face: TIR + Snell window
-    # window = pow(c, SnellPower): 1 straight up, ~0.2 at the 48.6 deg critical angle, 0 at grazing.
-    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=4.0)
-    window = node(mat, unreal.MaterialExpressionPower, 820, 1700, const_exponent=4.0)
-    connect(cview, "", window, "Base")
-    connect(snellp, "", window, "Exp")
+    # From below, light from the whole sky is squeezed into a cone of half-angle 48.6 deg (the
+    # critical angle): inside it you look OUT through the surface, outside it the surface is a
+    # total-internal-reflection mirror. c is cos(angle from the local wave normal), so the window is
+    # c > cos(48.6) = 0.66 - a hard rim that the ripple normal wobbles, which is what makes the
+    # window read as a shimmering disc instead of a vague bright patch. Inside the rim a little
+    # SnellColor lifts the (see-through) sky; outside it the TIR colour takes over.
+    snelle = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1640, parameter_name="SnellEdge", default_value=0.64)
+    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.06)
+    wsub = node(mat, unreal.MaterialExpressionSubtract, 680, 1680)
+    connect(cview, "", wsub, "A")
+    connect(snelle, "", wsub, "B")
+    wdiv = node(mat, unreal.MaterialExpressionDivide, 760, 1680)
+    connect(wsub, "", wdiv, "A")
+    connect(snells, "", wdiv, "B")
+    wmask = node(mat, unreal.MaterialExpressionSaturate, 840, 1680)
+    connect(wdiv, "", wmask, "Input")
+    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=1.5)
+    wshape = node(mat, unreal.MaterialExpressionPower, 820, 1780, const_exponent=1.5)
+    connect(cview, "", wshape, "Base")
+    connect(snellp, "", wshape, "Exp")
+    window = node(mat, unreal.MaterialExpressionMultiply, 960, 1740)
+    connect(wmask, "", window, "A")
+    connect(wshape, "", window, "B")
+    notwin = node(mat, unreal.MaterialExpressionOneMinus, 960, 1860)
+    connect(wmask, "", notwin, "Input")
     tircol = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1950, parameter_name="TirColor",
                   default_value=unreal.LinearColor(0.55, 0.78, 0.80, 1))
     tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 2070, parameter_name="TirStrength", default_value=1.6)
     tirf = node(mat, unreal.MaterialExpressionMultiply, 980, 1950)
     connect(tircol, "", tirf, "A")
     connect(graze, "", tirf, "B")
-    tirt = node(mat, unreal.MaterialExpressionMultiply, 1120, 1950)
-    connect(tirf, "", tirt, "A")
-    connect(tirstr, "", tirt, "B")
-    snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1700, parameter_name="SnellColor",
+    tirt0 = node(mat, unreal.MaterialExpressionMultiply, 1120, 1950)
+    connect(tirf, "", tirt0, "A")
+    connect(tirstr, "", tirt0, "B")
+    # a soft floor under the TIR so the mirror still reads just outside the rim, where graze is small
+    tirfloor = node(mat, unreal.MaterialExpressionScalarParameter, 1120, 2070, parameter_name="TirRimFloor", default_value=0.35)
+    tirrim = node(mat, unreal.MaterialExpressionMultiply, 1260, 2070)
+    connect(tircol, "", tirrim, "A")
+    connect(tirfloor, "", tirrim, "B")
+    tirmax = node(mat, unreal.MaterialExpressionMax, 1260, 1950)
+    connect(tirt0, "", tirmax, "A")
+    connect(tirrim, "", tirmax, "B")
+    tirt = node(mat, unreal.MaterialExpressionMultiply, 1330, 1950)
+    connect(tirmax, "", tirt, "A")
+    connect(notwin, "", tirt, "B")
+    snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1600, parameter_name="SnellColor",
                     default_value=unreal.LinearColor(0.62, 0.82, 0.98, 1))
-    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=2.4)
+    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=1.6)
     snellm = node(mat, unreal.MaterialExpressionMultiply, 1120, 1700)
     connect(window, "", snellm, "A")
     connect(snellcol, "", snellm, "B")
     snellt = node(mat, unreal.MaterialExpressionMultiply, 1260, 1700)
     connect(snellm, "", snellt, "A")
     connect(snellstr, "", snellt, "B")
-    emis_back = node(mat, unreal.MaterialExpressionAdd, 1400, 1820)
-    connect(tirt, "", emis_back, "A")
-    connect(snellt, "", emis_back, "B")
+    # the sun seen from under water: a hot, ripple-shaken blob along SunDirWater (the sun direction
+    # refracted into the water, pointing up at it). D = -CameraVector is the view ray; the ripple
+    # slope (N - up) jiggles it so the blob breaks into sparkles as the surface moves.
+    sunw = node(mat, unreal.MaterialExpressionVectorParameter, 540, 2200, parameter_name="SunDirWater",
+                default_value=unreal.LinearColor(-0.411, -0.288, 0.865, 1))
+    sunw3 = node(mat, unreal.MaterialExpressionComponentMask, 680, 2200, r=True, g=True, b=True, a=False)
+    connect(sunw, "", sunw3, "Input")
+    sunwn = node(mat, unreal.MaterialExpressionNormalize, 800, 2200)
+    connect(sunw3, "", sunwn, "VectorInput")
+    viewd = node(mat, unreal.MaterialExpressionMultiply, 540, 2320, const_b=-1.0)
+    connect(camv, "", viewd, "A")
+    upv = node(mat, unreal.MaterialExpressionConstant3Vector, 540, 2440, constant=unreal.LinearColor(0, 0, 1, 1))
+    slope = node(mat, unreal.MaterialExpressionSubtract, 680, 2420)
+    connect(nnorm, "", slope, "A")
+    connect(upv, "", slope, "B")
+    wob = node(mat, unreal.MaterialExpressionScalarParameter, 680, 2540, parameter_name="SunUnderWobble", default_value=1.5)
+    slopew = node(mat, unreal.MaterialExpressionMultiply, 800, 2440)
+    connect(slope, "", slopew, "A")
+    connect(wob, "", slopew, "B")
+    dpert = node(mat, unreal.MaterialExpressionAdd, 920, 2340)
+    connect(viewd, "", dpert, "A")
+    connect(slopew, "", dpert, "B")
+    dpn = node(mat, unreal.MaterialExpressionNormalize, 1040, 2340)
+    connect(dpert, "", dpn, "VectorInput")
+    sdu = node(mat, unreal.MaterialExpressionDotProduct, 1160, 2260)
+    connect(dpn, "", sdu, "A")
+    connect(sunwn, "", sdu, "B")
+    sdus = node(mat, unreal.MaterialExpressionSaturate, 1280, 2260)
+    connect(sdu, "", sdus, "Input")
+    sush = node(mat, unreal.MaterialExpressionScalarParameter, 1280, 2380, parameter_name="SunUnderSharpness", default_value=180.0)
+    supow = node(mat, unreal.MaterialExpressionPower, 1400, 2260, const_exponent=180.0)
+    connect(sdus, "", supow, "Base")
+    connect(sush, "", supow, "Exp")
+    sustr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 2380, parameter_name="SunUnderStrength", default_value=6.0)
+    sum1 = node(mat, unreal.MaterialExpressionMultiply, 1520, 2260)
+    connect(supow, "", sum1, "A")
+    connect(sustr, "", sum1, "B")
+    suncol_u = node(mat, unreal.MaterialExpressionMultiply, 1640, 2260)
+    connect(sum1, "", suncol_u, "A")
+    connect(suncol, "", suncol_u, "B")
+    emis_back0 = node(mat, unreal.MaterialExpressionAdd, 1400, 1820)
+    connect(tirt, "", emis_back0, "A")
+    connect(snellt, "", emis_back0, "B")
+    emis_back = node(mat, unreal.MaterialExpressionAdd, 1540, 1900)
+    connect(emis_back0, "", emis_back, "A")
+    connect(suncol_u, "", emis_back, "B")
 
     # --- back-face mask: TwoSidedSign is +1 on the front, -1 on the back
     tss = node(mat, unreal.MaterialExpressionTwoSidedSign, 1240, 450)
@@ -1066,10 +1278,11 @@ def build_water_material(tex):
 
     uopu = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 600, parameter_name="UnderOpacityUp", default_value=0.30)
     uopg = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 700, parameter_name="UnderOpacityGrazing", default_value=0.99)
+    # see-through (UnderOpacityUp) inside the Snell window, mirror (UnderOpacityGrazing) outside it
     opback = node(mat, unreal.MaterialExpressionLinearInterpolate, 1860, 650)
-    connect(uopu, "", opback, "A")
-    connect(uopg, "", opback, "B")
-    connect(graze, "", opback, "Alpha")
+    connect(uopg, "", opback, "A")
+    connect(uopu, "", opback, "B")
+    connect(wmask, "", opback, "Alpha")
 
     opac = node(mat, unreal.MaterialExpressionLinearInterpolate, 2140, 300)
     connect(opfront, "", opac, "A")
