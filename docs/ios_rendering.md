@@ -290,16 +290,22 @@ it renders as the default checker on an ISM in a cooked mobile build. `PP_Underw
 pass `instanced=False` — neither is ever instanced, and each usage flag is another shader
 permutation to compile and ship.
 
-**`M_Water`** keeps the desktop graph bit-identical and adds a mobile branch in two places, through
-a `mobile_switch()` helper:
+**`M_Water`**'s front face has two graphs behind `mobile_switch()` helpers (emissive, base colour
+and opacity each switch):
 
-* the **sun glitter** term (`dot` + `saturate` + `pow(…, 300)` + 3 multiplies) is dropped on ES3.1;
-  the emissive sky gradient carries the look on its own.
-* the **long murk `DepthFade`** (`MurkDistance` 900, folded in as `opacity += (1-opacity)*murk`) is
-  dropped on ES3.1, leaving the shaped view falloff. A `DepthFade` is a scene-depth read inside a
-  translucent pass; on a tile-based deferred GPU that forces a depth resolve, and this plane fills
-  the whole viewport whenever the camera is under the surface. The **short** base-colour
-  `DepthFade(250)` stays — it is what makes the shallow/deep tint, and one read is affordable.
+* **desktop**: fresnel + clarity — Schlick `F` on the rippled facet, `T = exp(-(SceneDepth -
+  PixelDepth) / ClarityDistance)`, opacity `1 - (1-F) T`, sky and sun glitter weighted by `F`
+  (see `build_water_material`).
+* **ES3.1**: the older cheap front face, unchanged — the shaped view falloff for opacity, the
+  emissive sky gradient weighted by `graze`, **no sun glitter** (`dot` + `saturate` + `pow(…, 300)`
+  + 3 multiplies), and **no second scene-depth read**: a depth read inside a translucent pass forces
+  a depth resolve on a tile-based deferred GPU, and this plane fills the whole viewport whenever the
+  camera is under the surface. The **short** base-colour `DepthFade(250)` stays — it is what makes
+  the shallow/deep tint, and one read is affordable.
+
+**`M_CausticLight`** (the sun's light function, pool caustics on desktop) is a constant 1 on ES3.1,
+and `PP_Underwater` keeps its screen-space caustics there instead (on desktop that term is switched
+off, since the light function already put them in the scene colour).
 
 It also now sets `used_with_static_lighting = False` (the plane never takes part in a lightmap bake
 over a fully dynamic scene, and the flag is a whole extra permutation). `blend_mode` is unchanged at
