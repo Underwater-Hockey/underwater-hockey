@@ -1,6 +1,7 @@
 #include "SnorkelerPlayerController.h"
 #include "PoolSnorkeler.h"
 #include "SnorkelerCharacter.h"
+#include "UwhRefDeskGameMode.h"
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -277,6 +278,10 @@ void ASnorkelerPlayerController::UpdateLayout()
 	FSnorkelerTouchButtonState& ViewButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::View)];
 	ViewButton.Radius = ViewR;
 	ViewButton.Centre = FVector2D(SizeX - Safe.Right - ViewR, Safe.Top + ViewR);
+
+	FSnorkelerTouchButtonState& RefButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Ref)];
+	RefButton.Radius = ViewR;
+	RefButton.Centre = FVector2D(Safe.Left + ViewR, Safe.Top + ViewR);
 }
 
 // ---------------------------------------------------------------------------
@@ -396,6 +401,7 @@ void ASnorkelerPlayerController::ReleaseAllTouches()
 	bSprintLatched = false;
 	bStickButtonHeld = false;
 	bViewInjectedThisPress = false;
+	bRefHandledThisPress = false;
 	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
 	{
 		Button.bPressed = false;
@@ -446,6 +452,7 @@ void ASnorkelerPlayerController::InjectTouchInput()
 
 	bool bStickButtonDown = false;
 	bool bViewDown = false;
+	bool bRefDown = false;
 
 	for (FSnorkelerTouchButtonState& Button : TouchState.Buttons)
 	{
@@ -542,6 +549,9 @@ void ASnorkelerPlayerController::InjectTouchInput()
 			case ESnorkelerTouchButton::View:
 				bViewDown = true;
 				break;
+			case ESnorkelerTouchButton::Ref:
+				bRefDown = true;
+				break;
 			default:
 				break;
 			}
@@ -566,6 +576,15 @@ void ASnorkelerPlayerController::InjectTouchInput()
 	{
 		bViewInjectedThisPress = false;
 	}
+
+	// REF leaves the match for the Ref Desk (it reopens the level, so nothing after this matters).
+	if (bRefDown && !bRefHandledThisPress)
+	{
+		bRefHandledThisPress = true;
+		AUwhRefDeskGameMode::OpenRefDesk(this);
+		return;
+	}
+	if (!bRefDown) { bRefHandledThisPress = false; }
 
 	// Flick arc: how far through FlickHoldTime the STICK button is. Clocked here rather than read off
 	// the pawn because the pawn only knows it is primed once it already is - the point of the arc is

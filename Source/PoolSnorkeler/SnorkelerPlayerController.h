@@ -29,6 +29,7 @@ enum class ESnorkelerTouchButton : uint8
 	Rise    UMETA(DisplayName = "RISE (hold to ascend)"),
 	Stick   UMETA(DisplayName = "STICK (tap = bump, hold = flick)"),
 	View    UMETA(DisplayName = "VIEW (first / third person)"),
+	Ref     UMETA(DisplayName = "REF (open the Ref Desk)"),
 	Count   UMETA(Hidden),
 };
 
@@ -135,7 +136,8 @@ struct FSnorkelerTouchPoint
  *   - the rest: a free look drag -> IA_Look;
  *   - up the right edge, bottom to top: DIVE (IA_Descend, held), RISE (IA_Ascend, held) and a large
  *     STICK button (IA_Stick - tap bumps, hold past FlickHoldTime and release flicks);
- *   - small VIEW button top-right (IA_ToggleView).
+ *   - small VIEW button top-right (IA_ToggleView);
+ *   - small REF button top-left: opens the Ref Desk, the officiating mode (docs/tournament_manager.md).
  *
  * All four buttons, the stick and the look can be held at once (MaxTouchPoints fingers).
  */
@@ -189,7 +191,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonRadius = 46.f;
 	/** Radius of the big STICK button, reference px. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float StickButtonRadius = 62.f;
-	/** Radius of the small VIEW button, top-right, reference px. */
+	/** Radius of the small VIEW button, top-right, reference px (the REF button top-left too). */
 	UPROPERTY(EditAnywhere, Category = "Touch") float ViewButtonRadius = 28.f;
 	/** Gap between stacked buttons, reference px. */
 	UPROPERTY(EditAnywhere, Category = "Touch") float ButtonSpacing = 22.f;
@@ -243,6 +245,8 @@ protected:
 	/** The VIEW button is bound to ETriggerEvent::Started only, so it is injected for exactly one
 	    frame per press - a long hold must not toggle the camera twice. */
 	bool bViewInjectedThisPress = false;
+	/** REF opens the Ref Desk once per press. */
+	bool bRefHandledThisPress = false;
 
 	/** Viewport size the current layout was built for. */
 	int32 LayoutViewportX = 0;

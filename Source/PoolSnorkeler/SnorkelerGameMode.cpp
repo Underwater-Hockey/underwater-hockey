@@ -8,6 +8,7 @@
 #include "SnorkelerMovementComponent.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
+#include "UwhRefDeskGameMode.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -843,6 +844,11 @@ void ASnorkelerGameMode::ResetAfterGoal()
 	ResetPuckToCentre();
 	ResetPlayerToOwnWall();
 	ResetOpponentToOwnWall();
+}
+
+void ASnorkelerGameMode::RefDesk()
+{
+	AUwhRefDeskGameMode::OpenRefDesk(this);
 }
 
 void ASnorkelerGameMode::ResetMatch()

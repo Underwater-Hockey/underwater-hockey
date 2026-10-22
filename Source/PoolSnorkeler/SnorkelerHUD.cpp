@@ -36,6 +36,7 @@ namespace
 		case ESnorkelerTouchButton::Rise:  return TEXT("RISE");
 		case ESnorkelerTouchButton::Stick: return TEXT("STICK");
 		case ESnorkelerTouchButton::View:  return TEXT("VIEW");
+		case ESnorkelerTouchButton::Ref:   return TEXT("REF");
 		default:                           return TEXT("");
 		}
 	}
@@ -448,7 +449,7 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State, UFont* 
 		}
 
 		DrawCentredText(FString(SnorkelerHudTouchButtonLabel(Button.Button)), Button.Centre, InFont,
-			(Button.Button == ESnorkelerTouchButton::View) ? LabelScale * 0.8f : LabelScale,
+			(Button.Button == ESnorkelerTouchButton::View || Button.Button == ESnorkelerTouchButton::Ref) ? LabelScale * 0.8f : LabelScale,
 			Tint(TouchLabelColor, bLit ? 1.f : FMath::Max(BaseAlpha * 2.2f, 0.55f)));
 	}
 }

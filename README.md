@@ -55,6 +55,18 @@ their own spot after a goal. You can also add and remove them live from the cons
 Bots on the same side are told apart by their caps: the first wears the plain team colour and the
 rest are stepped toward grey (dark grey for Black, light grey for White).
 
+## Ref Desk (officiating a real match)
+
+The app doubles as a deck official's tool for real underwater-hockey games: **REF** (top-left on the
+phone's touch overlay) or `RefDesk` in the console opens the **Ref Desk**. It covers the game clock
+with CMAS stop time, score with cap numbers, a penalty box with countdowns (time starts at IN BOX
+and runs with the game clock), team and referee time-outs, penalty shots, half time, overtime and
+sudden death, undo and corrections, fixtures, teams, rosters, standings, and a match report you can
+copy or save to the Files app. Each important event (half time, a served penalty, the last minute,
+a time-out ending) gets its own haptic pattern, a screen flash and a banner. A match survives the
+app being closed: the clock catches up when it reopens. EXIT TO GAME returns to the pool. Full
+description, rules basis and screens: `docs/tournament_manager.md`.
+
 ## Breath
 
 You only have as much air as you took down with you. The bar bottom-left is your breath: it drains
