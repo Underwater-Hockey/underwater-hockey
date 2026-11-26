@@ -256,9 +256,15 @@ function Cmd-Dist {
 function Cmd-Install {
     $adb = Find-Adb
     if (-not $adb) { Die "adb not found. Install Android Studio and run SetupAndroid.bat." }
-    $apk = Newest-Output "*.apk"
+    # The build makes one .apk per CPU type (arm64 for phones, x64 for the emulator). Installing the
+    # wrong one starts and crashes immediately, so pick by the connected device's ABI.
+    $abi = (& $adb shell getprop ro.product.cpu.abi 2>$null | Out-String).Trim()
+    if (-not $abi) { Die "No phone or emulator found. Run '.\Scripts\win_build_android.ps1 devices' first." }
+    $pattern = if ($abi -like "x86_64*") { "*-x64_universal.apk" } elseif ($abi -like "arm64*") { "*-arm64_universal.apk" } else { "*.apk" }
+    $apk = Newest-Output $pattern
+    if (-not $apk) { $apk = Newest-Output "*.apk" }
     if (-not $apk) { Die "No .apk found. Build one first: .\Scripts\win_build_android.ps1 dev" }
-    Say "Installing $($apk.Name)"
+    Say "Installing $($apk.Name) for $abi"
     & $adb install -r "$($apk.FullName)"
     if ($LASTEXITCODE -ne 0) {
         Die ("adb install failed. If it says INSTALL_FAILED_UPDATE_INCOMPATIBLE, a build signed with a different`n" +
