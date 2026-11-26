@@ -270,6 +270,17 @@ function Cmd-Install {
         Die ("adb install failed. If it says INSTALL_FAILED_UPDATE_INCOMPATIBLE, a build signed with a different`n" +
              "    key is installed (e.g. the Play version). Remove it first:  adb uninstall $PACKAGE")
     }
+    # The Android Studio emulator's Vulkan driver (gfxstream) trips a VulkanRHI assertion at the first
+    # pipeline. On an x86_64 emulator, hand the game -OpenGL through UECommandLine.txt (Development
+    # builds read it) so it runs on OpenGL ES 3.1. On a phone, remove the file so Vulkan is used.
+    $cmdDir = "/sdcard/Android/data/$PACKAGE/files/UnrealGame/PoolSnorkeler"
+    if ($abi -like "x86_64*") {
+        & $adb shell "mkdir -p $cmdDir && echo '../../../PoolSnorkeler/PoolSnorkeler.uproject -OpenGL' > $cmdDir/UECommandLine.txt" | Out-Null
+        Info "Emulator: forcing OpenGL ES (Vulkan in the emulator is unreliable)"
+    } else {
+        & $adb shell "rm -f $cmdDir/UECommandLine.txt" 2>$null | Out-Null
+    }
+    & $adb shell am force-stop $PACKAGE | Out-Null
     & $adb shell monkey -p $PACKAGE -c android.intent.category.LAUNCHER 1 | Out-Null
     Say "Installed and launched. Four fingers on the screen opens the console in a Development build."
 }

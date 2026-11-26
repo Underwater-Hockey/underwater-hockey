@@ -105,8 +105,10 @@ The build includes x86_64, so it runs in Android Studio's emulator without a pho
 1. Android Studio → **More Actions → Virtual Device Manager → Create device**. Pick a phone
    (e.g. Pixel 8), then a system image with **x86_64** ABI and API 34 or newer, and finish.
 2. Start it (▶). In its settings (… → Settings → Advanced) set **OpenGL ES renderer** to
-   *Desktop native OpenGL* and **OpenGL ES API level** to *Renderer maximum*; the emulator's
-   Vulkan is unreliable, so the game falls back to ES 3.1 there.
+   *Desktop native OpenGL* and **OpenGL ES API level** to *Renderer maximum*. The emulator's
+   Vulkan driver crashes UE (`PSO->VulkanPipeline == 0` in `VulkanPipeline.cpp`), so `install`
+   writes `-OpenGL` into the app's `UECommandLine.txt` on an x86_64 device and the game runs on
+   ES 3.1 there. On a phone it removes that file, so Vulkan is used.
 3. Rotate the emulator to landscape, then `.\Scripts\win_build_android.ps1 install`.
 
 Mouse clicks act as single touches, so the floating stick and one button work but not both at
@@ -145,6 +147,7 @@ once. A plugged-in controller works. Frame rate in the emulator says nothing abo
 
 | Symptom | Fix |
 | --- | --- |
+| Crash at start in the emulator, logcat shows `PSO->VulkanPipeline == 0` | Emulator Vulkan bug. Re-run `install` (it forces OpenGL ES on x86_64) |
 | `check` says the toolchain is missing | Re-run `SetupAndroid.bat`, then open a new terminal |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` on `install` | A build signed with another key (e.g. from Play) is on the phone: `adb uninstall com.underwaterhockey.poolsnorkeler` |
 | Play: "You need to use a different version code" | Raise `StoreVersion` and rebuild |
