@@ -65,7 +65,30 @@ function Preflight-Common {
     if (-not (Test-Path $PROJECT)) { Die "Project not found: $PROJECT" }
 }
 
+function Resolve-AndroidEnv {
+    # SetupAndroid.bat normally sets these, but it can stop part-way. Fall back to the default
+    # Android Studio locations so a half-finished setup still builds. Set for this process only;
+    # UAT/UBT inherit them.
+    if (-not $env:ANDROID_HOME -and -not $env:ANDROID_SDK_ROOT) {
+        $sdk = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+        if (Test-Path $sdk) { $env:ANDROID_HOME = $sdk; Info "ANDROID_HOME not set; using $sdk" }
+    }
+    $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
+    if (-not $env:NDKROOT -and -not $env:NDK_ROOT -and $sdkRoot) {
+        $ndkDir = Join-Path $sdkRoot "ndk"
+        if (Test-Path $ndkDir) {
+            $ndk = Get-ChildItem $ndkDir -Directory | Sort-Object { [version]($_.Name -replace '[^0-9.].*$','') } -Descending -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($ndk) { $env:NDKROOT = $ndk.FullName; Info "NDKROOT not set; using $($ndk.FullName)" }
+        }
+    }
+    if (-not $env:JAVA_HOME) {
+        $jbr = "C:\Program Files\Android\Android Studio\jbr"
+        if (Test-Path $jbr) { $env:JAVA_HOME = $jbr; Info "JAVA_HOME not set; using $jbr" }
+    }
+}
+
 function Preflight-Toolchain {
+    Resolve-AndroidEnv
     $missing = @()
     if (-not $env:ANDROID_HOME -and -not $env:ANDROID_SDK_ROOT) { $missing += "ANDROID_HOME" }
     if (-not $env:NDKROOT -and -not $env:NDK_ROOT)              { $missing += "NDKROOT" }
@@ -77,6 +100,8 @@ function Preflight-Toolchain {
              "       and sets these variables:`n" +
              "         `"$UE_ROOT\Engine\Extras\Android\SetupAndroid.bat`"`n" +
              "    3. Open a NEW PowerShell window so the variables are picked up.`n" +
+             "    If NDKROOT is the only one missing, the NDK did not install: re-run SetupAndroid.bat, or tick`n" +
+             "    'NDK (Side by side)' in Android Studio > SDK Manager > SDK Tools.`n" +
              "    See docs/android_play_release.md, 'One-time setup'.")
     }
     Info "ANDROID_HOME = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT })"
