@@ -98,6 +98,20 @@ defaults (`OpponentBotCount` 1, `TeammateBotCount` 0, `RefereeCount` 3 today). D
 line-up you want players to start with before the first public release (same open item as
 `docs/ios_testflight.md` item 17).
 
+## Testing in the emulator
+
+The build includes x86_64, so it runs in Android Studio's emulator without a phone.
+
+1. Android Studio → **More Actions → Virtual Device Manager → Create device**. Pick a phone
+   (e.g. Pixel 8), then a system image with **x86_64** ABI and API 34 or newer, and finish.
+2. Start it (▶). In its settings (… → Settings → Advanced) set **OpenGL ES renderer** to
+   *Desktop native OpenGL* and **OpenGL ES API level** to *Renderer maximum*; the emulator's
+   Vulkan is unreliable, so the game falls back to ES 3.1 there.
+3. Rotate the emulator to landscape, then `.\Scripts\win_build_android.ps1 install`.
+
+Mouse clicks act as single touches, so the floating stick and one button work but not both at
+once. A plugged-in controller works. Frame rate in the emulator says nothing about a real phone.
+
 ## First release in Play Console
 
 1. **Create app**: name `PoolSnorkeler` (or another name from `store/google-play/listing.md`),
