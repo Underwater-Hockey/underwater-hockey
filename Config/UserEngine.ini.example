@@ -1,0 +1,17 @@
+; =====================================================================================
+; Config/UserEngine.ini.example - template for your LOCAL, UNCOMMITTED signing passwords
+; =====================================================================================
+; Copy this file to Config/UserEngine.ini (same folder, drop ".example") and fill in the two
+; passwords you chose when you ran keytool (docs/android_play_release.md, "Upload key").
+;
+; Config/UserEngine.ini is gitignored. Unreal reads it as the per-user layer on top of
+; DefaultEngine.ini and Config/Android/AndroidEngine.ini, so the build is signed without the
+; passwords ever being written to a committed file. This is the Unreal equivalent of Drift's
+; apps/drift/android/keystore.properties.
+;
+; Never type these into Project Settings > Platforms > Android > Distribution Signing: the editor
+; saves that page into Config/DefaultEngine.ini, which IS committed.
+
+[/Script/AndroidRuntimeSettings.AndroidRuntimeSettings]
+KeyStorePassword=<the store password you chose>
+KeyPassword=<the key password you chose>
