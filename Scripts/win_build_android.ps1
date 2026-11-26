@@ -175,8 +175,16 @@ function Run-BuildCookRun($clientConfig, [string[]]$extra) {
         "-archivedirectory=$ARCHIVE_DIR",
         "-pak", "-iostore",
         "-map=$MAP",
-        "-nocompileeditor", "-nop4", "-utf8output"
+        "-nop4", "-utf8output"
     ) + $extra
+    # The cook runs the project's editor build. Reuse it when it exists; on a fresh checkout (no
+    # Binaries\Win64\PoolSnorkelerEditor.target yet) let UAT compile it first.
+    $editorReceipt = Join-Path $PROJECT_ROOT "Binaries\Win64\PoolSnorkelerEditor.target"
+    if (Test-Path $editorReceipt) {
+        $uatArgs += "-nocompileeditor"
+    } else {
+        Info "No editor build found in Binaries\Win64; compiling PoolSnorkelerEditor before the cook."
+    }
     if ($env:EXTRA_UAT) { $uatArgs += $env:EXTRA_UAT.Split(" ") }
 
     & $RUNUAT @uatArgs
