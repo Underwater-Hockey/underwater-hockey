@@ -1479,7 +1479,10 @@ void ASnorkelerCharacter::ResolveBodyAssets()
 void ASnorkelerCharacter::FindPoolAndRegisterWater()
 {
 	if (!SnorkelerMovement) { return; }
-	for (TActorIterator<AOlympicPoolActor> It(GetWorld()); It; ++It)
+	// First pool in the level. Not a for-loop that returns on its first pass: Clang (Android/iOS)
+	// rejects that pattern under -Werror,-Wunreachable-code-loop-increment.
+	TActorIterator<AOlympicPoolActor> It(GetWorld());
+	if (It)
 	{
 		SnorkelerMovement->SetWaterBounds(It->GetWaterBounds());
 		UE_LOG(LogSnorkeler, Log, TEXT("Registered pool water bounds: %s"), *It->GetWaterBounds().ToString());

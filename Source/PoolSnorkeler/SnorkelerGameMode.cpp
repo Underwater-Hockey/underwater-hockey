@@ -118,12 +118,9 @@ bool ASnorkelerGameMode::SpawnOpponent()
 
 	// "Level ready" = the pool exists, because the pawn registers its water bounds off it in
 	// BeginPlay and without them it would spawn into a fall instead of a float.
-	bool bHasPool = false;
-	for (TActorIterator<AOlympicPoolActor> It(World); It; ++It)
-	{
-		bHasPool = true;
-		break;
-	}
+	// A bool test on the iterator, not a for-loop that breaks on its first pass: Clang (Android/iOS)
+	// rejects that pattern under -Werror,-Wunreachable-code-loop-increment.
+	const bool bHasPool = static_cast<bool>(TActorIterator<AOlympicPoolActor>(World));
 	if (!bHasPool) { return false; }
 
 	// Resolve the match seed once, whoever gets here first (BeginPlay deals the human before this
