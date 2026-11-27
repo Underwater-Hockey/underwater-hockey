@@ -104,12 +104,12 @@ The build includes x86_64, so it runs in Android Studio's emulator without a pho
 
 1. Android Studio → **More Actions → Virtual Device Manager → Create device**. Pick a phone
    (e.g. Pixel 8), then a system image with **x86_64** ABI and API 34 or newer, and finish.
-2. Start it (▶). In its settings (… → Settings → Advanced) set **OpenGL ES renderer** to
-   *Desktop native OpenGL* and **OpenGL ES API level** to *Renderer maximum*. The emulator's
-   Vulkan driver crashes UE (`PSO->VulkanPipeline == 0` in `VulkanPipeline.cpp`), and
-   OpenGL is no fallback (UE 5.8 needs ES 3.2, the emulator stops at 3.1). The `Android_Emulator`
-   device profile in `Config/Android/AndroidDeviceProfiles.ini` turns off the RHI thread and PSO
-   precaching to dodge it. If it still crashes, test on a phone.
+2. In Device Manager, edit the device and set **Graphics** to *Software* (or start it with
+   `emulator -avd <name> -gpu swiftshader_indirect`). With the host GPU the emulator itself
+   crashes ("Failed to find ColorBuffer") at the game's first pipeline. OpenGL is no fallback
+   either: UE 5.8 needs ES 3.2 and the emulator stops at 3.1. The game runs on Vulkan, and the
+   `Android_Emulator` device profile in `Config/Android/AndroidDeviceProfiles.ini` turns off the
+   chunked PSO cache and the SkyLight real-time capture, which assert on the emulator's driver.
 3. Rotate the emulator to landscape, then `.\Scripts\win_build_android.ps1 install`.
 
 Mouse clicks act as single touches, so the floating stick and one button work but not both at
@@ -148,7 +148,7 @@ once. A plugged-in controller works. Frame rate in the emulator says nothing abo
 
 | Symptom | Fix |
 | --- | --- |
-| Crash at start in the emulator, logcat shows `PSO->VulkanPipeline == 0` | Emulator Vulkan bug. The `Android_Emulator` device profile works around it; rebuild with `run` so the config is packaged. Failing that, use a phone |
+| Crash at start in the emulator | Use Software graphics for the device, and rebuild with `run` so the `Android_Emulator` profile is packaged |
 | `check` says the toolchain is missing | Re-run `SetupAndroid.bat`, then open a new terminal |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` on `install` | A build signed with another key (e.g. from Play) is on the phone: `adb uninstall com.underwaterhockey.poolsnorkeler` |
 | Play: "You need to use a different version code" | Raise `StoreVersion` and rebuild |
