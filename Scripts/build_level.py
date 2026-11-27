@@ -1049,7 +1049,7 @@ def build_water_material(tex):
     function (M_CausticLight), not from this material.
 
     BACK FACE (seen from below). TwoSidedSign branches the graph. The underside is the silvery
-    total-internal-reflection mirror the fpv reference describes: TirColor * TirStrength * graze,
+    total-internal-reflection mirror a swimmer sees from below: TirColor * TirStrength * graze,
     plus a bright Snell's window - SnellColor * SnellStrength * pow(c, SnellPower) - concentrated
     overhead. Opacity runs UnderOpacityUp (through the window) to UnderOpacityGrazing (TIR). The
     water column tint is still PP_Underwater's job; this only handles the surface itself.

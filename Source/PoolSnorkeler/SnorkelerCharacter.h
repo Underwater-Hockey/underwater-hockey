@@ -468,8 +468,8 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera") bool bFirstPerson = true;
 
 	// ---- first-person (mask) camera -----------------------------------------
-	// Defaults are the recommended values from docs/fpv/fpv_reference.md section 2.1 (the
-	// underwater-hockey head-cam study's FPV spec table).
+	// Defaults were tuned against underwater-hockey head-cam footage (FOV, eye height, roll,
+	// bob); adjust them against your own reference.
 	/** Eye point in HeadGear's own frame (gear space: +X forward, +Y right, +Z up, origin at the
 	    skull centre, body Z 168). 9 cm forward + 2 cm up sits just behind the mask lens. */
 	UPROPERTY(EditAnywhere, Category = "Camera|FPV") FVector FpvEyeOffset = FVector(9.f, 0.f, 2.f);
