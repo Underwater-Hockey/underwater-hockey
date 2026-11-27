@@ -241,7 +241,7 @@ contested outcome, so:
 * a play that only just passes will flake - `docs/coach_mode.md` "Consistency" has the margins to build in;
 * an A/B of the AI still needs repeats, exactly as this document already said.
 
-## Measured (2026-09-12, dev-pc, 8 cores, DebugGame DLL)
+## Measured (2026-09-12, an 8-core Windows PC, DebugGame DLL)
 
 - Process boot (map load to `[Sim] world ready`): ~55 s per batch, once. Runs then go back to back with one tick between them.
 - Throughput at 30 Hz fixed step, 10 Hz sampling: 6 v 6 kickoff **x19-21 real time** (90 s of play in ~4.5 s), 12-bot corner / wall

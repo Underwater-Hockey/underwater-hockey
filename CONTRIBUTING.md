@@ -41,7 +41,7 @@ The template mannequin is Epic sample content. `setup.bat` copies it from your o
 and it is gitignored; never commit it.
 
 Without Unreal you can still work on the Python tooling, the metrics, the docs and the design notes:
-`python3 tests/test_metrics.py` runs anywhere.
+the Python tests and `tests/cpp/run.sh` run anywhere.
 
 ## Finding your way around
 
@@ -65,7 +65,7 @@ Without Unreal you can still work on the Python tooling, the metrics, the docs a
    C++ and Python so every change is a readable diff. Add a `.uasset` only when there is no
    reasonable procedural route, and say why in the PR.
 5. **Test it.**
-   - `python3 tests/test_metrics.py` and `python3 Scripts/check_repo.py` (CI runs both).
+   - `python3 tests/test_*.py`, `bash tests/cpp/run.sh` and `python3 Scripts/check_repo.py` (CI runs all three).
    - Compile and play in the editor for anything under `Source/`.
    - For AI behaviour, compare repeated headless batches before and after
      (`docs/sim_harness.md`). Single runs diverge after a few seconds and prove nothing.

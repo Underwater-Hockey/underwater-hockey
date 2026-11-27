@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop, cody/admiring-dijkstra-k7e6mv]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -28,7 +28,11 @@ jobs:
           python-version: "3.12"
       - name: Repository hygiene
         run: python3 Scripts/check_repo.py
-      - name: Metrics and sim tests
-        run: python3 tests/test_metrics.py
+      - name: Python tests (metrics, sim, playbook, coach converter)
+        run: |
+          set -e
+          for t in tests/test_*.py; do echo "== $t"; python3 "$t"; done
+      - name: Play-expression C++ unit test
+        run: bash tests/cpp/run.sh
       - name: Byte-compile Python tooling
         run: python3 -m compileall -q Content/Python Scripts tests

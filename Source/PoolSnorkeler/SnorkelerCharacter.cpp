@@ -2679,7 +2679,7 @@ void ASnorkelerCharacter::UpdateFirstPersonCamera(float DeltaSeconds)
 		const float Clearance = static_cast<float>(GetActorLocation().Z) - FloorZ;
 
 		// Prone on the bottom the skull lands ~6 cm ABOVE the capsule centre (UnderwaterIdleTilt 88),
-		// so the eye sits 40 cm off the tile where docs/fpv/fpv_reference.md 2.1 asks for ~30. Drop it
+		// so the eye sits 40 cm off the tile where a real bottom-player eye sits ~30. Drop it
 		// by up to ProneEyeDrop, blended in over the last 20 cm of floor clearance so nothing snaps.
 		if (GetSwimState() == ESwimState::Underwater)
 		{

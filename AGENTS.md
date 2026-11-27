@@ -128,12 +128,13 @@ level, AI bots, headless simulation harness). Targets: Windows editor, iOS, Andr
 
 | Check                 | Command                                          | Needs Unreal |
 | --------------------- | ------------------------------------------------ | ------------ |
-| Metrics and sim tests | `python3 tests/test_metrics.py`                  | No           |
+| Python tests          | `for t in tests/test_*.py; do python3 $t; done`  | No           |
+| Play-expression C++   | `bash tests/cpp/run.sh`                          | No           |
 | Repository hygiene    | `python3 Scripts/check_repo.py`                  | No           |
 | Compile               | `setup.bat` / `./setup.sh --no-open`             | Yes          |
 | AI behaviour (A/B)    | `claude_sim.batch(...)`, `docs/sim_harness.md`   | Yes          |
 
-CI runs the first two on every PR. Nothing in CI compiles the C++, because that needs an Unreal
+CI runs the first three on every PR. Nothing in CI compiles the C++, because that needs an Unreal
 Engine install; a maintainer compiles before merging.
 
 ### Conventions

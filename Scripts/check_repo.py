@@ -30,7 +30,7 @@ FORBIDDEN_NAME = re.compile(
 ALLOWED_NAME = re.compile(r"\.example$", re.IGNORECASE)
 
 SECRET_INI_KEY = re.compile(
-    r"^\s*\+?(KeyStorePassword|KeyPassword|StorePassword|Password|ApiKey|APIKey|ClientSecret|AuthToken)\s*=\s*(\S.*)$",
+    r"^\s*\+?(KeyStorePassword|KeyPassword|StorePassword|Password|ApiKey|APIKey|ClientSecret|AuthToken|SecurityToken)\s*=\s*(\S.*)$",
     re.IGNORECASE,
 )
 
