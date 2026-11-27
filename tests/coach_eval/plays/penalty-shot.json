@@ -1,0 +1,220 @@
+{
+ "name": "penalty-shot",
+ "version": 1,
+ "description": "Penalty shot: CF and RB start on the surface behind the puck on the spot 3 m out; on the signal CF dives and takes possession inside five seconds, RB drops in beside him, and they work it side to side inside the penalty area and put it in before their defender can push it out past the six-metre line.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "besideCF": {
+   "u": 0.86,
+   "v": 0.6
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.88,
+   "v": 0.5
+  },
+  "roster": [
+   "CF",
+   "RB"
+  ],
+  "players": {
+   "CF": {
+    "u": 0.82,
+    "v": 0.47,
+    "down": false
+   },
+   "RB": {
+    "u": 0.82,
+    "v": 0.55,
+    "down": false
+   }
+  },
+  "opponents": "scripted",
+  "opponent_count": 1,
+  "opponent_players": {
+   "CB": {
+    "u": 0.99,
+    "v": 0.5,
+    "down": false,
+    "script": "hold the end wall until puck.carrier is opponent (for them: until an attacker has it), then defend the goal and push the puck out past u 0.76"
+   }
+  },
+  "breath": "real",
+  "referees": 2,
+  "seed": 3,
+  "seconds": 30
+ },
+ "phases": [
+  {
+   "id": "dive",
+   "caption": "On the signal CF dives onto the puck; RB drops in beside him",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "besideCF",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "attack",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "attack",
+   "caption": "Work it side to side and put it in",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.dist_to(their_goal) < 230",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying and threat < 150",
+      "do": {
+       "pass_to": "RB",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "their_goal",
+        "behind": 200,
+        "side": -120
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.dist_to(their_goal) < 230",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying and threat < 150",
+      "do": {
+       "pass_to": "CF",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "their_goal",
+        "behind": 200,
+        "side": 120
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "out",
+     "when": "puck.u < 0.76"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 25"
+    }
+   ]
+  },
+  {
+   "id": "out",
+   "caption": "Pushed out past the six-metre line",
+   "terminal": true
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "possession",
+   "by": 5,
+   "when": "player(CF).carrying"
+  },
+  {
+   "id": "wall-hold",
+   "never": true,
+   "when": "opponent(CB).dist_to(their_goal) > 150",
+   "until": "player(CF).carrying"
+  },
+  {
+   "id": "decided",
+   "by": 25,
+   "when": "event.goal or puck.u < 0.76",
+   "text": "goal, or the puck out of the penalty area"
+  }
+ ],
+ "notes": ""
+}

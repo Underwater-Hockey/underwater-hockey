@@ -1,0 +1,336 @@
+{
+ "name": "corner-attack-33",
+ "version": 1,
+ "description": "We have the puck in their right corner with RF on it. Flick it straight up the end wall to CF waiting on the wall between the corner and the goal; CF flicks it on up the wall to LF at the near post and LF turns it in. RB backs up RF, CB holds behind the play, LB stays on the surface.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallSpot": {
+   "u": 0.96,
+   "v": 0.78
+  },
+  "nearPost": {
+   "u": 0.95,
+   "v": 0.62
+  },
+  "backUp": {
+   "u": 0.87,
+   "v": 0.93
+  },
+  "behindPlay": {
+   "u": 0.72,
+   "v": 0.8
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.97,
+   "v": 0.97
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.95,
+    "v": 0.96,
+    "down": true
+   },
+   "CF": {
+    "u": 0.96,
+    "v": 0.78,
+    "down": true
+   },
+   "LF": {
+    "u": 0.96,
+    "v": 0.62,
+    "down": false
+   },
+   "RB": {
+    "u": 0.85,
+    "v": 0.94,
+    "down": true
+   },
+   "CB": {
+    "u": 0.7,
+    "v": 0.8,
+    "down": true
+   },
+   "LB": {
+    "u": 0.6,
+    "v": 0.55,
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "LB": {
+    "u": 0.97,
+    "v": 0.88,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 101,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "dig",
+   "caption": "RF on it in the corner; CF on the wall, LF drops in at the near post",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CF",
+       "kind": "flick"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "wallSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "go_to": "nearPost",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "backUp",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "behindPlay",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "up_wall",
+     "when": "event.pass_received(CF) or player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8 or puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "up_wall",
+   "caption": "CF flicks it on up the wall to LF at the near post",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and player(LF).down and player(LF).dist_to(nearPost) < 120",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and t_in_phase > 3",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "hold": "wallSpot",
+       "face": "LF"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": "shoot"
+     },
+     {
+      "do": {
+       "hold": "nearPost",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.93,
+        "v": 0.9
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "backUp",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "behindPlay",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "finish",
+     "when": "event.pass_received(LF) or player(LF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8 or puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "finish",
+   "caption": "LF turns it in",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "wallSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.93,
+        "v": 0.9
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "backUp",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "behindPlay",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 10"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Move broken: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal off the corner",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "first",
+   "by": 5,
+   "when": "event.pass_received(CF)"
+  },
+  {
+   "id": "second",
+   "by": 9,
+   "when": "event.pass_received(LF)"
+  },
+  {
+   "id": "goal",
+   "by": 15,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'corner-attack-33' (UWH wiki 3-3 diagrams). Two flicks straight up the end wall: RF -> CF at (0.96, 0.78) is 2.85 m, CF -> LF at (0.95, 0.62) is 2.4 m, both inside the 3 m coach-mode flick. LF is staged on the surface, so his first job is to drop on to the near post (go_to depth bottom) - a receiver on the surface cannot pick a puck up, and CF holds the puck on the wall until he is down and on the post rather than flicking into an empty near post. Their LB is static on the wall between RF and CF: the pass is kinematic and goes straight past him."
+}

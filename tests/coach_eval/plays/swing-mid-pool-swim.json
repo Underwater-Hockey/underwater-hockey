@@ -1,0 +1,217 @@
+{
+ "name": "swing-mid-pool-swim",
+ "version": 1,
+ "description": "Instead of passing off the wall, LB pushes off the left wall with the puck and swims it out to the middle of the pool; once he is in the middle he passes to RF on the right side, and RF attacks up the right.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "middle": {
+   "u": 0.43,
+   "v": 0.55
+  },
+  "rfOption": {
+   "u": 0.5,
+   "v": 0.7
+  },
+  "rightLane": {
+   "u": 0.85,
+   "v": 0.78
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.4,
+   "v": 0.05
+  },
+  "carrier": "LB",
+  "players": {
+   "LB": {
+    "u": 0.38,
+    "v": 0.05,
+    "down": true
+   },
+   "RF": {
+    "u": 0.5,
+    "v": 0.8,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "passive",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 21,
+  "seconds": 26
+ },
+ "phases": [
+  {
+   "id": "push_off",
+   "caption": "LB pushes off the left wall and swims it to the middle; RF waits on the right",
+   "rules": {
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "middle",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfOption",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "swing",
+     "when": "player(LB).carrying and puck.v > 0.47"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 10"
+    }
+   ]
+  },
+  {
+   "id": "swing",
+   "caption": "In the middle: pass to RF on the right",
+   "rules": {
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "auto"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfOption",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "attack",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "attack",
+   "caption": "RF attacks up the right",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightLane",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.8"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "RF is up the right",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "carry-to-middle",
+   "by": 8,
+   "when": "player(LB).carrying and puck.v > 0.4"
+  },
+  {
+   "id": "no-early-pass",
+   "never": true,
+   "when": "event.pass_sent",
+   "until": "puck.v > 0.4"
+  },
+  {
+   "id": "pass",
+   "by": 12,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "attack",
+   "by": 20,
+   "when": "puck.u > 0.7"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'swing-mid-pool-swim' (UWH wiki swings). LB carries off the wall to a point just past the middle (v 0.55) and only then passes, which is what the catalogue's 'no early pass' check asks for; the phase change needs puck.v > 0.47 so the pass cannot go while he is still coming off the wall. RF waits at (0.5, 0.7), 2.7 m from the hand-over point: at his staged (0.5, 0.8) the flick was 5 m and would have fallen short. Everybody else holds station - this is a shape lesson with passive opponents."
+}

@@ -1,0 +1,321 @@
+{
+  "name": "wall-swing",
+  "version": 1,
+  "description": "Drive the right wall with RW; when contained, swing across to LW who carries up the open side and shoots.",
+  "team": "any",
+  "formation": "2-3-1",
+  "points": {
+    "wallLane": {
+      "u": 0.62,
+      "v": 0.94
+    },
+    "swingSpot": {
+      "u": 0.4,
+      "v": 0.7
+    },
+    "insideOption": {
+      "u": 0.52,
+      "v": 0.7
+    }
+  },
+  "setup": {
+    "puck": {
+      "u": 0.35,
+      "v": 0.85
+    },
+    "carrier": "RW",
+    "players": {
+      "RW": {
+        "at": {
+          "u": 0.32,
+          "v": 0.85
+        },
+        "down": true,
+        "breath": 0.9
+      },
+      "LW": {
+        "at": "swingSpot",
+        "down": true
+      },
+      "C": {
+        "at": {
+          "u": 0.28,
+          "v": 0.6
+        },
+        "down": true
+      },
+      "RF": {
+        "at": "insideOption",
+        "down": true
+      },
+      "LF": {
+        "at": {
+          "u": 0.55,
+          "v": 0.35
+        },
+        "down": false
+      },
+      "FB": {
+        "at": {
+          "u": 0.14,
+          "v": 0.5
+        },
+        "down": false
+      },
+      "*": {
+        "down": true
+      }
+    },
+    "opponents": "passive",
+    "opponent_players": {
+      "LB": {
+        "u": 0.46,
+        "v": 0.93,
+        "down": true
+      },
+      "CB": {
+        "u": 0.39,
+        "v": 0.92,
+        "down": true
+      }
+    },
+    "breath": "generous",
+    "referees": 0,
+    "seed": 7,
+    "seconds": 30
+  },
+  "phases": [
+    {
+      "id": "drive",
+      "caption": "RW drives the wall; LW waits off the far wall",
+      "rules": {
+        "RW": [
+          {
+            "when": "me.carrying",
+            "do": {
+              "carry_to": "wallLane",
+              "style": "wall"
+            }
+          },
+          {
+            "do": "chase_puck"
+          }
+        ],
+        "LW": [
+          {
+            "do": {
+              "hold": "swingSpot",
+              "face": "puck"
+            }
+          }
+        ],
+        "C": [
+          {
+            "do": {
+              "hold": {
+                "from": "puck",
+                "behind": 200
+              },
+              "face": "puck"
+            }
+          }
+        ],
+        "RF": [
+          {
+            "do": {
+              "hold": "insideOption",
+              "face": "puck"
+            }
+          }
+        ],
+        "*": [
+          {
+            "do": "default"
+          }
+        ]
+      },
+      "next": [
+        {
+          "to": "swing",
+          "when": "player(RW).stalled(2.0) or opponents_within(puck, 250) >= 2"
+        },
+        {
+          "to": "swing",
+          "when": "t_in_phase > 6"
+        },
+        {
+          "to": "fail",
+          "when": "puck.carrier is opponent"
+        }
+      ]
+    },
+    {
+      "id": "swing",
+      "caption": "Contained: swing across to LW",
+      "rules": {
+        "RW": [
+          {
+            "when": "me.carrying",
+            "do": {
+              "pass_to": "LW",
+              "kind": "flick"
+            }
+          },
+          {
+            "do": "default"
+          }
+        ],
+        "LW": [
+          {
+            "when": "me.carrying",
+            "do": {
+              "carry_to": "their_goal",
+              "style": "direct"
+            }
+          },
+          {
+            "when": "puck.moving",
+            "do": "chase_puck"
+          },
+          {
+            "do": {
+              "hold": "swingSpot",
+              "face": "puck"
+            }
+          }
+        ],
+        "C": [
+          {
+            "do": {
+              "hold": {
+                "from": "puck",
+                "behind": 250
+              },
+              "face": "puck"
+            }
+          }
+        ],
+        "*": [
+          {
+            "do": "default"
+          }
+        ]
+      },
+      "next": [
+        {
+          "to": "finish",
+          "when": "player(LW).carrying"
+        },
+        {
+          "to": "fail",
+          "when": "puck.carrier is opponent or t_in_phase > 6"
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "caption": "LW cuts up the open side and shoots",
+      "rules": {
+        "LW": [
+          {
+            "when": "me.dist_to(their_goal) < 230",
+            "do": "shoot"
+          },
+          {
+            "when": "me.carrying",
+            "do": {
+              "carry_to": "their_goal",
+              "style": "direct",
+              "speed": "sprint"
+            }
+          },
+          {
+            "do": "chase_puck"
+          }
+        ],
+        "RF": [
+          {
+            "do": {
+              "go_to": {
+                "from": "their_goal",
+                "side": 250
+              },
+              "depth": "bottom"
+            }
+          }
+        ],
+        "LF": [
+          {
+            "do": {
+              "go_to": {
+                "from": "their_goal",
+                "side": -250
+              },
+              "depth": "bottom"
+            }
+          }
+        ],
+        "*": [
+          {
+            "do": "default"
+          }
+        ]
+      },
+      "next": [
+        {
+          "to": "end",
+          "when": "event.goal"
+        },
+        {
+          "to": "fail",
+          "when": "puck.carrier is opponent or t_in_phase > 16"
+        }
+      ]
+    },
+    {
+      "id": "fail",
+      "caption": "Turnover: play normally",
+      "rules": {
+        "*": [
+          {
+            "do": "default"
+          }
+        ]
+      },
+      "terminal": true
+    },
+    {
+      "id": "end",
+      "caption": "Goal",
+      "terminal": true
+    }
+  ],
+  "expect": [
+    {
+      "id": "swing-by-10",
+      "by": 10,
+      "when": "phase == swing",
+      "text": "the wall drive gets contained and we swing"
+    },
+    {
+      "id": "lw-has-it",
+      "by": 14,
+      "when": "player(LW).carrying",
+      "text": "LW receives the swing"
+    },
+    {
+      "id": "goal",
+      "by": 26,
+      "when": "event.goal",
+      "text": "LW finishes on the open side"
+    },
+    {
+      "id": "no-turnover",
+      "never": true,
+      "when": "puck.carrier is opponent",
+      "until": "phase == finish",
+      "text": "we do not lose it before the finish"
+    }
+  ],
+  "notes": "The worked example of docs/coach_mode.md. Passive opponents: this is a shape lesson, not a contest. RW hugs the wall with carry style 'wall' (WallHugBodyDistance), and the swing is a flick because the cross-pool distance is past bump range. The swing receiver waits 2.5 m off the wall lane, inside the 3 m coach-mode flick; both defenders stack the wall so the swing trigger fires and the lane across is clear. LW sprints the finish and the phase allows 16 s: the swing is taken at u 0.45, so the carry to the goal is 13 m - 9 s of cruise before a single wobble, which a 12 s phase cut off on half the runs."
+}

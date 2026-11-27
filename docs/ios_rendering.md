@@ -8,6 +8,104 @@ Everything here is **presentation only**. No gameplay path reads any of it, noth
 detached or destroyed, and the headless sim (`-nullrhi -game`) is explicitly excluded. The Windows
 build's look is unchanged except for two things listed under *What Windows will notice*.
 
+> **Update: the primitive body is gone.** Section 0 below replaces the 48 flesh and hand primitives
+> with one skinned mesh and a head. Sections 1 to 8 are the original record of the primitive rig and
+> still describe the kit (mask, snorkel, cap, fins, pusher), the shadow switch and the detail tiers;
+> where their per-pawn numbers disagree with section 0, section 0 is current.
+
+---
+
+## 0. Skinned body (replaces the primitive flesh and hands)
+
+### 0.1 What it is and why
+
+The swimmers now wear skin: `ASnorkelerCharacter` no longer builds `PrimitiveBody` (22 cylinders,
+spheres and boxes) or `HandMeshes` (26 boxes); the referee no longer builds a 5-box vest or a
+14-box open hand. Instead:
+
+* **`SkinnedBody`**, one `UProceduralMeshComponent` on `BodyRoot`, holds a generated body
+  (`Source/PoolSnorkeler/SnorkelerBodyMesh.*`): torso and neck as one surface, arms from the
+  deltoid to the palm, legs from inside the pelvis to the heel, feet, thumbs and four fingers per
+  hand, the glove's padding. It is **skinned on the CPU every tick** to the existing joint
+  components, so `UpdateBodyAnimation`, `UpdateSignalPose`, the glove plant, the stick reach and the
+  head look drive it exactly as they drove the primitives. Sections (= material slots = draw calls):
+  0 skin, 1 suit (jammers), 2 glove, 3 referee shirt (empty on players).
+* **`HeadSkin`**, a static generated head on `HeadGear`, is its own component only so the mask view
+  can `SetOwnerNoSee` it while the arms and hands stay visible.
+
+Skinning model: every ring of a loft maps to a palette entry (joint, blend). Rings round a knee,
+elbow, wrist, the neck and the thigh roots take a *partial rotation of their joint about the joint
+centre*; everything else is rigid to one joint. That is what keeps a bent knee round and the 90 deg
+wrist pronation from pinching (a linear blend of two skinning matrices shrinks a ring to 71 % at
+90 deg). Shoulders and hips, which swing up to 180 deg, are buried ball joints instead.
+
+Alternatives considered and rejected:
+
+| Option | Why not |
+|---|---|
+| Keep primitives, smooth them (capsules / low-poly spheres) | Still reads as separate shapes with visible joints; does not meet "skin and bodies". Still 48+ draws. |
+| One `UProceduralMeshComponent` per rigid segment | Seams at every joint and ~20 components = ~20 draws for the body alone. |
+| Import a skinned character (Mixamo / MetaHuman / the template Manny) | Needs authored `.uasset`s; Manny exists only in the template and has no swim set; the procedural joint tree would have to be retargeted onto a skeleton. Against "procedural C++ over assets". |
+| Build a `USkeletalMesh` at runtime and drive a `UPoseableMeshComponent` (GPU skinning) | The best end state for cost, but it means hand-filling `FSkeletalMeshLODRenderData`, skin weight buffers and a reference skeleton through engine internals that change between versions, with no way to look at the result here. Recorded as the upgrade path. |
+| `UDynamicMeshComponent` (GeometryFramework) | Heavier runtime (full `FDynamicMesh3`) for no visual gain over PMC. |
+
+### 0.2 Per-pawn counts (computed from the ring tables; low-poly kit shapes)
+
+| Pawn, in the water | Components | Draws tier 0 | tier 1 | tier 2 | Tris tier 0 | tier 1 | tier 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Before**, player (primitives) | 72 | 72 | 37 | 33 | 3,792 | - | - |
+| **Before**, referee | 91 built | 68 | 39 | 35 | - | - | - |
+| **After**, player | **26** | **28** | **15** | **15** | **5,260** | **2,788** | **1,388** |
+| **After**, referee | 26 (9 pusher parts hidden) | **20** | **13** | **13** | 4,900 | 2,596 | 1,196 |
+
+Breakdown of the player's tier 0: body mesh 3,672 tris / 1,932 vertices in 3 sections (skin 2,522,
+suit 510, glove 640 tris), head 400 tris / 202 vertices, kit 1,188 tris in 24 static meshes (9 gear,
+6 fin, 9 pusher). Tier 1: body 2,008 / 1,058 verts (radial 12 / 8, mitten hands, no fingers or glove
+padding), head 240, visible kit 540. Tier 2: body 768 / 424 verts (radial 8 / 6, coarsest rings),
+head 80, kit 540. On the deck the stick and fins are hidden: 13 draws at tier 0.
+
+Triangles go up ~40 % at tier 0 (3,792 -> 5,260) to buy a continuous body with fingers; draw calls,
+the binding constraint, go down 61 % (72 -> 28). 16 pawns all at tier 0 is ~83,000 triangles against
+Epic's 500k.
+
+### 0.3 Draw budget, recomputed (base pass, same assumptions as section 4)
+
+| Config | Spread | Pawn base pass | Pawn shadows (human only) | World | **Total** |
+|---|---|---:|---:|---:|---:|
+| Stress 12 bots + human + 3 refs, primitive rig, shadows off | all tier 0 | 1,140 | 72 | 110 | ~1,320 |
+| **Stress, skinned** | all tier 0 | 13 x 28 + 3 x 20 = 424 | 28 | 110 | **~560** |
+| **Stress, skinned** | 3 near, 7 mid, 6 far | ~275 | 28 | 110 | **~410** |
+| **Nominal 3v3 + 3 refs, skinned** | all tier 0 | 6 x 28 + 3 x 20 = 228 | 28 | 110 | **~370** |
+
+The 16-pawn stress config now clears the <= 700 per-view budget even in a full scrum, which the
+primitive rig never did.
+
+### 0.4 CPU cost
+
+Per skinned pass: 18 joint transforms, ~40 palette matrices, then one 3x4 transform per vertex for
+position and normal (1,932 vertices at tier 0), then `UpdateMeshSection` per section, which copies
+the vertices into the component's buffer and into a render-thread update (in-place buffer write,
+no proxy rebuild; bounds refreshed). Throttles: every tick at tier 0, at most 30 Hz at tier 1 and
+15 Hz at tier 2, 4 Hz while the body has not been rendered for 0.25 s (`BoundsScale` 1.25 absorbs
+the lag), and nothing at all under `-nullrhi` (`RebuildSkinnedBody` never builds a mesh there). The
+bind meshes are generated once per (tier, referee, suit style) and shared by every pawn; a tier
+change re-creates that pawn's sections from the cache. **Not measured on device.** Estimate for a
+16-pawn scrum all at tier 0: ~31,000 vertices a frame, a few milliseconds of game + render thread
+at worst; a normal spread is a fraction of that. Measure with `stat ProceduralMesh`
+(`STAT_ProcMesh_UpdateSectionGT` / `..RT`) next to `stat unit`.
+
+If it ever shows up, the next step is the GPU-skinned route from 0.1, not a cruder body.
+
+### 0.5 What to check on the phone
+
+* `snorkeler.PawnDetail 0 / 1 / 2` with `stat rhi`: a player pawn should cost 28 / 15 / 15.
+* The joints: knees in the flutter kick, the stick elbow and wrist, the glove plant on the tile, the
+  neck when the head lifts prone, the shoulder when the stick reaches and when a referee signals.
+* The head under the kit: cap edge on the forehead, ear guards on the ears, nose inside the mask, the
+  mouth at the snorkel's mouthpiece. In the mask view no part of the head should show.
+* Hands: the right fist closes round the pusher handle; the referee's right hand is open.
+* Skin tones vary across bots; the human uses `SkinColor`.
+
 ---
 
 ## 1. The starting point
@@ -192,16 +290,22 @@ it renders as the default checker on an ISM in a cooked mobile build. `PP_Underw
 pass `instanced=False` — neither is ever instanced, and each usage flag is another shader
 permutation to compile and ship.
 
-**`M_Water`** keeps the desktop graph bit-identical and adds a mobile branch in two places, through
-a `mobile_switch()` helper:
+**`M_Water`**'s front face has two graphs behind `mobile_switch()` helpers (emissive, base colour
+and opacity each switch):
 
-* the **sun glitter** term (`dot` + `saturate` + `pow(…, 300)` + 3 multiplies) is dropped on ES3.1;
-  the emissive sky gradient carries the look on its own.
-* the **long murk `DepthFade`** (`MurkDistance` 900, folded in as `opacity += (1-opacity)*murk`) is
-  dropped on ES3.1, leaving the shaped view falloff. A `DepthFade` is a scene-depth read inside a
-  translucent pass; on a tile-based deferred GPU that forces a depth resolve, and this plane fills
-  the whole viewport whenever the camera is under the surface. The **short** base-colour
-  `DepthFade(250)` stays — it is what makes the shallow/deep tint, and one read is affordable.
+* **desktop**: fresnel + clarity — Schlick `F` on the rippled facet, `T = exp(-(SceneDepth -
+  PixelDepth) / ClarityDistance)`, opacity `1 - (1-F) T`, sky and sun glitter weighted by `F`
+  (see `build_water_material`).
+* **ES3.1**: the older cheap front face, unchanged — the shaped view falloff for opacity, the
+  emissive sky gradient weighted by `graze`, **no sun glitter** (`dot` + `saturate` + `pow(…, 300)`
+  + 3 multiplies), and **no second scene-depth read**: a depth read inside a translucent pass forces
+  a depth resolve on a tile-based deferred GPU, and this plane fills the whole viewport whenever the
+  camera is under the surface. The **short** base-colour `DepthFade(250)` stays — it is what makes
+  the shallow/deep tint, and one read is affordable.
+
+**`M_CausticLight`** (the sun's light function, pool caustics on desktop) is a constant 1 on ES3.1,
+and `PP_Underwater` keeps its screen-space caustics there instead (on desktop that term is switched
+off, since the light function already put them in the scene colour).
 
 It also now sets `used_with_static_lighting = False` (the plane never takes part in a lightmap bake
 over a fully dynamic scene, and the flag is a whole extra permutation). `blend_mode` is unchanged at

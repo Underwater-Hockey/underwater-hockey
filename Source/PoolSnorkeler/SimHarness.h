@@ -28,10 +28,12 @@ public:
 	/** Build one scenario in the world of WorldContextObject from a run spec (docs/sim_harness.md
 	    "Run spec"). Setup order: bSpawnOpponent off, RemoveAllBots, formations, seed, human, referees
 	    ("referees", default 3; respawned only when the count changes), SpawnBot per entry, ResetMatch
-	    (phase Ready), every breath to 1, puck, place, carrier, every AI ResetAiState, then - unless the
-	    spec is a plain line-up ("kickoff" defaults to false when place / carrier / puck are given) - the
-	    buzzer, so a staged scenario is live at once. False (with OutError filled in) on a malformed
-	    spec, a missing game mode or a failed spawn; the world may then be half set up. */
+	    (phase Ready), every breath to 1, puck, place, carrier, every AI ResetAiState, the coach-mode
+	    play block ("plays" / "opponents" / "breath" / "opponent_start", docs/coach_mode.md), then -
+	    unless the spec is a plain line-up ("kickoff" defaults to false when place / carrier / puck are
+	    given) - the buzzer, so a staged scenario is live at once; the play clock is started at the
+	    buzzer. False (with OutError filled in) on a malformed spec, a missing game mode or a failed
+	    spawn; the world may then be half set up. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|Sim", meta = (WorldContext = "WorldContextObject"))
 	static bool SetupScenario(UObject* WorldContextObject, const FString& SpecJson, FString& OutError);
 
@@ -63,7 +65,9 @@ enum class ESimHarnessPhase : uint8
 	Warmup,
 	BetweenRuns,
 	Running,
-	Finished
+	Finished,
+	/** -SimServe: the batch is done but the process stays up, polling a directory for more work. */
+	Serving
 };
 
 /** One finished run, for done.json. Plain C++, not reflected. */
@@ -73,6 +77,11 @@ struct FSimHarnessRunSummary
 	double SimSeconds = 0.0;
 	double WallSeconds = 0.0;
 	int32 RowCount = 0;
+	/** Coach-mode expectations scored in that run (0 / 0 when no play was loaded). */
+	int32 ExpectPass = 0;
+	int32 ExpectTotal = 0;
+	/** Why this run produced no rows, when it could not even be staged (empty = it ran). */
+	FString Error;
 };
 
 /**
@@ -83,6 +92,12 @@ struct FSimHarnessRunSummary
  * SetupScenario, sample every 1/sample_hz s of WORLD time for `seconds` s, write
  * `<out>/<run name>.json` + `<out>/progress.json`, next run; after the last one `<out>/done.json`
  * and FPlatformMisc::RequestExit. A spec error writes done.json with "ok": false and exits.
+ *
+ * `-SimServe=<dir>` keeps the process alive instead of exiting (and works with no `-SimSpec=` at
+ * all): every 0.5 s of WALL time the directory is polled for `*.spec.json` batch specs, each is run
+ * exactly like the command-line batch and then renamed `*.spec.done`; a file called `stop` ends the
+ * process. One warm process then verifies a coach play in a couple of seconds instead of the ~55 s
+ * a fresh boot costs (docs/coach_mode.md "The sim harness").
  */
 UCLASS()
 class POOLSNORKELER_API USimHarnessSubsystem : public UGameInstanceSubsystem
@@ -96,11 +111,18 @@ public:
 private:
 	/** Core-ticker callback (FTSTicker): runs once per engine frame, between world ticks. */
 	bool TickHarness(float DeltaTime);
+	/** Read a batch spec file into BatchName / OutDir / Hz / SampleHz / WarmupSeconds / Runs and reset
+	    the per-batch counters. `DefaultOutDir` is where the runs land when the spec has no "out"
+	    (empty = `<spec dir>/<batch name>`). False with a message when it cannot be read or has no runs. */
+	bool LoadBatchSpec(const FString& Path, const FString& DefaultOutDir, FString& OutError);
+	/** Serve mode: poll ServeDir for `stop` and `*.spec.json` (see the class comment). */
+	void TickServe();
 	/** Set up run RunIndex; on the last one finishes the batch instead. */
 	void StartNextRun(UWorld* World);
 	/** Write the current run's file and progress.json; advance RunIndex. */
 	void FinishRun(UWorld* World, double SimSeconds);
-	/** Write done.json (ok / error), stop ticking and ask the engine to exit. */
+	/** Write done.json (ok / error), then exit the process - or, in serve mode, mark the spec done
+	    and go back to polling for the next one. */
 	void FinishBatch(bool bOk, const FString& Error);
 	/** progress.json: {"batch", "total", "done", "current", "wall_seconds", "sim_seconds"}. */
 	void WriteProgress() const;
@@ -110,6 +132,14 @@ private:
 	FTSTicker::FDelegateHandle TickerHandle;
 	ESimHarnessPhase Phase = ESimHarnessPhase::Inactive;
 
+	// ---- serve mode (-SimServe=<dir>) -------------------------------------
+	/** Directory polled for work; empty = the process exits after its batch, as it always did. */
+	FString ServeDir;
+	/** The `*.spec.json` currently being run, renamed to `*.spec.done` when its batch finishes. */
+	FString ServePendingSpec;
+	/** Next wall-clock time (FPlatformTime::Seconds) the directory is looked at. */
+	double NextServePoll = 0.0;
+
 	// ---- batch ------------------------------------------------------------
 	FString SpecPath;
 	FString BatchName;
@@ -117,6 +147,11 @@ private:
 	double Hz = 30.0;
 	double SampleHz = 10.0;
 	double WarmupSeconds = 1.0;
+	/** "step_jitter": each tick's step is 1/Hz x (1 +/- this, uniform), so a batch can stand in for a
+	    phone's uneven frame clock (coach mode in the app runs on real frame time, not a fixed step).
+	    0 = the exact fixed step. Drawn from its own stream, so the game's random numbers are untouched. */
+	double StepJitter = 0.0;
+	FRandomStream StepJitterRng;
 	TArray<TSharedPtr<FJsonValue>> Runs;
 	double WarmupEndT = 0.0;
 	double BatchWallStart = 0.0;

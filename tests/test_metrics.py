@@ -596,8 +596,18 @@ def test_make_batch_and_batch_file():
         assert st['done'] is False and st['progress'] is None and st['runs_written'] == 0 and st['sim'] is None
         assert S.stop() == 'no sim process'
         ext = '.exe' if S.host_platform() == 'Win64' else ''
-        assert S.sim_exe('DebugGame').endswith('UnrealEditor-Cmd' + ext)   # falls back: not on this box
-        assert S.sim_exe('Development').endswith('UnrealEditor-Cmd' + ext)
+        # Point the engine at a path that cannot exist, so the DebugGame fallback is exercised on a
+        # box that HAS an engine installed too (it is the missing binary that makes it fall back).
+        old_eng = os.environ.get('UE_ENGINE_DIR')
+        os.environ['UE_ENGINE_DIR'] = os.path.join(d, 'no-such-engine', 'Engine')
+        try:
+            assert S.sim_exe('DebugGame').endswith('UnrealEditor-Cmd' + ext)   # falls back: no such binary
+            assert S.sim_exe('Development').endswith('UnrealEditor-Cmd' + ext)
+        finally:
+            if old_eng is None:
+                os.environ.pop('UE_ENGINE_DIR', None)
+            else:
+                os.environ['UE_ENGINE_DIR'] = old_eng
         assert S.sim_exe('Debug').endswith('UnrealEditor-%s-Debug-Cmd%s' % (S.host_platform(), ext))
         # Per-platform naming contract, pinned regardless of which host runs the tests.
         old_plat = os.environ.get('UE_TARGET_PLATFORM')

@@ -1,0 +1,272 @@
+{
+ "name": "disadvantage-puck-33",
+ "version": 1,
+ "description": "They have an advantage puck: our three forwards line up on the bottom on the three-metre line spread across the puck, and the instant their player takes possession all three go, CF straight at the carrier, LF and RF at the passing lanes either side; CB and RB form a second line on the bottom behind them and LB stays on the surface.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "lfLine": {
+   "u": 0.43,
+   "v": 0.5
+  },
+  "cfLine": {
+   "u": 0.43,
+   "v": 0.58
+  },
+  "rfLine": {
+   "u": 0.43,
+   "v": 0.66
+  },
+  "cbLine": {
+   "u": 0.3,
+   "v": 0.5
+  },
+  "rbLine": {
+   "u": 0.33,
+   "v": 0.6
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.55,
+   "v": 0.6
+  },
+  "players": {
+   "LF": {
+    "u": 0.43,
+    "v": 0.5,
+    "down": true
+   },
+   "CF": {
+    "u": 0.43,
+    "v": 0.58,
+    "down": true
+   },
+   "RF": {
+    "u": 0.43,
+    "v": 0.66,
+    "down": true
+   },
+   "CB": {
+    "u": 0.3,
+    "v": 0.5,
+    "down": true
+   },
+   "RB": {
+    "u": 0.33,
+    "v": 0.6,
+    "down": true
+   },
+   "LB": {
+    "u": 0.35,
+    "v": 0.45,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_start": "advantage_taker",
+  "opponent_players": {
+   "CF": {
+    "u": 0.58,
+    "v": 0.62,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "line",
+   "caption": "Hold the three-metre line until they take it",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "lfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "rbLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.35,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "press",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "press",
+     "when": "t_in_phase > 4"
+    }
+   ]
+  },
+  {
+   "id": "press",
+   "caption": "Go: CF at the carrier, LF and RF on the lanes, the backs behind",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "steal": "none"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 150,
+        "side": -200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 150,
+        "side": 200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "rbLine",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.35,
+        "v": 0.45
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.steal or puck.carrier is teammate"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "We won it back",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "hold-line",
+   "never": true,
+   "when": "player(CF).u > 0.45",
+   "until": "puck.carrier is opponent",
+   "text": "the forwards do not cross the line before possession"
+  },
+  {
+   "id": "press",
+   "by": 3,
+   "when": "puck.carrier is opponent and player(CF).dist_to(puck) < 250",
+   "text": "press within 3 s of their possession"
+  },
+  {
+   "id": "contain",
+   "never": true,
+   "when": "puck.carrier is opponent and puck.u < 0.3",
+   "until": "t_in_play > 12"
+  }
+ ],
+ "notes": ""
+}

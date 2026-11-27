@@ -38,6 +38,9 @@ numbers are comparable.
      process with `subprocess.Popen`), `status()`, `report(name)`, `compare(a, b)`, `visual(run, ...)` (PIE, recorder on request).
    - `claude_experiments.py` — `run(..., scenario=<run spec dict>)` uses `SetupScenario` instead of its own spawn/ResetMatch, and `_row` uses
      `SampleRowJson` when the class exists (fallback: the old Python sampler).
+   - `claude_playbook.py` — coach mode (docs/coach_mode.md): the pitch frame, `run_spec_from_play` (a play's `setup` -> a run spec with
+     `"plays"`), `scenario_to_play`, the `unreal.UwhPlaybookLibrary` wrappers and `play_batch` / `eval_batch` on top of `claude_sim.batch`.
+     `claude_sim.play(seed, <play>, team)` is the matching preset; `claude_metrics` adds the `play_*` metrics.
 
 ## Headless process
 
@@ -61,6 +64,7 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
   "batch": "kickoff_ab",
   "out": "C:/.../Saved/Experiments/sim/kickoff_ab",
   "hz": 30,                 // fixed engine tick rate (game seconds per tick = 1/hz)
+  "step_jitter": 0.0,       // optional: each tick is 1/hz x (1 +/- this), a stand-in for a phone's uneven frame clock
   "sample_hz": 10,          // sampler rate in world time
   "warmup": 1.0,            // world seconds after begin play before the first setup
   "runs": [ <run spec>, ... ]
@@ -86,12 +90,40 @@ is the way a code change reaches the sim. (The editor's own DLL still needs `liv
     {"bot": 3, "x": 1500, "y": 600, "z": -260, "yaw": 180, "breath": 0.4, "down": true}
   ],
   "human": "spectator",                           // "spectator" (default): bSpectator = true, hidden, parked at (600, 1250) surface. "keep": untouched.
-  "referees": 3                                   // optional, 0..3 (default 3): water referees spawned BEFORE the players (docs/referees.md)
+                                                  // "camera": the CAMERA RIG setup (docs/camera_rig.md): swimmer parked, the belt rig possessed and put in AUTO; rows gain a "rig" block.
+  "referees": 3,                                  // optional, 0..3 (default 3): water referees spawned BEFORE the players (docs/referees.md)
+  "bots": [{"team": "White", "y": 950, "position": "LF", "skills": {...}}],   // optional "position" pins the bot to it (ASnorkelerAIController::PinPosition), because the AI deals by roster index; a play's run spec names every bot's position
+
+  // ---- coach mode (docs/coach_mode.md); every key optional, nothing changes without them ----
+  "plays": {"White": <play object>, "Black": "file:wall-swing.json"},   // either side; "file:" is relative to Content/Playbook
+  "opponents": "passive",                         // no "plays": default | static | passive | scripted, applied to the side the scenario is not built around
+  "breath": "generous",                           // no "plays": real | generous | off, on every swimmer
+  "opponent_start": "advantage_line",             // "" | mirror_surface | advantage_line | advantage_taker
+  "kickoff": true                                 // a plain restart from the walls: no staging, the game mode's Ready -> buzzer runs; the play clock starts at the buzzer
 }
 ```
 Setup order: `GM->bSpawnOpponent=false; GM->RemoveAllBots(); formations; seed; human (before the bots, so the roster the AI deals positions from never contains it); spawn bots (SpawnBot(team, y, skills)); GM->ResetMatch();
 refill every breath to 1; puck; place (down -> ResetToBottomAt, else ResetToSurfaceAt; yaw via SetActorRotation + controller SetControlRotation;
-breath); carrier (TransferTo); every AI controller ResetAiState()`.
+breath); carrier (TransferTo); every AI controller ResetAiState(); then the coach-mode block; then the buzzer`.
+
+**Coach mode in `SetupScenario`** (docs/coach_mode.md). After the AI reset and before the buzzer:
+
+- `"plays"`: each entry is loaded with `UUwhPlaybookSubsystem::LoadPlay(team, json)` - an inline object, or the
+  contents of the file a `"file:<path>"` string names (relative to `<Project>/Content/Playbook`, `.json` optional).
+  A load or validation error fails the whole setup, so a bad play is reported rather than silently ignored.
+- **without** `"plays"`: `"opponents"` becomes `SetTeamMode` on the side the scenario is *not* built around (the
+  carrier bot's opposition, else Black) and `"breath"` becomes `UBreathComponent::SetBreathMode` on every swimmer.
+  With a play loaded both come from the play's own `setup` when the subsystem starts it, so the spec keys are
+  informational there.
+- `"opponent_start"` stages the side **without** a play (with neither or both scripted: the carrier's opposition,
+  else Black): `mirror_surface` puts each of their bots at the surface at the point-mirror (through the pool
+  centre) of its counterpart of ours; `advantage_line` moves every one of their bots within 300 cm of the puck
+  300 cm further away along the line from the puck toward its own goal, on the bottom; `advantage_taker` hands
+  them the puck 1 s after the buzzer (a world timer, so it happens in live play).
+- The play clock starts at **live play**: `Start()` right after `OnBuzzer()` for a staged scenario, or off a 0.05 s
+  poll for the buzzer when the spec is a plain kick-off (`kickoff`, i.e. no place / carrier / puck), so a play's
+  `by` times are measured from the whistle. Both timers are cleared at the start of every setup, so nothing a
+  previous run of a batch armed can fire into the next one.
 
 ## Sample row (identical from C++ and the old Python sampler)
 
@@ -101,6 +133,11 @@ breath); carrier (TransferTo); every AI controller ResetAiState()`.
             "breath": 0.83, "speed": 120, "carry": 0, "state": "ChasePuck", "detail": "ChasePuck(claim)", "pos": "LF", "blade": 312.4},
            {"n": "Ref-2", "team": "REF", "ai": true, ..., "state": "Cover", "detail": "Cover(hold)", "pos": "East", ...}]}
 ```
+With a play loaded the row also carries `"play_phase": {"white": "<phase id or ''>", "black": "..."}` at the top
+level and `"rule": "<phase>/<POS>#<n>"` on every pawn (parsed from the AI detail `Scripted(<phase>/<rule>)`; `""`
+whenever the bot is not being driven by the play). Neither key is written when no play is loaded, so every
+pre-coach-mode row is byte-for-byte what it was.
+
 `n` = `Skills.Name` when non-empty else the actor name. Spectators are not listed. `phase` is the match phase name
 (`Playing` / `GoalSignal` / `PuckReturn` / `Ready`, docs/referees.md); referees are listed with `"team": "REF"` and their role
 as `pos`. Rows written before the referee work have neither (`claude_metrics` reads a missing phase as `Playing`).
@@ -111,8 +148,37 @@ as `pos`. Rows written before the referee work have neither (`claude_metrics` re
 {"name": "...", "spec": <run spec>, "bots": [{"team": "White", "y": 700, "skills": {<full FSnorkelerSkills as JSON>}}],
  "formations": {...}, "hz": 30, "sample_hz": 10, "sim_seconds": 90.0, "wall_seconds": 6.2, "rows": [ <row>, ... ]}
 ```
+With a play loaded the run file also carries the scored expectations and the subsystem's status at the end of the run:
+```json
+ "expect": {"white": [{"id": "swing-by-10", "ok": true, "at": 8.4, "text": "..."}], "black": []},
+ "play_status": {"loaded": {...}, "started": true, "paused": false, "white": {"phase", "caption", "t", "ended", "expect": [...]}, "black": {...}}
+```
+`ok` is `true` / `false` / `null` (still pending when the run ended, which `claude_metrics` counts as a miss).
+
 `progress.json`: `{"batch": .., "total": N, "done": k, "current": "<name>", "wall_seconds": .., "sim_seconds": ..}`;
-`done.json`: same plus `"ok": true` and `"runs": [{"name", "sim_seconds", "wall_seconds", "rows"}]`.
+`done.json`: same plus `"ok": true` and `"runs": [{"name", "sim_seconds", "wall_seconds", "rows", "expect_pass", "expect_total"}]`
+(the two expectation counts are 0 for a run with no play). A run whose scenario could not be STAGED no longer ends the
+batch: it is logged, its summary carries `"error"` instead of rows, and the batch carries on with the next run. One
+unstageable run used to take every run after it with it, which read back as "nothing passed".
+
+## Serve mode (`-SimServe=<dir>`)
+
+`-SimServe=<dir>` keeps the process alive after its batch - and works with no `-SimSpec=` at all, in which case it
+starts idle. Every 0.5 s of **wall** time it looks in the directory:
+
+- a file called `stop` ends the process (cleanly, like the end of a batch);
+- otherwise the alphabetically first `*.spec.json` is read as a batch spec and run exactly like a command-line
+  batch (its own `"out"` is honoured; without one the runs land in `<dir>/<batch name>`), and renamed
+  `*.spec.done` when the batch finishes - after it, so a crash mid-batch leaves the spec to be retried.
+
+`claude_sim.serve_submit` writes the spec to `<name>.spec.tmp` and renames it into place, because the server polls
+often enough to read a half-written file, reject it as invalid JSON and mark it done - which left the caller waiting
+for a `done.json` that was never coming.
+
+Why: a fresh process costs ~55 s of boot, which the coach converter's convert -> validate -> run -> score loop
+cannot pay per check; a warm process verifies a play in about 2 s. Python side: `claude_sim.serve(dir)` launches
+it, `claude_sim.serve_submit(spec, dir)` drops a batch spec in, `claude_sim.serve_stop()` writes the `stop` file,
+and `status()` reads `<out>/progress.json` / `done.json` as usual.
 
 ## Implementation notes (C++ side, `Source/PoolSnorkeler/SimHarness.*`)
 
@@ -147,6 +213,7 @@ Things the Python half needs to know that the contract above leaves open, and th
   samples show almost no puck movement. A carrier explicitly placed at the surface will drop the puck on its first tick
   ("left the bottom") - place it `down`.
 - **`"human": "keep"`** leaves the pawn exactly as it is, including a spectator flag from an earlier run in the same batch.
+- **`"human": "camera"`** calls `ASnorkelerGameMode::EnterCameraRig()` in the spectator's place and switches the rig's AUTO on after `ResetMatch` (which resets the rig). Each row then carries `"rig": {"x", "vx", "pan", "tilt", "zoom", "fov", "auto", "tracked", "loc": [x, y, z], "aim": [x, y, z]}` (carriage X and belt speed, pan / tilt in degrees, zoom and horizontal FOV, the lens location and its unit aim vector), which is what `Scripts/camera_rig_check.py` scores.
   "spectator" also drops anything the human was carrying before parking it.
 - **Headless timing:** the subsystem waits for `HasBegunPlay`, an `ASnorkelerGameMode` and an `AOlympicPoolActor`, then counts
   `warmup` world seconds from that moment. Rows are sampled between world ticks; the first row of a run is at `t = 1/hz` (the
@@ -160,6 +227,19 @@ Things the Python half needs to know that the contract above leaves open, and th
   releases a forced ascend when the new value is above `RecoveredThreshold`), `USnorkelerMovementComponent::ResetToBottomAt(FVector)`
   (BlueprintCallable), and `Json` + `JsonUtilities` in `PoolSnorkeler.Build.cs`. `bSpectator` is a new UPROPERTY, so the editor
   needs a full rebuild (`setup.bat` / `rebuild_full`), not Live Coding.
+
+## Determinism (measured 2026-09-17, Mac)
+
+Two identical runs of one spec - same seed, same clock, same process - are **not** bit-identical. The first divergence
+used to be within half a second: the bots read the puck's carrier live, so whichever bot ticked first after a pick-up
+reacted a frame before the others, and actor tick order is not stable across the respawns each scenario setup does.
+Bots now decide from one per-frame snapshot of the puck (`SnorkelerAiFrameCarrier`), which pushes the divergence out to
+a second or two, where it comes from centimetre-scale differences in body geometry and contacts. It is enough to flip a
+contested outcome, so:
+
+* a play is judged over several seeds AND frame clocks, never one run (`Scripts/coach_matrix.py`);
+* a play that only just passes will flake - `docs/coach_mode.md` "Consistency" has the margins to build in;
+* an A/B of the AI still needs repeats, exactly as this document already said.
 
 ## Measured (2026-09-12, dev-pc, 8 cores, DebugGame DLL)
 

@@ -15,6 +15,33 @@ enum class EUwhTeam : uint8
 	Black	UMETA(DisplayName = "Black"),
 };
 
+/** Where a swimmer stands in the substitution system (docs/substitutions.md). Only Active swimmers are
+    in the match: on a roster, able to touch the puck, sent back to a wall at a restart. */
+UENUM(BlueprintType)
+enum class EUwhSubStatus : uint8
+{
+	/** In the game. */
+	Active		UMETA(DisplayName = "Active"),
+	/** On the bench, in the team's substitution box. */
+	Bench		UMETA(DisplayName = "Bench"),
+	/** Called off: swimming to the substitution box, already out of the game. */
+	ToBench		UMETA(DisplayName = "To bench"),
+};
+
+/** The human's side of a substitution, for the HUD and the touch STICK button. */
+UENUM(BlueprintType)
+enum class EUwhBenchState : uint8
+{
+	/** In the game (or no substitutes in this setup). */
+	None		UMETA(DisplayName = "None"),
+	/** Subbed off and held in the box; STICK calls the sub back. */
+	SubbedOff	UMETA(DisplayName = "Subbed off"),
+	/** Called: the stand-in is swimming to the box; still held. */
+	SubCalled	UMETA(DisplayName = "Sub called"),
+	/** The stand-in has reached the box: swim out to rejoin. */
+	FreeToRejoin UMETA(DisplayName = "Free to rejoin"),
+};
+
 /**
  * One playing position. Real underwater-hockey formations are named offensive-leaning players
  * first, then defensive: "3-3" is Left Forward / Centre Forward / Right Forward | Left Back /
@@ -55,6 +82,63 @@ enum class EUwhPositionClass : uint8
 	Back		UMETA(DisplayName = "Back"),
 	FullBack	UMETA(DisplayName = "Full back"),
 };
+
+/**
+ * The player's preferred line on the team (docs/player_profile.md). Coarse on purpose: the five
+ * formations field different sets of EUwhPosition values (3-3 has no wings, 2-2-2 has no centre, and
+ * the L / R letters are the play-frame weak / strong side rather than a fixed side of the pool), so a
+ * specific position cannot mean the same thing in all of them. Each preference maps into every
+ * formation through an ordered fallback list (ASnorkelerAIController::ResolvePreferredPosition).
+ * Display names are the menu tile labels.
+ */
+UENUM(BlueprintType)
+enum class EUwhPreferredPosition : uint8
+{
+	/** No preference: the formation's first slot (LF), as before the option existed. */
+	Any		UMETA(DisplayName = "ANY"),
+	/** CF, else LF / RF. */
+	Forward	UMETA(DisplayName = "FORWARD"),
+	/** LW / RW, else the weak-side forward (LF), which plays the same swing-receiver role. */
+	Wing	UMETA(DisplayName = "WING"),
+	/** C, else CB / FB, else the strong-side wing (RW). */
+	Centre	UMETA(DisplayName = "CENTRE"),
+	/** CB, else FB, else RB / LB. */
+	Back	UMETA(DisplayName = "BACK"),
+	Count	UMETA(Hidden),
+};
+
+/** Which generated body a swimmer wears (SnorkelerBodyMesh.*). Presentation only: the joint tree, every
+    length gameplay reads and the kit are identical, so both play exactly the same. */
+UENUM(BlueprintType)
+enum class ESnorkelerBodyType : uint8
+{
+	Male	UMETA(DisplayName = "MALE"),
+	Female	UMETA(DisplayName = "FEMALE"),
+	Count	UMETA(Hidden),
+};
+
+/** Which hand holds the pusher. Left mirrors the stick, the glove, the stick-arm pose and reach, the
+    glove plant and the referee signals across the body's midline. */
+UENUM(BlueprintType)
+enum class ESnorkelerHandedness : uint8
+{
+	Right	UMETA(DisplayName = "RIGHT-HANDED"),
+	Left	UMETA(DisplayName = "LEFT-HANDED"),
+	Count	UMETA(Hidden),
+};
+
+FORCEINLINE const TCHAR* UwhPreferredPositionName(EUwhPreferredPosition Preference)
+{
+	switch (Preference)
+	{
+	case EUwhPreferredPosition::Forward: return TEXT("Forward");
+	case EUwhPreferredPosition::Wing:    return TEXT("Wing");
+	case EUwhPreferredPosition::Centre:  return TEXT("Centre");
+	case EUwhPreferredPosition::Back:    return TEXT("Back");
+	case EUwhPreferredPosition::Any:
+	default:                             return TEXT("Any");
+	}
+}
 
 /** The formations the AI knows. Named offensive line first, as the sport does. */
 UENUM(BlueprintType)
@@ -159,6 +243,61 @@ FORCEINLINE const TCHAR* UwhMatchPhaseName(EUwhMatchPhase Phase)
 	}
 }
 
+/**
+ * How the chief (deck) referee makes the start / stop signal heard underwater (docs/signals.md).
+ * Chosen in the settings menu and persisted per user (USnorkelerSettings::SignalMode).
+ */
+UENUM(BlueprintType)
+enum class EUwhSignalMode : uint8
+{
+	/** An electronic buzzer: an underwater speaker on the wall, keyed from the referees' table. */
+	Buzzer	UMETA(DisplayName = "Electronic buzzer"),
+	/** The deck referee, seated by the table, strikes a 5 ft steel pipe standing half submerged
+	    against the wall with a 12 in pipe. */
+	Pipe	UMETA(DisplayName = "Pipe strike"),
+};
+
+/** What a signal means: play starts (the restart after READY) or play stops (a goal). */
+UENUM(BlueprintType)
+enum class EUwhSignalKind : uint8
+{
+	Start	UMETA(DisplayName = "Start play"),
+	Stop	UMETA(DisplayName = "Stop play"),
+};
+
+FORCEINLINE const TCHAR* UwhSignalModeName(EUwhSignalMode Mode)
+{
+	return (Mode == EUwhSignalMode::Pipe) ? TEXT("Pipe strike") : TEXT("Electronic buzzer");
+}
+
+/** "buzzer" / "b" / "electronic" / "pipe" / "p" / "0" / "1" -> the enum. False (Out untouched) otherwise. */
+FORCEINLINE bool UwhSignalModeFromString(const FString& In, EUwhSignalMode& Out)
+{
+	const FString S = In.TrimStartAndEnd();
+	if (S.StartsWith(TEXT("b"), ESearchCase::IgnoreCase) || S.StartsWith(TEXT("e"), ESearchCase::IgnoreCase) || S == TEXT("0"))
+	{
+		Out = EUwhSignalMode::Buzzer;
+		return true;
+	}
+	if (S.StartsWith(TEXT("p"), ESearchCase::IgnoreCase) || S == TEXT("1"))
+	{
+		Out = EUwhSignalMode::Pipe;
+		return true;
+	}
+	return false;
+}
+
+/** How a carried puck left a stick. A Drop is involuntary (the carrier left the bottom, surfaced
+    or was reset); only a Bump or a Flick is a pass or a shot, which is what the coach-mode runtime
+    counts as pass_sent (docs/coach_mode.md). */
+UENUM(BlueprintType)
+enum class EUwhPuckRelease : uint8
+{
+	Drop	UMETA(DisplayName = "Drop"),
+	Bump	UMETA(DisplayName = "Bump"),
+	Flick	UMETA(DisplayName = "Flick"),
+};
+
 /** The team that scores when the puck lands in a goal defended by DefendingTeam. */
 FORCEINLINE EUwhTeam UwhOtherTeam(EUwhTeam Team)
 {
@@ -184,19 +323,20 @@ struct FSnorkelerSkills
 	/** Display name for logs / HUD. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") FString Name = TEXT("Player");
 	/** Underwater cruise speed, cm/s (movement MaxUnderwaterSwimSpeed; the surface speed is 1.2x this). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SwimSpeed = 150.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SwimSpeed = 105.f;   // 150 -30% after device playtesting
 	/** Sprint multiplier on the swim speed (movement SprintMultiplier). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float SprintMultiplier = 1.6f;
-	/** How far a flick carries, cm (puck FlickDistance; the arc height scales with it). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float FlickDistance = 122.f;
+	/** How far a full-power flick carries, cm (overrides the puck's FlickDistance; the held power scales
+	    it, and the arc height comes from the puck's FlickPeakHeight). 152.5 = 122 + 25%. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float FlickDistance = 152.5f;
 	/** How far a bump (click) slides the puck, cm (puck BumpDistance). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float BumpDistance = 122.f;
 	/** Pick-up reach from the body, cm (ArmReach; BladeReach = 0.3 x this). StealRadius is a rule, not a skill. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float Reach = 150.f;
 	/** Resting breath-hold, seconds (breath BaseHoldSeconds). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float LungCapacitySeconds = 25.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float LungCapacitySeconds = 39.f;   // 25 s, +20%, +30%
 	/** Seconds at the surface to refill empty lungs (breath RecoverSeconds). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float AirRecoverySeconds = 4.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills") float AirRecoverySeconds = 5.2f;   // 4 s +30%
 	/** Bots only: random reaction delay, seconds, sampled per event (puck loose, carrier change, kickoff). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMin = 0.15f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skills|Bot") float ReactionMax = 0.7f;

@@ -1,0 +1,295 @@
+{
+ "name": "wall-drive-right-33",
+ "version": 1,
+ "description": "RF has the puck on the right wall in the middle third and drives it up the wall shoulder to the wall; RB is right behind him on the wall cycling with CB, CF sits a lane inside just ahead of the puck as the off-wall option, LF stays up on the far side ready for the switch and LB stays deep on the surface; keep it on the wall until the defence is sucked onto it.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallUp": {
+   "u": 0.85,
+   "v": 0.95
+  },
+  "lfFar": {
+   "u": 0.58,
+   "v": 0.55
+  },
+  "lbDeep": {
+   "u": 0.25,
+   "v": 0.6
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.55,
+   "v": 0.95
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.53,
+    "v": 0.95,
+    "down": true
+   },
+   "RB": {
+    "u": 0.45,
+    "v": 0.95,
+    "down": true
+   },
+   "CB": {
+    "u": 0.36,
+    "v": 0.8,
+    "down": true
+   },
+   "CF": {
+    "u": 0.56,
+    "v": 0.82,
+    "down": true
+   },
+   "LF": {
+    "u": 0.58,
+    "v": 0.6,
+    "down": false
+   },
+   "LB": {
+    "u": 0.25,
+    "v": 0.6,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "RB": {
+    "u": 0.62,
+    "v": 0.95,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 17,
+  "seconds": 16,
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 112,
+    "Reach": 112
+   }
+  }
+ },
+ "phases": [
+  {
+   "id": "drive",
+   "caption": "RF drives the wall; RB behind, CF a lane inside and ahead",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "when": "puck.carrier is teammate and player(RF).u > puck.u + 0.03",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 190,
+        "side": -90
+       },
+       "face": "puck"
+      }
+     },
+     {
+      "when": "puck.carrier is teammate",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 260,
+        "side": -90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying and player(RB).u > player(RF).u - 0.08",
+      "do": {
+       "carry_to": {
+        "from": "RF",
+        "behind": 340
+       },
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "player(RB).u > player(RF).u - 0.10",
+      "do": {
+       "go_to": {
+        "from": "RF",
+        "behind": 340
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and player(RB).u < player(RF).u - 0.12",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "RF",
+        "behind": 280
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying and player(CB).u < player(RF).u - 0.05",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and player(CB).u < player(RF).u - 0.06",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "RF",
+        "behind": 300,
+        "side": -170
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "when": "me.dist_to(puck) > 200",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 0,
+        "side": -60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 40,
+        "side": -110
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "go_to": "lfFar",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": "lbDeep",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_play > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Defence drawn onto the wall",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "on-wall",
+   "by": 8,
+   "when": "puck.u > 0.65 and puck.v > 0.88",
+   "text": "the puck advances along the wall"
+  },
+  {
+   "id": "cf-inside",
+   "never": true,
+   "when": "player(CF).dist_to(puck) > 350",
+   "until": "t_in_play > 8"
+  },
+  {
+   "id": "lf-far",
+   "never": true,
+   "when": "player(LF).v > 0.75",
+   "until": "t_in_play > 8",
+   "text": "LF stays off the wall side"
+  },
+  {
+   "id": "rb-behind",
+   "never": true,
+   "when": "player(RB).u > player(RF).u",
+   "until": "t_in_play > 8"
+  }
+ ],
+ "notes": "A live defender starts with his blade on the puck, so the drive is really win it back and drive. The cycle is written so that RB can never end up in front of RF, which is what the coach means by \"right behind him\": RB only engages while he is at least 3 m goal-side of RF, he hands a won puck straight back to RF rather than driving it himself, and any time he creeps inside 2.5 m of RF he sprints back to 3.4 m behind him - including while carrying, so the moment he passes (and then stands still as the passer) he is still clearly behind. CB cycles the same way a lane inside. CF shadows the puck 40 cm ahead and 1.1 m inside it and swims straight onto it whenever it gets past 2 m; pressing took him past the puck instead of alongside it. setup.opponent_skills slows their side to 112 cm/s with a 112 cm reach: the lesson is our shape on the wall, and at the demo profile their defenders stripped the drive in the first three seconds every time - a puck that changes hands jumps a metre onto the new carrier's stick and then runs away down the pool faster than CF can follow, so no shadowing station survives it and the demo never shows the shape at all."
+}

@@ -1,0 +1,298 @@
+{
+ "name": "centre-third-swing",
+ "version": 1,
+ "description": "Puck on the right wall crossing into the middle third: RB carries it off the wall and passes to CB in the middle, CB moves it on to LF on the far (left) side, and LF attacks.",
+ "team": "any",
+ "formation": "3-3",
+ "setup": {
+  "puck": {
+   "u": 0.36,
+   "v": 0.95
+  },
+  "carrier": "RB",
+  "players": {
+   "RB": {
+    "u": 0.34,
+    "v": 0.95,
+    "down": true
+   },
+   "CB": {
+    "u": 0.35,
+    "v": 0.6,
+    "down": true
+   },
+   "LF": {
+    "u": 0.5,
+    "v": 0.2,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "passive",
+  "breath": "generous",
+  "referees": 0,
+  "seconds": 24,
+  "seed": 7
+ },
+ "phases": [
+  {
+   "id": "offwall",
+   "caption": "RB brings it off the wall; CB and LF wait in open water",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "offWall",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "middle",
+     "when": "player(RB).carrying and player(RB).dist_to(offWall) < 90"
+    },
+    {
+     "to": "middle",
+     "when": "t_in_phase > 4"
+    }
+   ]
+  },
+  {
+   "id": "middle",
+   "caption": "RB passes into the middle to CB",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CB",
+       "kind": "auto"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "swing",
+     "when": "player(CB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "swing",
+   "caption": "CB swings it on to LF on the far side",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying and me.dist_to(cbOut) > 60 and me.dist_to(lfSpot) > 290",
+      "do": {
+       "carry_to": "cbOut",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "LF",
+       "kind": "auto"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "attack",
+     "when": "player(LF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 9"
+    }
+   ]
+  },
+  {
+   "id": "attack",
+   "caption": "LF attacks up the open left side",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.dist_to(their_goal) < 230",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken down: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "off-wall",
+   "by": 5,
+   "when": "puck.v < 0.85"
+  },
+  {
+   "id": "middle",
+   "by": 9,
+   "when": "event.pass_received(CB)"
+  },
+  {
+   "id": "far-side",
+   "by": 14,
+   "when": "event.pass_received(LF)"
+  },
+  {
+   "id": "attack",
+   "by": 20,
+   "when": "puck.u > 0.7"
+  }
+ ],
+ "points": {
+  "offWall": {
+   "u": 0.38,
+   "v": 0.76
+  },
+  "cbSpot": {
+   "u": 0.41,
+   "v": 0.58
+  },
+  "cbOut": {
+   "u": 0.45,
+   "v": 0.43
+  },
+  "lfSpot": {
+   "u": 0.5,
+   "v": 0.28
+  }
+ }
+}
