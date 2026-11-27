@@ -31,10 +31,10 @@ getter's body into the `.cpp` removes the need for it.
 | Property | Default | Meaning |
 |---|---|---|
 | `LowThreshold` | 0.25 | `IsLow()` — HUD pulses, AI should be heading up |
-| `BaseHoldSeconds` | 25 | resting hold |
+| `BaseHoldSeconds` | 39 | resting hold (was 25; +20%, then +30% after device playtesting) |
 | `EffortSpeedFactor` | 1.2 | extra drain per unit of `Speed / MaxUnderwaterSwimSpeed` |
-| `MinHoldSecondsAtSprint` | 11 | floor on the hold; 0 disables the clamp |
-| `RecoverSeconds` | 4 | surface time for a full refill |
+| `MinHoldSecondsAtSprint` | 17.16 | floor on the hold (was 11); 0 disables the clamp |
+| `RecoverSeconds` | 5.2 | surface time for a full refill (was 4; +30%) |
 | `RecoveredThreshold` | 0.5 | breath needed before the forced ascent lets go |
 | `FallbackMaxSwimSpeed` | 150 | effort denominator if there is no movement component |
 | `SnorkelTopOffset` | 22 cm | snorkel top above the head joint, fallback path only |
@@ -61,12 +61,19 @@ with `Speed` = `Velocity.Size()` (so sprint costs through the actual speed — n
 
 | Situation | Speed | Effort | Hold |
 |---|---|---|---|
-| still on the bottom | 0 | 1.00 | 25.0 s |
-| easing along | 30 cm/s | 1.24 | 20.2 s |
-| working | 100 cm/s | 1.80 | 13.9 s |
-| full sprint | 240 cm/s | 2.92 | 8.6 s raw → **11.0 s** after the `MinHoldSecondsAtSprint` clamp |
+| still on the bottom | 0 | 1.00 | 39.0 s |
+| easing along | 30 cm/s | 1.24 | 31.5 s |
+| working | 100 cm/s | 1.80 | 21.7 s |
+| full sprint | 240 cm/s | 2.92 | 13.4 s raw → **17.2 s** after the `MinHoldSecondsAtSprint` clamp |
 
-The raw curve at full sprint is 8.6 s. That is inside the reference's 8-20 s band but under the
+**Longer hold, slower recovery (device playtests):** every hold was raised 20%, then another 30%,
+and the surface recovery was lengthened 30% (`AirRecoverySeconds` random 3.9-7.8 s, default 5.2;
+referees 3.9). In play the hold comes from each swimmer's `FSnorkelerSkills::LungCapacitySeconds`
+(random 28.08-49.92 s, default 39; referees 46.8),
+which `ApplySkills` copies to `BaseHoldSeconds` with `MinHoldSecondsAtSprint` at the same 11:25
+ratio. The history below is quoted at the original 25 / 11.
+
+The raw curve at full sprint was 8.6 s. That is inside the reference's 8-20 s band but under the
 10-12 s the brief asked for, so `MinHoldSecondsAtSprint` = 11 caps the drain rather than bending
 `EffortSpeedFactor` away from its specified 1.2. Setting `MinHoldSecondsAtSprint` to 0 restores the
 pure curve; `EffortSpeedFactor` ≈ 0.95 would get the same 10-12 s without a clamp.

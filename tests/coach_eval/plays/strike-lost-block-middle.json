@@ -1,0 +1,174 @@
+{
+ "name": "strike-lost-block-middle",
+ "version": 1,
+ "description": "Their striker is faster and will win the puck: CF gets flat on the bottom right in front of him to block the path up the middle and then works for the steal, LF and RF drop in on either side of him for the pinch, the backs hold their line behind, and nobody lets him through the middle.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "block": {
+   "u": 0.42,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "opponent_skills": {
+   "CF": {
+    "SwimSpeed": 190,
+    "SprintMultiplier": 1.8
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "block",
+   "caption": "CF blocks the middle; LF and RF drop in either side",
+   "rules": {
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.3,
+        "v": 0.35
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.28,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.3,
+        "v": 0.65
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "do": {
+       "go_to": "block",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "u": 0.4,
+        "v": 0.38
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "u": 0.4,
+        "v": 0.62
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.steal or puck.carrier is teammate"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Strike lost: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Won it back",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "they-win",
+   "by": 4,
+   "when": "puck.carrier is opponent"
+  },
+  {
+   "id": "no-middle",
+   "never": true,
+   "when": "puck.carrier is opponent and puck.u < 0.35 and puck.v > 0.3 and puck.v < 0.7",
+   "until": "t_in_play > 12",
+   "text": "their carrier never gets through the middle into our third"
+  },
+  {
+   "id": "steal",
+   "by": 12,
+   "when": "event.steal or puck.carrier is teammate"
+  }
+ ],
+ "notes": ""
+}

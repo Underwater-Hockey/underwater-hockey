@@ -1,0 +1,225 @@
+{
+ "name": "one-on-two-defence",
+ "version": 1,
+ "description": "CB is our only back and two of them are coming at him. Do not dive at the carrier: shade toward the receiver so the pass lane is covered, let the carrier come to you, and go for the puck only when he is inside a stick length. Win it and clear it out behind both attackers.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "clearOut": {
+   "u": 0.38,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.34,
+   "v": 0.5
+  },
+  "opponent_carrier": "CF",
+  "players": {
+   "CB": {
+    "u": 0.2,
+    "v": 0.55,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CF": {
+    "u": 0.34,
+    "v": 0.5,
+    "down": true
+   },
+   "RF": {
+    "u": 0.42,
+    "v": 0.68,
+    "down": true
+   }
+  },
+  "opponent_count": 2,
+  "opponent_skills": {
+   "CF": {
+    "SwimSpeed": 105,
+    "ReactionMin": 0.5,
+    "ReactionMax": 0.9
+   },
+   "RF": {
+    "SwimSpeed": 105,
+    "ReactionMin": 0.5,
+    "ReactionMax": 0.9
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 71,
+  "seconds": 20
+ },
+ "phases": [
+  {
+   "id": "shade",
+   "caption": "CB shades toward the receiver, holds the goal side and lets the carrier come to him",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "clearOut",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 280",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.dist_to(puck) > 330",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 120
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "me.dist_to(puck) > 260",
+      "do": {
+       "press": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 140,
+        "side": 50
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "clear",
+     "when": "puck.carrier is me or puck.carrier is teammate"
+    },
+    {
+     "to": "held",
+     "when": "t_in_play > 18"
+    }
+   ]
+  },
+  {
+   "id": "clear",
+   "caption": "CB has won it: take it out behind both attackers, do not carry it back across our own goal",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "clearOut",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 280",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.dist_to(puck) > 330",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 120
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "me.dist_to(puck) > 260",
+      "do": {
+       "press": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 140,
+        "side": 50
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "shade",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "held",
+     "when": "t_in_play > 18"
+    }
+   ]
+  },
+  {
+   "id": "held",
+   "caption": "Held up: fifteen seconds and they have got nowhere",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "no-goal",
+   "never": true,
+   "when": "event.goal",
+   "until": "t_in_play > 15"
+  },
+  {
+   "id": "lane",
+   "never": true,
+   "when": "player(CB).dist_to(puck) > 400",
+   "until": "t_in_play > 15"
+  },
+  {
+   "id": "outcome",
+   "by": 15,
+   "when": "event.steal or puck.u > 0.5"
+  }
+ ],
+ "notes": "Their two attackers are staged on the demo profile with a slower cruise (105 cm/s) and a half-second reaction, because the lesson is CB's patience and not a straight race: on equal legs the pair simply swim round a lone back and the picture never happens. CB holds 140 cm goal-side of the puck and 50 cm toward their RF, and presses in whenever the play strings him out past 300 cm so the pass lane is covered, and only closes inside 190 cm - a stick length plus the blade's own metre. The clear only goes to u 0.38, not into their half: CB carrying the won puck up the pool and losing it there left him five metres behind the next attack, which is exactly the lane the coach does not want opened."
+}

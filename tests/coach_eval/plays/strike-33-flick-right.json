@@ -1,0 +1,293 @@
+{
+ "name": "strike-33-flick-right",
+ "version": 1,
+ "description": "Kick-off in the 3-3: CF strikes straight at the puck and flicks it to the right into RF's path at once; RF and RB drive up the right side to take it on, LF holds level on the left, CB sits on the bottom behind the puck and LB stays on the surface breathing.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "rfSpot": {
+   "u": 0.46,
+   "v": 0.68
+  },
+  "leftOption": {
+   "u": 0.48,
+   "v": 0.3
+  },
+  "rbLane": {
+   "u": 0.42,
+   "v": 0.8
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "CF goes straight at the puck; RF and RB set off up the right side",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "leftOption",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "screen": "CF",
+       "from": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "rbLane",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "release",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "release",
+   "caption": "CF flicks it right into RF at once",
+   "rules": {
+    "LF": [
+     {
+      "do": {
+       "hold": "leftOption",
+       "face": "puck"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "screen": "CF",
+       "from": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick",
+       "lead": 0
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "from": "puck",
+        "side": 200
+       },
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "screen": "CB",
+       "from": "puck_rest"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "rbLane",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "event.pass_received(RF) or player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "drive",
+   "caption": "RF and RB take it up the right side",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.dist_to(their_goal) < 230",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "wall"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 200
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "leftOption",
+       "face": "puck"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Strike lost: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "cf-first",
+   "by": 4,
+   "when": "player(CF).carrying",
+   "text": "CF wins the strike"
+  },
+  {
+   "id": "flick-right",
+   "by": 7,
+   "when": "event.pass_received(RF)",
+   "text": "the flick reaches RF"
+  },
+  {
+   "id": "right-side",
+   "by": 9,
+   "when": "puck.v > 0.62",
+   "text": "the puck is on the right side of the pool"
+  },
+  {
+   "id": "lb-up",
+   "never": true,
+   "when": "player(LB).down",
+   "until": "t_in_play > 8",
+   "text": "LB stays on the surface through the strike"
+  }
+ ],
+ "notes": "CF goes at the puck aimed 40 cm to the left of it, which is what puts the BLADE (not the body) on the puck first and wins the strike at 3.9 s; the flick is released on the pick-up tick, because a carrier who waits to turn is tackled by their striker within 0.2 s. CB screens their striker instead of sitting behind the puck: without that body in the way the strike is a coin toss. The one expectation that is not certain is the flick's collection - the puck lands forward-right about 2 s after the release and their CB arrives on it at the same moment (see tests/coach_eval/plays/_findings/strike-33-flick-right.md)."
+}

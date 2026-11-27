@@ -1,0 +1,210 @@
+{
+ "name": "backpick-via-back",
+ "version": 1,
+ "description": "Their forward drives the puck straight at CB. CB meets him head-on and makes him curl; RF swims round and sets up directly behind the carrier facing back toward our goal, and the moment he curls RF takes the puck off his stick and curls away with it.",
+ "team": "any",
+ "formation": "3-3",
+ "setup": {
+  "puck": {
+   "u": 0.4,
+   "v": 0.5
+  },
+  "players": {
+   "CB": {
+    "u": 0.32,
+    "v": 0.5,
+    "down": true
+   },
+   "RF": {
+    "u": 0.5,
+    "v": 0.6,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_carrier": "CF",
+  "opponent_players": {
+   "CF": {
+    "u": 0.42,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 61,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "set",
+   "caption": "CB meets the carrier head-on; RF swims round behind him",
+   "rules": {
+    "CB": [
+     {
+      "do": {
+       "screen": {
+        "opponent": "CF",
+        "from": "own_goal"
+       }
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "carrier",
+        "ahead": 140
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "pick",
+     "when": "player(RF).dist_to(carrier) < 230 and player(RF).u > opponent(CF).u"
+    },
+    {
+     "to": "pick",
+     "when": "t_in_phase > 3"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is teammate"
+    }
+   ]
+  },
+  {
+   "id": "pick",
+   "caption": "He curls into RF: RF takes it",
+   "rules": {
+    "CB": [
+     {
+      "do": {
+       "screen": {
+        "opponent": "CF",
+        "from": "own_goal"
+       }
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "when": "me.dist_to(puck) < 200",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "carrier",
+        "ahead": 150
+       },
+       "face": "carrier"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "away",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 9 or puck.carrier is teammate"
+    }
+   ]
+  },
+  {
+   "id": "away",
+   "caption": "RF curls away with it",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_phase > 2"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Back-pick",
+   "terminal": true
+  },
+  {
+   "id": "fail",
+   "caption": "Somebody else won it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "cb-front",
+   "by": 3,
+   "when": "player(CB).dist_to(puck) < 200"
+  },
+  {
+   "id": "rf-behind",
+   "by": 5,
+   "when": "player(RF).dist_to(opponent(CF)) < 200 and player(RF).u > opponent(CF).u",
+   "text": "RF is on the far side of the carrier"
+  },
+  {
+   "id": "steal-by-rf",
+   "by": 10,
+   "when": "player(RF).carrying"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'backpick-via-back' (UWH wiki back-picks). The key is CB: `press` let the carrier break sideways past him and RF, sitting behind, could never get a blade on the puck - his blade hovered 70-130 cm away for 8 s, because a swimmer behind a carrier is on the wrong side of the body and our own steering goes round it. CB on `screen` (opponent CF, from own_goal) puts a body head-on 120 cm in front of the carrier instead; he turns into RF and RF takes it at about 2 s on every run. RF sets up 1.4 m behind the carrier (go_to from carrier, ahead 140) and only then presses."
+}

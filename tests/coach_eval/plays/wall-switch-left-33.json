@@ -1,0 +1,357 @@
+{
+ "name": "wall-switch-left-33",
+ "version": 1,
+ "description": "LF drives the left wall and is stopped by a defender, LB behind him: when LF stalls, LB curls off the wall into the middle, LF passes back-inside to CF, CF flicks across to RF who has dropped into the open water on the right, RF curls and carries up the right with RB coming up diagonally in support.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallUp": {
+   "u": 0.75,
+   "v": 0.04
+  },
+  "cfBack": {
+   "u": 0.52,
+   "v": 0.18
+  },
+  "rfDrop": {
+   "u": 0.55,
+   "v": 0.4
+  },
+  "lbMiddle": {
+   "u": 0.46,
+   "v": 0.3
+  },
+  "rightUp": {
+   "u": 0.8,
+   "v": 0.75
+  },
+  "rbSupport": {
+   "u": 0.62,
+   "v": 0.66
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.6,
+   "v": 0.04
+  },
+  "carrier": "LF",
+  "players": {
+   "LF": {
+    "u": 0.58,
+    "v": 0.04,
+    "down": true
+   },
+   "LB": {
+    "u": 0.5,
+    "v": 0.04,
+    "down": true
+   },
+   "CB": {
+    "u": 0.44,
+    "v": 0.12,
+    "down": false
+   },
+   "CF": {
+    "u": 0.62,
+    "v": 0.2,
+    "down": true
+   },
+   "RF": {
+    "u": 0.66,
+    "v": 0.4,
+    "down": false
+   },
+   "RB": {
+    "u": 0.32,
+    "v": 0.4,
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "CB": {
+    "u": 0.68,
+    "v": 0.04,
+    "down": true
+   },
+   "RB": {
+    "u": 0.66,
+    "v": 0.12,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 13,
+  "seconds": 18
+ },
+ "phases": [
+  {
+   "id": "drive",
+   "caption": "LF drives the left wall into the defender; CF drops back inside",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "wall"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "LF",
+        "behind": 180
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfBack",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": "rfDrop",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "back",
+     "when": "player(LF).stalled(0.8)"
+    },
+    {
+     "to": "back",
+     "when": "t_in_phase > 2"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "back",
+   "caption": "Stalled: LB curls into the middle, LF passes back-inside to CF",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CF",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": "lbMiddle",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": "cfBack",
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfDrop",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "across",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "across",
+   "caption": "CF flicks it across to RF in the open water",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": "rfDrop",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "rbSupport",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": "lbMiddle",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "right",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "right",
+   "caption": "RF curls and carries up the right; RB supports",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightUp",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 200,
+        "side": 150
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.v > 0.6"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 10"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Switched to the open side",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "back-inside",
+   "by": 6,
+   "when": "event.pass_received(CF)"
+  },
+  {
+   "id": "across",
+   "by": 10,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "switched",
+   "by": 12,
+   "when": "puck.v > 0.5"
+  },
+  {
+   "id": "no-loss",
+   "never": true,
+   "when": "puck.carrier is opponent",
+   "until": "phase == end"
+  }
+ ],
+ "notes": "Static defenders stack the left wall. The stall is LF's own stalled(0.8) against the defender, with a 2 s fallback. CF drops back and a lane inside and RF drops to about 3 m off CF, so both passes are inside the coach-mode flick; the switch completes when RF carries the puck over the middle of the pool."
+}

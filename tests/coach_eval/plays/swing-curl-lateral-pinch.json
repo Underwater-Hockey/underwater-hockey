@@ -1,0 +1,261 @@
+{
+ "name": "swing-curl-lateral-pinch",
+ "version": 1,
+ "description": "RB, under pressure on the right wall, curls and passes laterally to CB; CB swims it across toward the left wall where LF has set up on the far side of their defender, and we pinch him between LF and CB and come out up the left wall.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "curlTo": {
+   "u": 0.4,
+   "v": 0.86
+  },
+  "cbShow": {
+   "u": 0.42,
+   "v": 0.76
+  },
+  "across": {
+   "u": 0.46,
+   "v": 0.2
+  },
+  "lfFar": {
+   "u": 0.52,
+   "v": 0.05
+  },
+  "upLeft": {
+   "u": 0.75,
+   "v": 0.06
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.45,
+   "v": 0.94
+  },
+  "carrier": "RB",
+  "players": {
+   "RB": {
+    "u": 0.43,
+    "v": 0.94,
+    "down": true
+   },
+   "CB": {
+    "u": 0.4,
+    "v": 0.7,
+    "down": true
+   },
+   "LF": {
+    "u": 0.55,
+    "v": 0.08,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "static",
+  "opponent_players": {
+   "LB": {
+    "u": 0.5,
+    "v": 0.92,
+    "down": true
+   },
+   "RF": {
+    "u": 0.5,
+    "v": 0.15,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 11,
+  "seconds": 22
+ },
+ "phases": [
+  {
+   "id": "curl",
+   "caption": "RB curls off the pressure and passes laterally to CB",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and t_in_phase > 0.8 and player(CB).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "CB",
+       "kind": "auto",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "curlTo",
+       "style": "shield"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbShow",
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfFar",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "swim",
+     "when": "player(CB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "swim",
+   "caption": "CB swims it across the pool to the left",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "across",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfFar",
+       "face": "puck"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "pinch",
+     "when": "player(CB).carrying and puck.v < 0.24"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "pinch",
+   "caption": "Pinch their defender between LF and CB and come out up the left wall",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upLeft",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfFar",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.62"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 10"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Out up the left wall",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "lateral",
+   "by": 5,
+   "when": "event.pass_received(CB)"
+  },
+  {
+   "id": "across",
+   "by": 14,
+   "when": "player(CB).carrying and puck.v < 0.25"
+  },
+  {
+   "id": "pinch",
+   "by": 16,
+   "when": "teammates_within(opponent(RF), 200) >= 2"
+  }
+ ],
+ "notes": "Static defenders. The curl is carry_to style shield toward a point back and inside for about a second; CB shows level and a lane inside so the lateral pass is inside the 3 m flick. LF sits on the wall side of their RF, so CB's carry across finishes with the defender between the two of them."
+}

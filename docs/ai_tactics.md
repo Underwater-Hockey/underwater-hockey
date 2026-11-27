@@ -167,6 +167,14 @@ so a 6-a-side team wants **3 down**, a 4-a-side team 2, and the old 1v1 / 2v1 ca
 * **Early surface.** Below `EarlySurfaceFraction` (0.6), not carrying, **and not the man on the puck**
   (chaser, second man or presser), a bot may top up *only* if at least `EffectiveDesiredDown`
   teammates stay down after it leaves. Logged as `surfacing early: 3 teammates down (want 3)`.
+  The head count is `CountTeammatesStayingDown()`, which **ignores teammates who have already decided
+  to go up** (2026-09-17): they are still Underwater for a second or two while they rise, so counting
+  them let a whole line leave on the same tick, each of them satisfied that the others were staying.
+  Two more rules keep a body on the tile: of a pair of **cycling** positions both still down, the one
+  with **less air goes first** (the fuller one used to top up early and the emptier one was then held
+  down to its low mark, so the two surfaced back to back), and the **last back on the bottom never
+  leaves for a top-up** at all - "never leave the goal unattended" is the backs' job, and only the
+  genuine low-breath rule moves them.
   Otherwise it postpones, logs `staying down: only 2 down (want 3)` once, and rides it out to
   `LowBreathFraction` (0.25) and the breath component's forced ascent beyond that.
 * **Return.** A recovering bot goes back down as soon as breath ≥ `RecoverBreathFraction` (0.9) and

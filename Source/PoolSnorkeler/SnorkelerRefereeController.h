@@ -75,6 +75,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|Referee") bool IsAtSpot() const;
 	/** This role's restart spot, Z at the surface capsule height. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Referee") FVector GetSpot() const;
+	/** Where role RoleIndex stands in the cover triangle around a puck resting at PuckLoc - no velocity
+	    lead, no push-out off the players - using the class-default tunables and the same bearing table,
+	    radius shrink and arena inset as ComputeCoverTarget. The game mode uses it as the restart spot,
+	    so the formation the referees wait in at a restart IS the one they cover from; bNorthTable picks
+	    the bearing table (a puck on the centre line uses the south one, as ComputeCoverTarget does). */
+	static FVector KickoffVertex(int32 RoleIndex, const FVector& PuckLoc, const FBox& Arena, bool bNorthTable = false);
 
 	// ---- events from the game mode --------------------------------------------
 	/** A goal has just been scored. The goal referee signals it and fetches the puck; the others go
@@ -230,4 +236,10 @@ protected:
 	float SignalTimer = 0.f;
 	/** So the "ready" signal is issued once per Ready phase. */
 	bool bReadySignalled = false;
+	/** From the buzzer until the puck is first touched (carried, bumped, or moved off its spot) the
+	    referee holds its kickoff vertex instead of chasing the led, pushed-out cover target. */
+	bool bHoldKickoff = false;
+	/** Where the puck was when that hold began (captured on the first Cover tick). */
+	FVector KickoffPuckLoc = FVector::ZeroVector;
+	bool bHasKickoffPuck = false;
 };

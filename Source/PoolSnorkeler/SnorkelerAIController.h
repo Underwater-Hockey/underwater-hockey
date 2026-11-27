@@ -15,6 +15,15 @@ class APuckActor;
 class USnorkelerMovementComponent;
 class UBreathComponent;
 
+// Coach mode (docs/coach_mode.md "Part 1 runtime"). Declared rather than included: the play data
+// model is plain C++ that changes under Live Coding, and nothing in this header needs its layout -
+// only SnorkelerAIController.cpp, which includes UwhPlaybookSubsystem.h. The two enums are
+// opaque-enum-declared (they have a fixed underlying type), which is all a parameter needs.
+struct FUwhResolvedAction;
+struct FSnorkelerAiPositionDef;
+enum class EUwhPassKind : uint8;
+enum class EUwhContainSide : uint8;
+
 /** What the bot is doing this tick. Evaluated top-down every frame in Tick(). */
 UENUM(BlueprintType)
 enum class EUwhAiState : uint8
@@ -37,7 +46,16 @@ enum class EUwhAiState : uint8
 	/** Dead ball (a goal has been scored, the buzzer has not gone): surface and swim back to my own
 	    restart spot on the wall, stop there facing the centre. The whole tree is bypassed while the
 	    game mode says play is not live (docs/referees.md). */
-	ReturnToWall	UMETA(DisplayName = "Return to wall")
+	ReturnToWall	UMETA(DisplayName = "Return to wall"),
+	/** Not in the game (docs/substitutions.md): swim at the surface to my spot in the team's substitution
+	    box and wait there. Bypasses the whole tree, the dead-ball ReturnToWall included. */
+	Bench		UMETA(DisplayName = "Bench"),
+	/** A coach-mode play has a rule for me this tick and it is not "default": the whole tree below is
+	    bypassed and the rule's verb is executed instead (docs/coach_mode.md "Part 1 runtime"). The
+	    sub-state is the rule's address, so GetAiDetail() reads "Scripted(<phase>/<rule>)".
+	    APPENDED on purpose: this enum is reflected and its values are written into sample rows, so
+	    the existing ones must not shift. */
+	Scripted	UMETA(DisplayName = "Scripted")
 };
 
 /**
@@ -134,6 +152,21 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
+	// ---- reproducibility ------------------------------------------------------
+	/** Pin every bot's own random stream to (run seed, profile name).
+	    Without this a controller mixed a draw from the engine's GLOBAL generator into its seed, so
+	    its stream depended on how many draws everything before it had taken - which in the warm
+	    `-SimServe` process means the runs EARLIER IN THE BATCH. That is what made the same play,
+	    the same seed and the same clock score differently from one batch to the next
+	    (`tests/coach_eval/plays/_findings/_reproducibility.md`). The profile name already tells two
+	    bots apart on its own, so the global draw was only ever buying variety BETWEEN SESSIONS,
+	    which is what `Clear` restores. Set by USimScenarioLibrary::SetupScenario and by coach mode's
+	    demo tuning; normal play never calls it.
+	    Pass a World to re-seed the controllers that already exist under the new rule; the sim
+	    harness spawns its bots afterwards and so passes none. */
+	static void SetDeterministicSeed(int32 Seed, UWorld* World = nullptr);
+	static void ClearDeterministicSeed();
+
 	// ---- state --------------------------------------------------------------
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhAiState GetState() const { return State; }
 	/** Human-readable state, for the log and for a HUD readout.
@@ -155,6 +188,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhAiRole GetAiRole() const { return AiRole; }
 	/** This bot's position for the match (LF / CF / RF / LW / C / RW / LB / CB / RB / FB). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") EUwhPosition GetAssignedPosition() const { return AssignedPosition; }
+	/** The position a player preference maps to in a formation: the first entry of the preference's
+	    fallback list that the formation fields (docs/player_profile.md), or the formation's first slot
+	    for Any. Never fails - every list ends on a position all five formations have. */
+	static EUwhPosition ResolvePreferredPosition(EUwhFormation Formation, EUwhPreferredPosition Preference);
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") FString GetPositionName() const;
 	/** The formation my team is playing this match ("3-3", "2-3-1", ...). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") FString GetFormationName() const;
@@ -166,6 +203,11 @@ public:
 	/** Re-deal this bot's position from the roster and the team's formation. Called by the game mode
 	    when the formation is changed live; harmless at any other time. */
 	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void RefreshAssignedPosition();
+	/** Pin this bot to a position for good (clears bAutoAssignPosition) and derive the legacy role
+	    from it. A staged scenario names every bot's position in its run spec ("position", built by
+	    FUwhPlayLoader::BuildRunSpec), because dealing by roster index only matches the spec's
+	    intent when the roster is a prefix of the formation order. Logged. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") void PinPosition(EUwhPosition Position);
 	/** How many of my team should be on the bottom right now: max(DesiredDown, ceil(TeamSize x DownFraction)). */
 	UFUNCTION(BlueprintPure, Category = "UWH|AI") int32 GetDesiredDown() const { return EffectiveDesiredDown; }
 	/** Back to the opening state and all timers cleared; called by the game mode after a goal. */
@@ -181,7 +223,7 @@ public:
 	// ---- tunables -----------------------------------------------------------
 	/** Blade-tip distance at which a steal is attempted. 30.48 cm = 12 in, matching the pawn's own
 	    ASnorkelerCharacter::StealRadius, which is what actually decides whether it lands. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealRadius = 30.48f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealRadius = 60.96f;   // matches the pawn's doubled 24 in
 	/** Seconds between steal attempts, so a failed one is not retried every frame. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float StealCooldownSeconds = 0.3f;
 	/** Horizontal distance to the puck at which the AI stops surface-swimming and dives (cm). */
@@ -215,6 +257,33 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearance = 200.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeClearanceDepth = 130.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI") float RefereeAvoidGain = 1.4f;
+	/** Coach mode only (a play is running): swimmers who are not contesting each other steer round each
+	    other instead of meeting head-on. A passive / static side (the "cones") goes round the side
+	    running the play; the side running the play goes round everybody in its way. Only a
+	    body AHEAD of the swimmer and nearer than its target bends the line, and the push is sideways,
+	    so progress is kept. 0 = off. Without it a passive forward on its way to its slot met the wall
+	    swing's finisher head-on, both stopped dead, and the stuck watchdog lifted the finisher off the
+	    puck. A live (default) side running no play never avoids anybody: contact stays in the game. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyClearance = 180.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyAvoidGain = 1.8f;
+	/** ...and the bend is never more than this many degrees off the line the bot wanted, so going round
+	    somebody can never become going the other way. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyAvoidMaxAngle = 45.f;
+	/** How far off the line to the target a body still counts as being in the way (cm). Two swim
+	    capsules are 76 cm across, so anything beyond about a metre is simply beside the path. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachBodyCorridor = 110.f;
+	/** Coach mode only: a chase for a loose puck stops sprinting and eases its input off inside this
+	    distance (cm; 0 = off), so a receiver arrives at a landing pass instead of orbiting it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveDistance = 200.f;
+	/** ...and holds station once the target is this close (cm), which for a loose puck means inside
+	    ArmReach, so the pick-up fires whichever way the blade happens to point. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveStopDistance = 80.f;
+	/** ...except once the puck has actually come to REST, when the receiver closes to this instead
+	    (cm). The hold above exists so a receiver does not orbit a puck that is still travelling; on a
+	    puck that has stopped it was a handicap, because the pick-up goes to whoever is nearest when
+	    the lock expires and a converging defender only had to be willing to close the last 80 cm
+	    (`_findings/swing-when-stacked.md`: their RF won a landed flick by 2 cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Coach") float CoachArriveRestStopDistance = 25.f;
 
 	// ---- court geometry (cm; see CLAUDE.md "Conventions") -------------------
 	/** Goal line defended by White (the human). */
@@ -506,6 +575,9 @@ protected:
 	    wall spot (ASnorkelerGameMode::GetTeamStartLocationAt with my RestartWallY), stop inside
 	    ReturnToWallStopDistance, face the centre, keep the ascend held. Sub-state "swim" / "wall". */
 	void TickReturnToWall(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const ASnorkelerGameMode* GM);
+	/** Bench: to my bench spot in the substitution box at the surface (sprinting across a long leg when
+	    called off), then face the pitch and wait. Sub-state "to-box" / "to-spot" / "box". */
+	void TickBench(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, const ASnorkelerGameMode* GM);
 	/** The basin the AI is allowed to swim in, shrunk by BoundsInset. */
 	FBox GetPlayBounds(const ASnorkelerCharacter* Me) const;
 	/** Point in the goal the AI is attacking (the goal its opponents defend). */
@@ -518,8 +590,9 @@ protected:
 	// =========================================================================
 	// Tactics helpers (implementations in the .cpp; all null-safe)
 	// =========================================================================
-	/** Seed the per-controller stream off the pawn name and the spawn time, so two bots that share a
-	    class still differ. Also picks this bot's noise phases and its preferred support side. */
+	/** Seed the per-controller stream off the pawn's profile name (plus the run seed when one has
+	    been set, else a draw from the engine's global generator), so two bots that share a class
+	    still differ. Also picks this bot's noise phases and its preferred support side. */
 	void SeedRandom(const APawn* ForPawn);
 	/** Sample a fresh reaction delay from the pawn's skills and log it. */
 	void TriggerReaction(const ASnorkelerCharacter* Me, const TCHAR* Why);
@@ -536,6 +609,12 @@ protected:
 	static float BreathFractionOf(const ASnorkelerCharacter* C);
 	/** How many of my teammates (me excluded, the human included) are down right now. */
 	int32 CountTeammatesDown() const;
+	/** Teammates on the bottom who are NOT already on their way up to breathe (a bot that decided to
+	    surface this tick is still Underwater for a second or two). The early-surface and cycle rules
+	    read this, so several bots deciding in the same tick cannot all leave on the same head-count. */
+	int32 CountTeammatesStayingDown() const;
+	/** True while this bot has decided to go up and breathe (or is up breathing). */
+	bool IsRecoveringBreath() const { return bBreathRecovering; }
 
 	/** Nearest opponent threatening the puck at PuckLoc, or null. OutDist is that opponent's blade
 	    distance to the puck. */
@@ -656,6 +735,42 @@ protected:
 	FVector ChoosePositionSlot(const ASnorkelerCharacter* Me, const FVector& Anchor,
 		EUwhFormationMode Mode, FString& OutName) const;
 
+	// =========================================================================
+	// Coach mode: scripted plays (docs/coach_mode.md "Part 1 runtime")
+	//
+	// A play is a LAYER over this tree, never a replacement for it. Everything below is dead code
+	// until UUwhPlaybookSubsystem has a play loaded and started: GetActiveRule() then hands back one
+	// already-resolved action per bot per tick, and the hook in Tick runs it instead of the state
+	// machine. A "default" rule (or no rule at all) falls straight through, so a bot with no play
+	// behaves exactly as it always has.
+	// =========================================================================
+	/** Execute one resolved play action. Every verb maps onto the helpers above (SwimToPoint,
+	    SwimToSupport, HoldStation, SwimToPuck, TickSteal, ScoreCarryHeadings, PassToReceiver...), and
+	    every one of them asserts this tick's vertical intent, exactly as the tree's states do. */
+	void ExecuteScriptedAction(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
+		const FUwhResolvedAction& Action, float DeltaSeconds);
+	/** The Steal approach - the blade-on-the-puck geometry, the containment offset and (optionally)
+	    the attempt itself. Shared by the Steal STATE and by a play's "press" / "steal" verbs, which
+	    differ only in whether the steal is attempted and which side the contain comes from.
+	    EUwhContainSide::None keeps the tree's own rule (contain a wall carrier from the open water).
+	    The sub-state is only written while State is Steal: under a play it is the rule's address. */
+	void TickSteal(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC, bool bAttemptSteal,
+		EUwhContainSide Contain);
+	/** Aim at a CHOSEN receiver's blade (led by Lead seconds of their velocity, PassLeadSeconds when
+	    Lead < 0) and release. The aiming half of TryHandoff / TrySwing, factored out so there is one
+	    aiming path: Kind Auto bumps inside Skills.BumpDistance and flicks beyond it. False (and
+	    nothing released) if we are not carrying, are off the bottom, or bRequireClearLane and the
+    lane is not safe. Logs nothing - the callers say what the pass was for.
+	    bAimedRelease (a scripted `pass_to`): lead a moving receiver by the puck's own travel time and
+	    send the puck ALONG THE AIM rather than along the blade, so the pass goes where the coach drew
+	    it without waiting for the body to turn. The tree's own handoff leaves it false. */
+	bool PassToReceiver(ASnorkelerCharacter* Me, ASnorkelerCharacter* Receiver, EUwhPassKind Kind,
+		float Lead, bool bRequireClearLane, bool bAimedRelease = false);
+	/** A position's effective slot row: the playbook's formation override for C's team when there is
+	    one, else the built-in table. EVERY read of a position's slots, flags or class inside this
+	    controller goes through here, so a Tier-1 formation override needs no other change. */
+	bool GetPositionDef(const ASnorkelerCharacter* C, EUwhPosition Position, FSnorkelerAiPositionDef& Out) const;
+
 	// ---- state timers -------------------------------------------------------
 	float StateTime = 0.f;
 	float StealTimer = 0.f;
@@ -668,7 +783,8 @@ protected:
 	TWeakObjectPtr<APuckActor> CachedPuck;
 
 	// ---- A. reaction --------------------------------------------------------
-	/** Per-controller stream: seeded from the pawn name + spawn time in SeedRandom(). */
+	/** Per-controller stream: seeded in SeedRandom() from the profile name plus either the pinned
+	    run seed (SetDeterministicSeed) or a draw from the engine's global generator. */
 	FRandomStream Rng;
 	bool bRngSeeded = false;
 	/** Counts down; while positive the bot takes no new decision and re-issues its held steering. */
@@ -734,6 +850,13 @@ protected:
 	/** Log throttles, so a steady condition does not spam the log every frame. */
 	bool bLoggedStayDown = false;
 	bool bLoggedHolding = false;
+
+	/** Coach mode: my team is running "passive" this tick (it positions and covers but never steals).
+	    Refreshed once per tick from UUwhPlaybookSubsystem::GetTeamMode; false whenever no play is
+	    loaded, which is what keeps the unscripted tree untouched. */
+	bool bTickPassiveTeam = false;
+	/** CoachBodyClearance mode for this tick: 0 off, 1 my side is a cone, 2 my side runs the play. */
+	uint8 TickCoachAvoid = 0;
 
 	// ---- H. strategy state --------------------------------------------------
 	/** Team size AssignedPosition was computed for, so it is re-derived when bots join or leave. */
