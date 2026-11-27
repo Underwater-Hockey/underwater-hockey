@@ -1,0 +1,29 @@
+name: Feature or proposal
+description: A new feature, or a bigger change that needs discussion first (see GOVERNANCE.md).
+labels: ["enhancement", "needs triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing or not working today? Describe the problem before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposal
+      description: What should change?
+    validations:
+      required: true
+  - type: textarea
+    id: affects
+    attributes:
+      label: What it affects
+      description: Systems, platforms, other features, assets or dependencies it touches.
+  - type: checkboxes
+    id: proposal
+    attributes:
+      label: Proposal process
+      options:
+        - label: This is a new mode, platform, dependency, rules change or networking, so it needs a comment period (GOVERNANCE.md)

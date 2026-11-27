@@ -1,5 +1,9 @@
 # PoolSnorkeler — project notes for Claude Code
 
+@AGENTS.md
+
+The rules for agents (and contributors) are in `AGENTS.md`, imported above. What follows is the architecture reference for the codebase.
+
 Third-person snorkeling game in a realistic Olympic (World Aquatics FR) 50 m outdoor pool. Unreal Engine **5.8.2**, standalone C++ project (NOT wizard-generated; assembled from `unreal/_staging`), Windows 11, Visual Studio 2022 ("Game development with C++").
 
 **One-click setup:** double-click `setup.bat` (checks VS 2022, copies the template mannequin from `UE_5.8/Templates/TP_ThirdPerson`, compiles `PoolSnorkelerEditor`, runs `Scripts/build_level.py` headlessly, opens the editor). Re-running is safe.

@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in the game, the editor tooling or the build is broken.
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Search open and closed issues first. One bug per issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start PoolLevel, AddBot Black 700
+        2. Dive onto the puck at the east wall
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options: [Windows editor (PIE), Windows packaged, macOS, Linux, iPhone, Android, Headless sim]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or build
+      description: "`git rev-parse --short HEAD`, or the store build number."
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots or a clip
+      description: Relevant lines from Saved/Logs, with any personal paths removed.
+      render: text

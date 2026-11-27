@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, cody/admiring-dijkstra-k7e6mv]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Python tests and repository hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # LFS objects are not fetched: the checks only need the pointer files and attributes.
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Repository hygiene
+        run: python3 Scripts/check_repo.py
+      - name: Metrics and sim tests
+        run: python3 tests/test_metrics.py
+      - name: Byte-compile Python tooling
+        run: python3 -m compileall -q Content/Python Scripts tests

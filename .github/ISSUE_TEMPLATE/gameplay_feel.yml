@@ -1,0 +1,31 @@
+name: Gameplay feel
+description: Something does not feel like real underwater hockey (puck, swimming, AI, referees, rules).
+labels: ["gameplay", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Players, coaches and referees know things code reviews miss. Tell us what real play looks like.
+  - type: textarea
+    id: real
+    attributes:
+      label: What happens in a real game
+      description: Rule numbers (CMAS) or videos are welcome but not required.
+    validations:
+      required: true
+  - type: textarea
+    id: game
+    attributes:
+      label: What the game does instead
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Puck (bump, flick, carry), Swimming and breath, AI tactics, Referees and restarts, Rules and scoring, Controls, Camera, Other]
+  - type: input
+    id: experience
+    attributes:
+      label: Your underwater hockey experience (optional)
+      placeholder: e.g. 8 years, club player, level 2 referee
