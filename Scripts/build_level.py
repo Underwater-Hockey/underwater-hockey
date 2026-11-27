@@ -373,6 +373,13 @@ def new_material(name):
     if EAL.does_asset_exist(path):
         EAL.delete_asset(path)
     mat = AT.create_asset(name, MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
+    if mat is None and EAL.does_asset_exist(path):
+        # The delete failed because something still references the material (typically the open
+        # PoolLevel's instanced meshes). Rebuild the existing asset in place instead of failing.
+        mat = unreal.load_asset(path)
+        if mat is not None:
+            MEL.delete_all_material_expressions(mat)
+            warn("%s is still referenced; rebuilt it in place" % name)
     return mat
 
 
@@ -1606,7 +1613,18 @@ def set_default_map(full):
         warn("could not update DefaultEngine.ini: %r" % e)
 
 
+def _release_pool_level():
+    """Switch to a blank map so nothing in /Game/Pool is held by the open PoolLevel. Otherwise the
+    materials its actors use (M_Deck, M_Metal, M_Grate) cannot be deleted and re-created."""
+    try:
+        unreal.EditorLoadingAndSavingUtils.new_blank_map(False)
+        log("switched to a blank map before rebuilding assets")
+    except Exception as e:  # noqa: BLE001
+        warn("could not switch to a blank map: %r" % e)
+
+
 def main():
+    _release_pool_level()
     tex = import_all()
     # Low-poly stand-ins for the engine sphere / cylinder. Independent of everything else and
     # non-fatal: if the stage fails the C++ keeps using the engine primitives (docs/ios_rendering.md).
