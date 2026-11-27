@@ -76,3 +76,18 @@ Manual route: open `PoolSnorkeler.uproject`, accept the rebuild prompt, then Out
 `python Scripts/gen_assets.py` (needs numpy + Pillow) rewrites `RawAssets/`; re-run `build_level.py` afterwards.
 
 See `CLAUDE.md` for architecture notes.
+
+## Contributing
+
+PoolSnorkeler is open to contributions from players, coaches, referees, artists and developers,
+including people working with coding agents. Start with [CONTRIBUTING.md](CONTRIBUTING.md); agents
+follow [AGENTS.md](AGENTS.md). Where the project is going is in [ROADMAP.md](ROADMAP.md), and how
+decisions are made is in [GOVERNANCE.md](GOVERNANCE.md). Everyone follows the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately ([SECURITY.md](SECURITY.md)).
+
+## License
+
+PoolSnorkeler is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
+option. Unreal Engine is not part of this repository and is licensed separately by Epic Games under
+the Unreal Engine EULA. Required notices are in [NOTICE](NOTICE).
+

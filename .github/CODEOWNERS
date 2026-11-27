@@ -1,0 +1,13 @@
+# Maintainers who review each area. GitHub requests their review automatically.
+# See GOVERNANCE.md for how maintainers are added.
+*                         @Underwater-Hockey
+
+# Licence, governance and agent rules change only through a proposal.
+/LICENSE-*                @Underwater-Hockey
+/NOTICE                   @Underwater-Hockey
+/AGENTS.md                @Underwater-Hockey
+/GOVERNANCE.md            @Underwater-Hockey
+/.github/                 @Underwater-Hockey
+
+# Release and signing config.
+/Config/                  @Underwater-Hockey

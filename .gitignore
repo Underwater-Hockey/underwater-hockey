@@ -62,3 +62,20 @@ CMakeLists.txt
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Epic sample content: copied from the local engine install by setup.bat / setup.sh, never committed
+Content/Characters/Mannequins/
+Content/StarterContent/
+
+# Agent scratch notes, captures and local agent state (see AGENTS.md)
+plan/
+.claude/settings.local.json
+
+# Secrets and signing material
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
