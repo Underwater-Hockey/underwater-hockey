@@ -1,4 +1,4 @@
-// PoolSnorkeler - breath-hold model for a snorkeler (player or AI).
+// Underwater Hockey - breath-hold model for a snorkeler (player or AI).
 // Contract shared by the AI (reads it) and the HUD (draws it). Implementation lives in BreathComponent.cpp.
 #pragma once
 

@@ -1,4 +1,4 @@
-// PoolSnorkeler - the chief (deck) referee's station and the two underwater signals.
+// Underwater Hockey - the chief (deck) referee's station and the two underwater signals.
 // Design contract: docs/signals.md.
 //
 // A referees' table on the south deck at the middle of the pitch, a folding chair beside it, and a

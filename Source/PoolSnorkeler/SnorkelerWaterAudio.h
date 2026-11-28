@@ -1,4 +1,4 @@
-// PoolSnorkeler - procedural water sounds for a swimmer (surfacing, diving, swimming underwater).
+// Underwater Hockey - procedural water sounds for a swimmer (surfacing, diving, swimming underwater).
 //
 // USnorkelerWaterAudioComponent is a USynthComponent: the sound is synthesised on the audio render
 // thread by FSnorkelerWaterDsp (SnorkelerWaterDsp.h), so there are no sound .uassets at all. The

@@ -1,4 +1,4 @@
-// PoolSnorkeler - selectable venues: what surrounds the one pool (docs/venues.md).
+// Underwater Hockey - selectable venues: what surrounds the one pool (docs/venues.md).
 //
 // There is exactly one level, /Game/Pool/Maps/PoolLevel, built once by Scripts/build_level.py in
 // the Windows editor. A venue is therefore not a map: it is runtime dressing layered onto that

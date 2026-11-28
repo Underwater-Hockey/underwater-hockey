@@ -1,4 +1,4 @@
-// PoolSnorkeler - generated skin-and-suit body mesh (see SnorkelerBodyMesh.h).
+// Underwater Hockey - generated skin-and-suit body mesh (see SnorkelerBodyMesh.h).
 //
 // How the shape is made: every part is a LOFT, a stack of closed cross-section rings joined into a
 // tube. A ring is a superellipse with separate radii on each side of its centre (front / back and

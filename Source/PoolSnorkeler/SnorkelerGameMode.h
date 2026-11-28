@@ -1,4 +1,4 @@
-// PoolSnorkeler - single-player underwater-hockey match rules (score, match phases, dead-ball
+// Underwater Hockey - single-player underwater-hockey match rules (score, match phases, dead-ball
 // restarts, the water referees). Design contract: docs/referees.md.
 #pragma once
 

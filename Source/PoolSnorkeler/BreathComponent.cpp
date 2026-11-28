@@ -1,4 +1,4 @@
-// PoolSnorkeler - breath-hold model. See BreathComponent.h for the contract and the tuning table.
+// Underwater Hockey - breath-hold model. See BreathComponent.h for the contract and the tuning table.
 //
 // Deliberately pawn-agnostic: everything it needs is found on its own owner by class or by
 // component name, so an AI-driven ASnorkelerCharacter runs the identical model with no

@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-mode demonstration camera (docs/coach_mode.md "Part 2 of the runtime:
+// Underwater Hockey - the coach-mode demonstration camera (docs/coach_mode.md "Part 2 of the runtime:
 // showing it to a group", milestone M2).
 //
 // Why a pawn and not a camera actor: the coach has to DRIVE it (pan, zoom, orbit, switch modes)

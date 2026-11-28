@@ -1,4 +1,4 @@
-// PoolSnorkeler - generated skin-and-suit body mesh for ASnorkelerCharacter.
+// Underwater Hockey - generated skin-and-suit body mesh for ASnorkelerCharacter.
 //
 // The swimmer's body is ONE smooth, continuous mesh (torso, neck, arms, hands, legs and feet) built
 // from lofted cross-sections in code, plus a separate head. Nothing here is a UObject: the builder

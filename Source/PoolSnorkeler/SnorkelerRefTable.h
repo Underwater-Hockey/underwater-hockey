@@ -1,4 +1,4 @@
-// PoolSnorkeler - the referees' (officials') table on the south deck: a live scoreboard facing the
+// Underwater Hockey - the referees' (officials') table on the south deck: a live scoreboard facing the
 // pool and the two table officials who man it. Presentation only - no match logic reads any of it.
 // Placement, scoreboard, officials and the draw-call budget: docs/ref_table.md.
 #pragma once

@@ -1,5 +1,5 @@
 #!/bin/sh
-# PoolSnorkeler - build and run the coach-play condition-language unit test.
+# Underwater Hockey - build and run the coach-play condition-language unit test.
 #
 #   tests/cpp/run.sh
 #

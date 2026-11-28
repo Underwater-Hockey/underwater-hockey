@@ -1,4 +1,4 @@
-// PoolSnorkeler - one water referee: holds the coverage triangle during play, signals goals,
+// Underwater Hockey - one water referee: holds the coverage triangle during play, signals goals,
 // carries the puck back to the centre spot and gives the READY signal. Design contract:
 // docs/referees.md "Referee bots". Procedural C++ like ASnorkelerAIController: no behaviour tree,
 // no blackboard, no navmesh.

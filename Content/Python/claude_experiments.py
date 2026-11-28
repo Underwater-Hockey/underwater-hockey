@@ -1,4 +1,4 @@
-"""Scenario runner for PoolSnorkeler bot experiments (editor-side Python, driven over MCP).
+"""Scenario runner for Underwater Hockey bot experiments (editor-side Python, driven over MCP).
 
 run(name, bots, seconds, script=None, on_setup=None, dilation=1.0, scenario=None)
   bots: list of dicts {team:'Black'|'White', y:float, skills:{...} or None}

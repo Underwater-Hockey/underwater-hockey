@@ -1,4 +1,4 @@
-// PoolSnorkeler - shared underwater-hockey types.
+// Underwater Hockey - shared underwater-hockey types.
 #pragma once
 
 #include "CoreMinimal.h"

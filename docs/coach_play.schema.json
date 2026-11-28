@@ -1243,6 +1243,6 @@
  "required": [
   "play"
  ],
- "title": "PoolSnorkeler coach-mode play (docs/coach_mode.md Part 1)",
+ "title": "Underwater Hockey coach-mode play (docs/coach_mode.md Part 1)",
  "type": "object"
 }

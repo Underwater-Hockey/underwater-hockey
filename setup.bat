@@ -1,7 +1,7 @@
 @echo off
 setlocal
 rem ============================================================
-rem  PoolSnorkeler one-click setup: compile -> build level -> open editor
+rem  Underwater Hockey one-click setup: compile -> build level -> open editor
 rem  Double-click this file. Safe to re-run.
 rem ============================================================
 set "PROJ_DIR=%~dp0"

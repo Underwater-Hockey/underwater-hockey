@@ -1,4 +1,4 @@
-// PoolSnorkeler - third-person snorkeler pawn (underwater-hockey player).
+// Underwater Hockey - third-person snorkeler pawn (underwater-hockey player).
 #pragma once
 
 #include "CoreMinimal.h"

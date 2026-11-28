@@ -1,4 +1,4 @@
-"""Coach-mode playbook helper for PoolSnorkeler (docs/coach_mode.md).
+"""Coach-mode playbook helper for Underwater Hockey (docs/coach_mode.md).
 
 Two halves, like `claude_sim`:
 

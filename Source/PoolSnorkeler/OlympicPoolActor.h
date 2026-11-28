@@ -1,4 +1,4 @@
-// PoolSnorkeler - procedurally assembled Olympic (World Aquatics FR) 50 m pool.
+// Underwater Hockey - procedurally assembled Olympic (World Aquatics FR) 50 m pool.
 // Geometry is built from instanced engine primitives so it lights/collides like normal static meshes.
 #pragma once
 

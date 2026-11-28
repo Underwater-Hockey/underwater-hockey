@@ -1,4 +1,4 @@
-// PoolSnorkeler - the built-in AI formation slot tables (docs/ai_tactics.md "The tables").
+// Underwater Hockey - the built-in AI formation slot tables (docs/ai_tactics.md "The tables").
 //
 // These three types used to live in the anonymous namespace at the top of SnorkelerAIController.cpp.
 // They moved out here so the coach-mode playbook can read exactly the rows the AI reads

@@ -1,4 +1,4 @@
-// PoolSnorkeler - unit test for the coach-play condition language (Source/PoolSnorkeler/UwhPlayExpr.*).
+// Underwater Hockey - unit test for the coach-play condition language (Source/PoolSnorkeler/UwhPlayExpr.*).
 //
 // Plain C++17, no engine, no test framework: tests/cpp/run.sh compiles this together with
 // UwhPlayExpr.cpp and runs it. The point of the exercise is that the parser and the evaluator can

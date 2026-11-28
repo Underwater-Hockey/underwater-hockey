@@ -1,4 +1,4 @@
-// PoolSnorkeler - the human player's persisted choices (see SnorkelerPlayerProfile.h).
+// Underwater Hockey - the human player's persisted choices (see SnorkelerPlayerProfile.h).
 
 #include "SnorkelerPlayerProfile.h"
 #include "PoolSnorkeler.h"

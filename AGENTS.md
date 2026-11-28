@@ -1,4 +1,4 @@
-# Rules for agents working on PoolSnorkeler
+# Rules for agents working on Underwater Hockey
 
 This file is for coding agents (Claude Code, Codex, Cursor, Gemini, Copilot and the rest) and for the
 people who run them. Humans follow the same rules through [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -106,7 +106,7 @@ you depart from a SHOULD, say so and why in the PR.
 
 ## This repository
 
-PoolSnorkeler is an underwater hockey and snorkeling game in Unreal Engine 5.8 (C++, procedural
+Underwater Hockey is an underwater hockey and snorkeling game in Unreal Engine 5.8 (C++, procedural
 level, AI bots, headless simulation harness). Targets: Windows editor, iOS, Android.
 
 ### Layout

@@ -1,5 +1,5 @@
 """
-PoolSnorkeler level builder.  Run INSIDE the Unreal Editor (Python Editor Script Plugin):
+Underwater Hockey level builder.  Run INSIDE the Unreal Editor (Python Editor Script Plugin):
 
     py "<project>/Scripts/build_level.py"
 

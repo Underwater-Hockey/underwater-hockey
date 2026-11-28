@@ -1,4 +1,4 @@
-// PoolSnorkeler - the translated strings and the language setting (see SnorkelerLocalization.h).
+// Underwater Hockey - the translated strings and the language setting (see SnorkelerLocalization.h).
 
 #include "SnorkelerLocalization.h"
 #include "PoolSnorkeler.h"

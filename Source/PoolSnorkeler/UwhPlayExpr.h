@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-play condition language (docs/coach_mode.md "Conditions").
+// Underwater Hockey - the coach-play condition language (docs/coach_mode.md "Conditions").
 //
 // PURE STANDARD C++ ON PURPOSE. This header and UwhPlayExpr.cpp must not include any Unreal
 // header or use any Unreal type (no FString, TArray, UE_LOG, check()...), so the tokenizer,

@@ -2,7 +2,7 @@
   <img src="docs/images/icon.png" width="120" alt="Underwater Hockey app icon: a white hockey stick and a black puck on a blue tile">
 </p>
 
-# PoolSnorkeler
+# Underwater Hockey
 
 Realistic Olympic-pool snorkeling in Unreal Engine 5.8. Third person or first person (Tab); swim on the
 surface or dive under it.
@@ -96,7 +96,7 @@ See `CLAUDE.md` for architecture notes.
 
 ## Contributing
 
-PoolSnorkeler is open to contributions from players, coaches, referees, artists and developers,
+Underwater Hockey is open to contributions from players, coaches, referees, artists and developers,
 including people working with coding agents. Start with [CONTRIBUTING.md](CONTRIBUTING.md); agents
 follow [AGENTS.md](AGENTS.md). Where the project is going is in [ROADMAP.md](ROADMAP.md), and how
 decisions are made is in [GOVERNANCE.md](GOVERNANCE.md). Everyone follows the
@@ -104,6 +104,6 @@ decisions are made is in [GOVERNANCE.md](GOVERNANCE.md). Everyone follows the
 
 ## License
 
-PoolSnorkeler is licensed under the [Apache License 2.0](LICENSE). Unreal Engine is not part of
+Underwater Hockey is licensed under the [Apache License 2.0](LICENSE). Unreal Engine is not part of
 this repository and is licensed separately by Epic Games under the Unreal Engine EULA. Required notices are in [NOTICE](NOTICE).
 

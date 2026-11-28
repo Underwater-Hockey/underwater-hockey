@@ -1,4 +1,4 @@
-// PoolSnorkeler - the belt camera rig pawn (docs/camera_rig.md). See the header for the design; this
+// Underwater Hockey - the belt camera rig pawn (docs/camera_rig.md). See the header for the design; this
 // file is the motor, the head, the tracker, the runtime-built input and the primitive dressing.
 #include "SnorkelerCameraRig.h"
 #include "PoolSnorkeler.h"
