@@ -87,7 +87,6 @@ decisions are made is in [GOVERNANCE.md](GOVERNANCE.md). Everyone follows the
 
 ## License
 
-PoolSnorkeler is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
-option. Unreal Engine is not part of this repository and is licensed separately by Epic Games under
-the Unreal Engine EULA. Required notices are in [NOTICE](NOTICE).
+PoolSnorkeler is licensed under [Apache-2.0](LICENSE-APACHE). Unreal Engine is not part of this
+repository and is licensed separately by Epic Games under the Unreal Engine EULA. Required notices are in [NOTICE](NOTICE).
 
