@@ -47,3 +47,6 @@
 *.cs  text
 *.ini text
 *.uproject text
+
+# README images stay in plain git (small, resized copies) so the README renders without LFS.
+docs/images/** -filter -diff -merge binary

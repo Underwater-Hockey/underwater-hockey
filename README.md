@@ -1,7 +1,21 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Underwater Hockey app icon: a puck and pusher in underwater light">
+</p>
+
 # PoolSnorkeler
 
 Realistic Olympic-pool snorkeling in Unreal Engine 5.8. Third person or first person (Tab); swim on the
 surface or dive under it.
+
+![Six against six on the bottom of the pool](docs/images/six-v-six.jpg)
+
+| | |
+|---|---|
+| ![Diving for the puck](docs/images/dive.jpg) | ![First-person view out of the mask](docs/images/mask.jpg) |
+| ![Tap to bump, hold to flick](docs/images/flick.jpg) | ![The referees signal a goal](docs/images/goal.jpg) |
+| ![Indoor, outdoor and beach venues](docs/images/venues.jpg) | ![The game menu: free swim, 1 v 1, 3 v 3, 6 v 6, camera rig and coach](docs/images/menu.jpg) |
+
+Screenshots are captures of the iPhone build with its touch controls.
 
 ## Controls
 | Input | Action |

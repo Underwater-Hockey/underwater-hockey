@@ -33,6 +33,8 @@ Build/IOS/Resources/**, Store/**   App icon, launch screen and store art generat
                                    Scripts/gen_store_assets.py; store screenshots are captures of
                                    the game itself.
 Content/Playbook/*.json            Plays written for the game's coach mode.
+docs/images/*                      README screenshots and icon, resized from Store/ and
+                                   Build/IOS/Resources/.
 
 Third-party material
 

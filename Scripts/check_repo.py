@@ -11,7 +11,8 @@ Checks:
   2. No password-like ini keys carry a value in tracked Config/*.ini files.
   3. No Epic sample content (the template mannequin, Starter Content) is tracked.
   4. Every tracked binary-type file is routed through Git LFS by .gitattributes, and no other tracked
-     file is larger than MAX_PLAIN_BYTES.
+     file is larger than MAX_PLAIN_BYTES. README images under docs/images/ are the exception: they
+     stay in plain git so the README renders without LFS, and each must be under MAX_README_IMAGE_BYTES.
   5. CLAUDE.md imports AGENTS.md, so every agent reads the same rules.
 """
 import os
@@ -20,6 +21,8 @@ import subprocess
 import sys
 
 MAX_PLAIN_BYTES = 2 * 1024 * 1024
+MAX_README_IMAGE_BYTES = 300 * 1024
+README_IMAGES = "docs/images/"
 
 FORBIDDEN_NAME = re.compile(
     r"(\.keystore|\.jks|\.p12|\.pfx|\.mobileprovision|\.provisionprofile|\.pem|\.key|\.cer|\.certSigningRequest)$"
@@ -66,7 +69,14 @@ def main():
                     if m and not m.group(2).strip().startswith(("<", ";")):
                         problems.append(f"{f}:{n}: {m.group(1)} has a value; secrets go in Config/UserEngine.ini")
 
-    binary = [f for f in files if os.path.splitext(f)[1].lower() in LFS_EXTENSIONS]
+    for f in files:
+        if f.startswith(README_IMAGES) and os.path.isfile(f):
+            size = os.path.getsize(f)
+            if size > MAX_README_IMAGE_BYTES:
+                problems.append(f"{f}: {size // 1024} KiB README image; resize it under "
+                                f"{MAX_README_IMAGE_BYTES // 1024} KiB")
+    binary = [f for f in files if os.path.splitext(f)[1].lower() in LFS_EXTENSIONS
+              and not f.startswith(README_IMAGES)]
     if binary:
         out = subprocess.run(["git", "check-attr", "filter", "-z", "--stdin"], input="\0".join(binary),
                              check=True, capture_output=True, text=True).stdout.split("\0")
