@@ -2046,8 +2046,9 @@ void ASnorkelerCharacter::ResolveBodyAssets()
 void ASnorkelerCharacter::FindPoolAndRegisterWater()
 {
 	if (!SnorkelerMovement) { return; }
-	// First pool only. Not a for-with-return: Apple clang errors on a loop whose increment can
-	// never run (-Wunreachable-code-loop-increment), which breaks the iOS build.
+	// First pool only. Not a for-with-return: clang (Android and Apple) errors on a loop whose
+	// increment can never run (-Werror,-Wunreachable-code-loop-increment), which breaks the
+	// Android and iOS builds.
 	if (TActorIterator<AOlympicPoolActor> It(GetWorld()); It)
 	{
 		SnorkelerMovement->SetWaterBounds(It->GetWaterBounds());

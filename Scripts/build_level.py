@@ -374,6 +374,13 @@ def new_material(name):
     if EAL.does_asset_exist(path):
         EAL.delete_asset(path)
     mat = AT.create_asset(name, MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
+    if mat is None and EAL.does_asset_exist(path):
+        # The delete failed because something still references the material (typically the open
+        # PoolLevel's instanced meshes). Rebuild the existing asset in place instead of failing.
+        mat = unreal.load_asset(path)
+        if mat is not None:
+            MEL.delete_all_material_expressions(mat)
+            warn("%s is still referenced; rebuilt it in place" % name)
     return mat
 
 
@@ -1478,6 +1485,26 @@ def build_water_material(tex):
     return mat
 
 
+def build_sky_material():
+    """M_SkySphere: the sky dome material the mobile renderer needs.
+
+    On desktop, SkyAtmosphere paints the background by itself. The mobile renderer (iOS, Android)
+    does not: it needs a mesh whose material has IsSky set, or the whole background renders black
+    and the screen says "SkyAtmosphere needs a mesh with an IsSky material on mobile". This is the
+    engine's own recipe: unlit, two-sided, emissive = SkyAtmosphereViewLuminance. On desktop the
+    dome draws the same atmosphere, so both look alike.
+    """
+    mat = new_material("M_SkySphere")
+    set_props(mat, [("shading_model", unreal.MaterialShadingModel.MSM_UNLIT),
+                    ("two_sided", True),
+                    ("is_sky", True),
+                    ("used_with_static_lighting", False)], "M_SkySphere")
+    lum = node(mat, unreal.MaterialExpressionSkyAtmosphereViewLuminance, -400, 0)
+    connect_prop(lum, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat)
+    return mat
+
+
 def build_materials(tex):
     stage("materials")
     mats = {}
@@ -1493,7 +1520,8 @@ def build_materials(tex):
                      ("skin", build_skin_material),
                      ("pp", lambda: build_underwater_pp(tex)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex)),
-                     ("water", lambda: build_water_material(tex))]:
+                     ("water", lambda: build_water_material(tex)),
+                     ("sky", build_sky_material)]:
         try:
             mats[name] = fn()
         except Exception as e:
@@ -1729,6 +1757,17 @@ def build_level(mats):
             warn("sun light function: %r" % e)
 
     spawn(unreal.SkyAtmosphere, (0, 0, 0), label="SkyAtmosphere")
+    # Sky dome with the IsSky material (see build_sky_material): without it mobile renders a
+    # black background. 1 km across, centred on the pool, well outside the 200 m ground strips.
+    if mats.get("sky"):
+        dome = spawn(unreal.StaticMeshActor, (cx, cy, 0), label="SkySphere")
+        dmc = dome.get_component_by_class(unreal.StaticMeshComponent)
+        dmc.set_mobility(unreal.ComponentMobility.MOVABLE)
+        dmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Sphere"))
+        dmc.set_material(0, mats["sky"])
+        dmc.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+        set_props(dmc, [("cast_shadow", False), ("affect_distance_field_lighting", False)], "SkySphere")
+        dome.set_actor_scale3d(unreal.Vector(1000.0, 1000.0, 1000.0))
     sky = spawn(unreal.SkyLight, (0, 0, 500), label="SkyLight")
     skc = sky.get_component_by_class(unreal.SkyLightComponent)
     skc.set_editor_property("real_time_capture", True)
@@ -1986,7 +2025,18 @@ def set_default_map(full):
         warn("could not update DefaultEngine.ini: %r" % e)
 
 
+def _release_pool_level():
+    """Switch to a blank map so nothing in /Game/Pool is held by the open PoolLevel. Otherwise the
+    materials its actors use (M_Deck, M_Metal, M_Grate) cannot be deleted and re-created."""
+    try:
+        unreal.EditorLoadingAndSavingUtils.new_blank_map(False)
+        log("switched to a blank map before rebuilding assets")
+    except Exception as e:  # noqa: BLE001
+        warn("could not switch to a blank map: %r" % e)
+
+
 def main():
+    _release_pool_level()
     tex = import_all()
     # Low-poly stand-ins for the engine sphere / cylinder. Independent of everything else and
     # non-fatal: if the stage fails the C++ keeps using the engine primitives (docs/ios_rendering.md).
