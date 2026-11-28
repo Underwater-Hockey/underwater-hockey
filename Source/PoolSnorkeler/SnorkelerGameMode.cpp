@@ -13,6 +13,7 @@
 #include "SnorkelerCameraRig.h"
 #include "SnorkelerSettings.h"
 #include "UwhDeckRefereeStation.h"
+#include "UwhRefDeskGameMode.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -1034,6 +1035,11 @@ void ASnorkelerGameMode::ResetAfterGoal()
 	ResetPuckToCentre();
 	ResetPlayerToOwnWall();
 	ResetOpponentToOwnWall();
+}
+
+void ASnorkelerGameMode::RefDesk()
+{
+	AUwhRefDeskGameMode::OpenRefDesk(this);
 }
 
 void ASnorkelerGameMode::ResetMatch()

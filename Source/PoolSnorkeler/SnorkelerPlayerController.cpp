@@ -2,6 +2,7 @@
 #include "PoolSnorkeler.h"
 #include "SnorkelerCameraRig.h"
 #include "SnorkelerCharacter.h"
+#include "UwhRefDeskGameMode.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerAIController.h"
 #include "SnorkelerLocalization.h"
@@ -493,6 +494,12 @@ void ASnorkelerPlayerController::UpdateLayout()
 	MenuButton.Radius = ViewR;
 	MenuButton.Centre = FVector2D(Safe.Left + ViewR, Safe.Top + ViewR);
 
+	// REF (the Ref Desk, docs/tournament_manager.md): the same small disc, straight under MENU. The AIR gauge
+	// runs to MENU's right, so the left edge below it is the free spot.
+	FSnorkelerTouchButtonState& RefButton = TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Ref)];
+	RefButton.Radius = ViewR;
+	RefButton.Centre = FVector2D(Safe.Left + ViewR, Safe.Top + ViewR * 3.f + Gap);
+
 	// AUTO and the ZOOM track. AUTO takes STICK's disc (same spot, same radius: it is the rig's most-pressed
 	// button and the thumb already knows where that is). The track stands on the safe right edge above it,
 	// 1x at the bottom and MaxZoom at the top, with room under it for the "1x" end label; on a short screen
@@ -506,6 +513,7 @@ void ASnorkelerPlayerController::UpdateLayout()
 		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Dive)].Radius = 0.f;
 		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Rise)].Radius = 0.f;
 		ViewButton.Radius = 0.f;
+		RefButton.Radius = 0.f;
 
 		const float TrackX = SafeRight - FMath::Max(0.f, ZoomSliderMarginX) * PointPx;
 		const float TrackBottom = static_cast<float>(AutoButton.Centre.Y) - AutoButton.Radius - 26.f * PointPx;
@@ -543,6 +551,7 @@ void ASnorkelerPlayerController::UpdateLayout()
 		TouchState.Buttons[static_cast<int32>(ESnorkelerTouchButton::Rise)].Radius = 0.f;
 		ViewButton.Radius = 0.f;
 		AutoButton.Radius = 0.f;
+		RefButton.Radius = 0.f;
 
 		const float SmallR = FMath::Max(8.f, CoachButtonRadius * PointPx);
 		const float PlayR = FMath::Max(SmallR, CoachPlayButtonRadius * PointPx);
@@ -691,6 +700,12 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		if (HitButton->Button == ESnorkelerTouchButton::Menu)
 		{
 			OpenMenu();
+			return;
+		}
+		// REF is an action too: it reopens the level as the Ref Desk, so nothing after it matters.
+		if (HitButton->Button == ESnorkelerTouchButton::Ref)
+		{
+			AUwhRefDeskGameMode::OpenRefDesk(this);
 			return;
 		}
 		const ESnorkelerTouchButton HitWhich = HitButton->Button;

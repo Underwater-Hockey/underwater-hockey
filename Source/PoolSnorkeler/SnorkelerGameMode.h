@@ -322,6 +322,11 @@ public:
 	/** The bot playing the subbed-off human's position (null while the human is in the game). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Subs") ASnorkelerCharacter* GetHumanStandIn() const { return HumanStandIn.Get(); }
 
+	/** Console: `RefDesk` - reopen this level as the Ref Desk, the tournament manager / officiating
+	    mode for a real match (AUwhRefDeskGameMode, docs/tournament_manager.md). The REF touch button
+	    does the same on a phone. */
+	UFUNCTION(Exec) void RefDesk();
+
 	/** The restart buzzer: phase Playing, HUD flash, every player AI gets its kickoff reaction, the
 	    human gets control back, referees go back to covering. Safe to call from any phase (the sim
 	    harness uses it to make play live at once). */

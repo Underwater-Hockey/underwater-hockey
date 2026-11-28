@@ -896,6 +896,10 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 				DrawPlate(CentreX - Pt(9.f), CentreY + Bar * Pt(6.f) - Pt(1.25f), Pt(18.f), Pt(2.5f), Pt(1.25f), Ink);
 			}
 			break;
+		case ESnorkelerTouchButton::Ref:
+			// The Ref Desk (docs/tournament_manager.md). "REF" is the sport's own word, so it is not translated.
+			DrawUiText(FitUiText(TEXT("REF"), 13.f, true, LabelMaxW), CentreX, CentreY, 13.f, true, Ink, 0.5f, 0.5f);
+			break;
 		case ESnorkelerTouchButton::Auto:
 		{
 			// CAMERA RIG: the tracker is on, so the button wears the same bold outer ring the steal uses,

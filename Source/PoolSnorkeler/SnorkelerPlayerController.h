@@ -42,6 +42,8 @@ enum class ESnorkelerTouchButton : uint8
 	CoachNext    UMETA(DisplayName = "NEXT (step to the next phase)"),
 	CoachSpeed   UMETA(DisplayName = "SPEED (x1 / x0.5 / x0.25)"),
 	CoachCamera  UMETA(DisplayName = "CAMERA (top / follow)"),
+	/** Opens the Ref Desk (docs/tournament_manager.md). Under MENU, top-left; radius 0 in the rig and coach camera. */
+	Ref     UMETA(DisplayName = "REF (open the Ref Desk)"),
 	Count   UMETA(Hidden),
 };
 
@@ -422,7 +424,8 @@ struct FSnorkelerCoachPlayEntry
  *   - bottom-right, a thumb cluster: a large STICK button (IA_Stick - tap bumps, hold past FlickHoldTime
  *     and release flicks) where the right thumb rests, with DIVE (IA_Descend, held) to its left and
  *     RISE (IA_Ascend, held) above it;
- *   - VIEW top-right (IA_ToggleView) and MENU top-left, 48 pt each.
+ *   - VIEW top-right (IA_ToggleView) and MENU top-left, 48 pt each;
+ *   - REF under MENU, the same size: opens the Ref Desk, the officiating mode (docs/tournament_manager.md).
  *
  * All four buttons, the stick and the look can be held at once (MaxTouchPoints fingers).
  */

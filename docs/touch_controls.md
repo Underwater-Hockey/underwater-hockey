@@ -21,7 +21,7 @@ Two files do the work:
   safe area (notch / Dynamic Island / home indicator) inset on all four sides
  +--------------------------------------------------------------------------+
  | (MENU) [AIR =====--- 14 s]  [o WHITE  3 : 2  BLACK o]              (VIEW) |  <- MENU / VIEW: 48 pt; AIR beside MENU
- |                                      3 v 3                                 |
+ | (REF)                                3 v 3                                 |  <- REF: 48 pt, under MENU
  |                                                                           |
  |                                  |                                        |
  |        (  o  )                   |                                        |
@@ -46,6 +46,7 @@ Two files do the work:
 | **STICK** | Thumb cluster, bottom-right corner, largest | `IA_Stick` | Press → `Input_StickStarted`: a quick arm reach (`StartStickReach`) on every press, then a steal if another swimmer's puck is in range (flat `StealRadius` 24 in from the stick point, on the bottom; the button wears a green `TouchStealColor` ring whenever that is true), else the hold clock starts. **Tap** (released within `FlickTapMaxSeconds` 0.2 s) = bump. **Hold** = flick power building from `FlickMinPower` 40% to 100% at `FlickHoldTime` **1 s**; the release flicks with that power (distance and arc height scale). The filling arc on the button closes at 1 s, and the `FLICK` pill under the screen centre shows the power as a bar. |
 | **VIEW** | Top-right, 48 pt, camera icon | `IA_ToggleView` | One toggle per press (injected for exactly one frame, because the action is bound to `Started` only). |
 | **MENU** | Top-left, 48 pt, menu icon; the AIR gauge sits beside it | none | Opens the menu (home / pause page, GAME SETTINGS, PLAYER). While the menu is open every press goes to its tiles, all fingers are released and nothing is injected. Also M, gamepad Start, console `ToggleMenu`. |
+| **REF** | Top-left, under MENU, 48 pt | none (no pawn action) | Acts on the press, like MENU: reopens the level as the Ref Desk, the officiating / tournament mode (`AUwhRefDeskGameMode::OpenRefDesk`, docs/tournament_manager.md). Hidden in the camera rig and the coach camera. The console twin is `RefDesk`. |
 
 Peak simultaneous fingers: stick + look + a button = **3**, occasionally 4 (STICK while diving).
 `MaxTouchPoints` is 5.
@@ -154,7 +155,7 @@ and `FlickAimDeadZone` keep the 1280×720 reference pixels they were tuned in.
 | `bInvertLookY` | `false` | Drag up looks up by default (the mouse convention). |
 | `ButtonRadius` | `30` | DIVE and RISE (60 pt across). |
 | `StickButtonRadius` | `42` | STICK (84 pt across). |
-| `ViewButtonRadius` | `24` | VIEW and MENU (48 pt across; Apple's minimum target is 44). |
+| `ViewButtonRadius` | `24` | VIEW, MENU and REF (48 pt across; Apple's minimum target is 44). |
 | `ButtonSpacing` | `10` | Gap between STICK and the discs around it. |
 | `ButtonMarginX` | `8` | Safe right edge → STICK disc. |
 | `ButtonMarginY` | `8` | Safe bottom edge → STICK disc. |

@@ -27,7 +27,7 @@ Nothing in this document has been applied to the project. It is a plan, not a ch
 | 12 | **Canvas HUD scaling / safe area** | **CAUTION — half a day** | `ASnorkelerHUD` scales only the breath bar by `clamp(min(ClipX/1280, ClipY/720), 0.5, 4)`. Score, goal banner and `FLICK` marker use fixed scales, so they render ~half relative size on a 2556×1179 phone. Nothing accounts for the Dynamic Island or home indicator. |
 | 13 | **`SimHarness` headless subsystem** | **GO — harmless, optionally excluded** | Inert without `-SimSpec=` on the command line (`SimHarness.cpp:767`), which iOS will never supply. It costs the `Json`/`JsonUtilities` deps in the shipping binary and ~1,105 lines of dead code. Wrap in `#if !UE_BUILD_SHIPPING` if you care; otherwise ignore. |
 | 14 | **`-nullrhi` sim harness relevance** | **N/A** | The whole headless-sim loop (`claude_sim.py`, DebugGame editor DLL, `-nullrhi -nosound`) is a Windows-side development tool. It has no bearing on the iOS build and nothing about it needs to ship. Keep using it on the PC. |
-| 15 | **Save data** | **GO — there is none** | No `USaveGame`, no `SaveGameToSlot`, no `GameUserSettings` usage anywhere in `Source/`. Scores are transient. Fine for TestFlight; you'll want settings persistence before a real release. |
+| 15 | **Save data** | **GO** | The game itself saves nothing (no `USaveGame`). The Ref Desk (`docs/tournament_manager.md`) writes plain-text files under `Saved/RefDesk` with `FFileHelper` (tournament, match logs, reports). On iOS that is the app's Documents folder, which `bSupportsFilesApp` / `bSupportsITunesFileSharing` now expose in the Files app so reports can be shared. |
 | 16 | **Content footprint** | **GO — tiny** | 21 `.uasset`/`.umap` files, 9 raw source assets (7 PNGs, 2 WAVs). The .ipa will be dominated by the engine binary, not content. Expect roughly 150–300 MB. |
 | 17 | **Console commands in Shipping** | **CAUTION** | `AddBot`, `SetFormation`, `ResetMatch`, `ToggleCameraView`, `AddReferee`, `RemoveBots` are `UFUNCTION(Exec)`. The console is compiled out of Shipping. Ship **Development** to TestFlight while iterating — and note `DefaultInput.ini` already has `bShowConsoleOnFourFingerTap=True`, so a four-finger tap gives you the console on device. |
 
@@ -440,7 +440,8 @@ Two smaller things:
   and watch for "Texture streaming pool over budget" spam.
 - **Frame Rate Lock.** `IOSRuntimeSettings` exposes `Frame Rate Lock` (None / 20 / 30 / 60) and
   `Enable Dynamic Max FPS`. Lock 30 for the first builds; unlock once you know where you are.
-- **Save data: none exists.** No `USaveGame` anywhere. Fine for TestFlight. Before a real release
+- **Save data: only the Ref Desk's.** No `USaveGame` anywhere; the Ref Desk writes `Saved/RefDesk`
+  (Documents, visible in the Files app). Fine for TestFlight. Before a real release
   you want at minimum: touch sensitivity, invert-Y, control-layout side (left/right handed), and
   probably a match-settings persistence (`OpponentBotCount`, formation).
 - **`SimHarness`** stays inert on device (`FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), …)`
