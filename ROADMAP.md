@@ -1,6 +1,6 @@
 # Roadmap
 
-Where PoolSnorkeler is going. This is a direction, not a promise. Each item links its issue: comment
+Where Underwater Hockey is going. This is a direction, not a promise. Each item links its issue: comment
 there before you start. For anything not listed, open a `proposal` issue first ([GOVERNANCE.md](GOVERNANCE.md)).
 
 ## Goals
