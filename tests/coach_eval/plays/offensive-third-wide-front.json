@@ -1,0 +1,132 @@
+{
+ "name": "offensive-third-wide-front",
+ "version": 1,
+ "description": "In their third we score from the wide front of the goal, not the corners: CF turns in from the right toward the front of the goal, RF and LF spread across the front, and if it goes into a corner only the forward on that side goes in after it.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "turnIn": {"u": 0.84, "v": 0.6},
+  "goalFront": {"u": 0.96, "v": 0.5},
+  "cbCover": {"u": 0.7, "v": 0.5},
+  "rightCornerEdge": {"u": 0.86, "v": 0.78}
+ },
+ "setup": {
+  "puck": {"u": 0.72, "v": 0.85},
+  "carrier": "CF",
+  "players": {
+   "CF": {"u": 0.7, "v": 0.85, "down": true},
+   "RF": {"u": 0.78, "v": 0.7, "down": true},
+   "LF": {"u": 0.8, "v": 0.35, "down": true},
+   "CB": {"u": 0.6, "v": 0.6, "down": true},
+   "*": {"down": false}
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CB": {"u": 0.9, "v": 0.6, "down": true},
+   "LB": {"u": 0.88, "v": 0.45, "down": true},
+   "*": {"at": {"u": 0.3, "v": 0.5}, "down": false}
+  },
+  "opponent_skills": {
+   "*": {"SwimSpeed": 125},
+   "CB": {"SwimSpeed": 110, "Reach": 105, "ReactionMin": 0.45, "ReactionMax": 0.8},
+   "LB": {"SwimSpeed": 110, "Reach": 105, "ReactionMin": 0.45, "ReactionMax": 0.8}
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seconds": 24,
+  "seed": 5
+ },
+ "phases": [
+  {
+   "id": "attack",
+   "caption": "CF turns in to the front of the goal; RF and LF spread across it",
+   "rules": {
+    "CF": [
+     {"when": "me.carrying and me.dist_to(their_goal) < 190", "do": "shoot"},
+     {
+      "when": "me.carrying and puck.v > 0.7 and puck.u < 0.8",
+      "do": {"carry_to": "turnIn", "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "goalFront", "style": "direct", "speed": "sprint"}},
+     {"when": "puck.carrier is opponent", "do": {"steal": {"contain": "none"}}},
+     {
+      "when": "puck.dist_to(their_corner_right) < 300 or puck.dist_to(their_corner_left) < 300",
+      "do": {"hold": {"u": 0.8, "v": 0.5}, "face": "puck", "depth": "bottom"}
+     },
+     {"when": "puck.loose", "do": "chase_puck"},
+     {
+      "do": {"go_to": {"from": "puck", "ahead": 120, "side": 0}, "depth": "bottom", "speed": "sprint"}
+     }
+    ],
+    "RF": [
+     {"when": "me.carrying and me.dist_to(their_goal) < 190", "do": "shoot"},
+     {
+      "when": "me.carrying and puck.v > 0.7 and puck.u < 0.8",
+      "do": {"carry_to": "turnIn", "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "goalFront", "style": "direct", "speed": "sprint"}},
+     {
+      "when": "puck.dist_to(their_corner_right) < 300",
+      "do": {"go_to": "rightCornerEdge", "depth": "bottom", "speed": "sprint"}
+     },
+     {"when": "puck.carrier is opponent", "do": {"steal": {"contain": "none"}}},
+     {"when": "puck.loose and puck.dist_to(their_corner_left) > 300", "do": "chase_puck"},
+     {
+      "do": {"go_to": {"from": "puck", "ahead": 120, "side": 240}, "depth": "bottom", "speed": "sprint"}
+     }
+    ],
+    "LF": [
+     {"when": "me.carrying and me.dist_to(their_goal) < 190", "do": "shoot"},
+     {
+      "when": "me.carrying and puck.v > 0.7 and puck.u < 0.8",
+      "do": {"carry_to": "turnIn", "style": "direct", "speed": "sprint"}
+     },
+     {"when": "me.carrying", "do": {"carry_to": "goalFront", "style": "direct", "speed": "sprint"}},
+     {
+      "when": "puck.dist_to(their_corner_right) < 300",
+      "do": {"go_to": {"from": "puck", "ahead": 120, "side": -240}, "depth": "bottom", "speed": "sprint"}
+     },
+     {"when": "puck.carrier is opponent", "do": {"steal": {"contain": "none"}}},
+     {"when": "puck.dist_to(their_corner_left) < 300", "do": "chase_puck"},
+     {"when": "puck.loose", "do": "chase_puck"},
+     {
+      "do": {"go_to": {"from": "puck", "ahead": 120, "side": -240}, "depth": "bottom", "speed": "sprint"}
+     }
+    ],
+    "CB": [
+     {"when": "me.carrying", "do": {"carry_to": "goalFront", "style": "direct", "speed": "sprint"}},
+     {
+      "when": "puck.carrier is opponent and puck.dist_to(cbCover) < 300",
+      "do": {"steal": {"contain": "none"}}
+     },
+     {"do": {"hold": "cbCover", "face": "puck", "depth": "bottom"}}
+    ],
+    "*": [
+     {"when": "me.carrying", "do": {"carry_to": "goalFront", "style": "direct", "speed": "sprint"}},
+     {"do": "default"}
+    ]
+   },
+   "next": [
+    {"to": "end", "when": "event.goal"},
+    {"to": "end", "when": "puck.dist_to(their_goal) < 190"},
+    {"to": "end", "when": "t_in_play > 22"}
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {"id": "turn-in", "by": 6, "when": "puck.v < 0.72 and puck.u > 0.78"},
+  {
+   "id": "no-corner",
+   "never": true,
+   "when": "puck.carrier is teammate and puck.dist_to(their_corner_right) < 250",
+   "until": "phase == end"
+  },
+  {"id": "shot", "by": 16, "when": "event.goal or puck.dist_to(their_goal) < 200"}
+ ],
+ "notes": "Their other four start on the surface in mid-pool: unplaced they would sit on their own end wall, right behind the goal we attack. Whoever of the three forwards has it turns in at u 0.84 and then drives the wide front of the goal at u 0.96, and only lets go inside 1.9 m - the earlier version aimed at u 0.9, which is 2.5 m out, so arriving there did not count as getting to the goal at all, and the optional square passes across the front only ever gave the puck away. The right corner is a place we go to the EDGE of, never into: RF holds 2.6 m off it rather than digging the puck out from inside the 2.5 m the expectation draws, because a teammate carrying it out of there is already a corner attack. The phase ends the moment the puck is at the goal, so the shape is only judged while the attack is still running. setup.opponent_skills slows their two goal-front defenders to 110 cm/s with a 105 cm reach and a half-second reaction (the rest of their side 125): the lesson is where we attack from, and on the demo profile the two of them, starting between the puck and the goal, simply won every race to it."
+}

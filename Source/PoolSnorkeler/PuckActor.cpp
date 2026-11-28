@@ -2,6 +2,7 @@
 #include "SnorkelerCharacter.h"
 #include "SnorkelerMovementComponent.h"
 #include "SnorkelerGameMode.h"
+#include "UwhPlaybookSubsystem.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -28,14 +29,47 @@ namespace
 	/** Stood on edge like a rolling coin: the cylinder axis is laid along Dir, so the two flat
 		faces look forward and back. Built by rotating the flat pose 90 deg about the travel-right
 		axis (UE quat order: A * B applies B first, then A). */
+	/** Stood on its edge EDGE-FIRST, like a rolling coin: the flat disc turned 90 deg about the travel
+	    direction, so the cylinder axis lies sideways, the thin edge leads and the flat faces look left
+	    and right. (It used to turn about the sideways axis, which put a flat face into the water.) */
 	FQuat PuckEdgeOrientation(const FVector& Dir)
 	{
-		const FVector Right = FVector::CrossProduct(FVector::UpVector, Dir).GetSafeNormal();
-		if (Right.IsNearlyZero())
+		const FVector Fwd = Dir.GetSafeNormal2D();
+		if (Fwd.IsNearlyZero())
 		{
 			return PuckFlatOrientation(Dir);
 		}
-		return FQuat(Right, FMath::DegreesToRadians(90.f)) * PuckFlatOrientation(Dir);
+		return FQuat(Fwd, FMath::DegreesToRadians(90.f)) * PuckFlatOrientation(Dir);
+	}
+
+	/** Share of a flick's range covered at normalised flight time U: quick off the stick, slowing as
+	    water drag bites (1 - e^-kU) / (1 - e^-k); straight-line for k ~ 0. */
+	float SnorkelerPuckFlickAlong(float U, float Drag)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		if (Drag < 0.01f) { return T; }
+		return (1.f - FMath::Exp(-Drag * T)) / (1.f - FMath::Exp(-Drag));
+	}
+
+	/** d(Along)/dU at touchdown, for the landing speed. */
+	float SnorkelerPuckFlickAlongRateAtEnd(float Drag)
+	{
+		if (Drag < 0.01f) { return 1.f; }
+		return Drag * FMath::Exp(-Drag) / (1.f - FMath::Exp(-Drag));
+	}
+
+	/** Share of the apex height at normalised flight time U: an ease-out climb to the apex over
+	    ApexFrac, then a glide that turns into a sink, 1 - s^SinkExp, back down to the tile. */
+	float SnorkelerPuckFlickHeight(float U, float ApexFrac, float SinkExp)
+	{
+		const float T = FMath::Clamp(U, 0.f, 1.f);
+		const float A = FMath::Clamp(ApexFrac, 0.05f, 0.9f);
+		if (T <= A)
+		{
+			return FMath::Sin(0.5f * UE_PI * T / A);
+		}
+		const float S = (T - A) / (1.f - A);
+		return 1.f - FMath::Pow(S, FMath::Max(0.5f, SinkExp));
 	}
 }
 
@@ -108,23 +142,55 @@ void APuckActor::ApplyPuckMaterial()
 
 void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 {
+	// Tick after whoever carries the puck, so the carry reads the stick point the carrier placed THIS
+	// frame instead of last frame's (a frame of trail at swimming speed was part of the elastic feel).
+	if (ASnorkelerCharacter* Old = Carrier.Get())
+	{
+		if (Old != NewCarrier) { RemoveTickPrerequisiteActor(Old); }
+	}
+	// Who had it BEFORE, so a pick-up off the tile can be told from a hand-over: TransferTo comes
+	// through here too, and raises OnPuckTransferred of its own.
+	ASnorkelerCharacter* const Previous = Carrier.Get();
 	Carrier = NewCarrier;
 	if (NewCarrier)
 	{
+		AddTickPrerequisiteActor(NewCarrier);
+		CarryTime = 0.f;
+		bLandingSkid = false;
 		Motion = EPuckMotion::Carried;
 		SlideSpeed = 0.f;
 		FlightTime = 0.f;
 		FlightDuration = 0.f;
 		EdgeBlend = 0.f;
+
+		if (!Previous)
+		{
+			OnPuckPickedUp.Broadcast(NewCarrier);
+		}
 	}
 }
 
 void APuckActor::ClearCarrier()
 {
+	if (ASnorkelerCharacter* Old = Carrier.Get()) { RemoveTickPrerequisiteActor(Old); }
+	ASnorkelerCharacter* const Previous = Carrier.Get();
 	Carrier = nullptr;
 	if (Motion == EPuckMotion::Carried)
 	{
 		Motion = EPuckMotion::Resting;
+	}
+
+	// A carrier losing it (leaving the bottom, surfacing, being reset) is a release with no push
+	// behind it, so the play sees the puck come loose. Bump and Flick never come through here -
+	// BeginLaunch detaches by hand and raises the event itself - and neither does a re-spot
+	// (ResetTo clears the carrier directly, because a referee putting the puck back is not a play).
+	if (Previous)
+	{
+		// The character's own back-pointer is cleared here as well, before anybody hears about the
+		// release: every caller clears it on the line after this call, and a listener that looked at
+		// Previous->CarriedPuck during the broadcast would otherwise see the stale puck.
+		Previous->CarriedPuck = nullptr;
+		OnPuckReleased.Broadcast(Previous, EUwhPuckRelease::Drop);
 	}
 }
 
@@ -136,11 +202,29 @@ bool APuckActor::IsCarriable() const
 bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 {
 	if (!IsCarriable()) { return false; }
+	// A player who is not in the game (on the bench or swimming to it) never touches the puck.
+	if (Who && !Who->bReferee && !Who->IsActivePlayer()) { return false; }
 	const UWorld* World = GetWorld();
 
 	// Match phase (docs/referees.md): while play is live only a PLAYER may pick the puck up - a
 	// water referee never does; during the dead ball after a goal nobody may, except the referee
 	// bringing it back to the centre spot, and only in the PuckReturn phase.
+	// Coach mode (docs/coach_mode.md): a bot on a Static or Passive side is a cone in the picture,
+	// so it never takes a puck that slides into its stick - otherwise every pass across a "passive"
+	// defence ended on the first defender in the lane. Humans and Default-mode bots are untouched.
+	if (Who && World && Who->bAiPawn)
+	{
+		if (const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World))
+		{
+			if (Playbook->GetTeamMode(Who->GetTeam()) != EUwhOpponentMode::Default) { return false; }
+			// A pass to a named receiver is theirs to take: neither the passer nor a teammate may
+			// scoop it while it is still on its way, and the defence may not take it off the floor
+			// once it has stopped with the receiver standing over it (PassArrivalRadius). A pass
+			// still travelling is a fair contest.
+			if (Playbook->IsPassReservedAgainst(Who)) { return false; }
+		}
+	}
+
 	if (Who && World)
 	{
 		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
@@ -169,18 +253,36 @@ bool APuckActor::IsCarriableBy(const ASnorkelerCharacter* Who) const
 	return true;
 }
 
-bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
+bool APuckActor::CanTransferTo(const ASnorkelerCharacter* NewCarrier) const
 {
 	if (!NewCarrier || NewCarrier == Carrier.Get()) { return false; }
+
+	const UWorld* World = GetWorld();
+
+	// Coach mode: a fresh carrier gets CoachCarryGraceSeconds to make their first touch (see the
+	// property). Only while a play is actually running, so match play is untouched.
+	if (CarryTime < CoachCarryGraceSeconds && Carrier.IsValid())
+	{
+		if (const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World))
+		{
+			if (Playbook->IsActive(EUwhTeam::White) || Playbook->IsActive(EUwhTeam::Black)) { return false; }
+		}
+	}
 
 	// The player it was just taken from cannot snatch it straight back: the same StealProtectSeconds
 	// lock that IsCarriableBy applies to a pick-up applies to a counter-steal, so possession really
 	// does change hands for a moment and the victim has to re-engage.
-	const UWorld* World = GetWorld();
 	if (NewCarrier == StealVictim.Get() && World && World->GetTimeSeconds() < StealProtectUntil)
 	{
 		return false;
 	}
+	return true;
+}
+
+bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
+{
+	if (!CanTransferTo(NewCarrier)) { return false; }
+	const UWorld* World = GetWorld();
 
 	ASnorkelerCharacter* Old = Carrier.Get();
 	if (Old && Old->CarriedPuck.Get() == this) { Old->CarriedPuck = nullptr; }
@@ -199,6 +301,8 @@ bool APuckActor::TransferTo(ASnorkelerCharacter* NewCarrier)
 
 	SetCarrier(NewCarrier);                 // Motion -> Carried
 	NewCarrier->CarriedPuck = this;
+	// Possession changed hands: the thief's team counts a steal, the victim's a turnover.
+	OnPuckTransferred.Broadcast(Old, NewCarrier);
 	// Keep the basin cached off the new carrier; Tick then follows their stick point exactly as it
 	// does after a normal pick-up (no snap - the thief is within StealRadius already).
 	RefreshWaterBounds();
@@ -217,7 +321,9 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	{
 		if (C->CarriedPuck.Get() == this) { C->CarriedPuck = nullptr; }
 	}
-	ClearCarrier();
+	// Cleared directly rather than through ClearCarrier(): a re-spot is the referee putting the puck
+	// back on the centre spot, not a player releasing it, so it raises no OnPuckReleased.
+	Carrier = nullptr;
 
 	// A re-spot also cancels any bump / flick in flight, and is immediately pickable again.
 	Motion = EPuckMotion::Resting;
@@ -226,6 +332,7 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	FlightDuration = 0.f;
 	EdgeBlend = 0.f;
 	PickupLock = 0.f;
+	bLandingSkid = false;
 
 	FVector L = NewLocation;
 	L.Z = GetRestZ();
@@ -305,6 +412,23 @@ bool APuckActor::ClampToWater(FVector& InOutLocation) const
 	return !FMath::IsNearlyEqual(WasX, InOutLocation.X, 0.01) || !FMath::IsNearlyEqual(WasY, InOutLocation.Y, 0.01);
 }
 
+FVector APuckActor::GetPredictedRestLocation() const
+{
+	FVector L = GetActorLocation();
+	if (Motion == EPuckMotion::Sliding)
+	{
+		const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
+		L += MotionDir * static_cast<double>(SlideSpeed * SlideSpeed / (2.f * Decel));
+	}
+	else if (Motion == EPuckMotion::Flying)
+	{
+		L = FlightOrigin + MotionDir * static_cast<double>(FlightRange + FMath::Max(0.f, LandingSlideDistance));
+	}
+	L.Z = GetRestZ();
+	ClampToWater(L);
+	return L;
+}
+
 FVector APuckActor::BeginLaunch(const FVector& Direction)
 {
 	// The basin is read off the carrier while we still have one - a loose puck has nobody to ask.
@@ -314,8 +438,10 @@ FVector APuckActor::BeginLaunch(const FVector& Direction)
 	if (ASnorkelerCharacter* C = Carrier.Get())
 	{
 		if (C->CarriedPuck.Get() == this) { C->CarriedPuck = nullptr; }
+		RemoveTickPrerequisiteActor(C);
 	}
 	Carrier = nullptr;
+	bLandingSkid = false;
 
 	FVector Dir = Direction;
 	Dir.Z = 0.f;
@@ -337,39 +463,53 @@ void APuckActor::Bump(const FVector& Direction, float Distance)
 	const float Dist = (Distance > 0.f) ? Distance : BumpDistance;
 	const float Decel = FMath::Max(1.f, SlideDeceleration);
 
+	// Captured before BeginLaunch drops the carry, so the play knows whose bump this was.
+	ASnorkelerCharacter* const By = Carrier.Get();
+
 	MotionDir = BeginLaunch(Direction);
 	// v0 = sqrt(2 a d) makes the constant-deceleration skid stop exactly Dist cm away.
 	SlideSpeed = FMath::Sqrt(2.f * Decel * FMath::Max(0.f, Dist));
 	EdgeBlend = 0.f;
 	Motion = EPuckMotion::Sliding;
 	PickupLock = PickupCooldown;
+	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Bump);
 
 	UE_LOG(LogPuck, Log, TEXT("Bump %.0f cm from %s along %s (v0 %.0f cm/s, %.2f s)"),
 		Dist, *GetActorLocation().ToCompactString(), *MotionDir.ToCompactString(), SlideSpeed, SlideSpeed / Decel);
 }
 
-void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeight)
+void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeight, float CarrierForwardSpeed)
 {
 	const float Range = (Distance > 0.f) ? Distance : FlickDistance;
 	const float Peak = (PeakHeight > 0.f) ? PeakHeight : FlickPeakHeight;
-	const float Grav = FMath::Max(1.f, PuckGravity);
+
+	// Captured before BeginLaunch drops the carry, as the bump does.
+	ASnorkelerCharacter* const By = Carrier.Get();
 
 	MotionDir = BeginLaunch(Direction);
 	FlightOrigin = GetActorLocation();
-	// Apex Peak -> vz = sqrt(2 g h); flight time t = 2 vz / g; horizontal speed = Range / t.
-	FlightSpeedZ = FMath::Sqrt(2.f * Grav * FMath::Max(1.f, Peak));
-	FlightDuration = 2.f * FlightSpeedZ / Grav;
-	FlightSpeedXY = (FlightDuration > 0.f) ? (Range / FlightDuration) : 0.f;
+	FlightRange = FMath::Max(0.f, Range);
+	FlightPeak = FMath::Max(1.f, Peak);
+	// A lower flick spends less time in the water, the way a smaller lift would under a real sink rate.
+	const float HeightShare = FMath::Clamp(FlightPeak / FMath::Max(1.f, FlickPeakHeight), 0.05f, 1.5f);
+	FlightDuration = FMath::Max(0.2f, FlickFlightSeconds * FMath::Sqrt(HeightShare));
+	// Momentum from the swimmer: the requested range is the flick itself, relative to the release
+	// point, and a forward-swimming flicker's speed carries the puck further on top of it.
+	const float CarryBonus = FMath::Max(0.f, CarrierForwardSpeed) * FMath::Max(0.f, FlickCarrierSpeedFactor) * FlightDuration;
+	FlightRange += CarryBonus;
 	FlightTime = 0.f;
+	bLandingSkid = false;
 	Motion = EPuckMotion::Flying;
 	PickupLock = PickupCooldown;
+	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Flick);
 
-	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm from %s along %s (peak %.0f cm, %.2f s, vxy %.0f cm/s, vz %.0f cm/s)"),
-		Range, *FlightOrigin.ToCompactString(), *MotionDir.ToCompactString(), Peak, FlightDuration, FlightSpeedXY, FlightSpeedZ);
+	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm (incl. %.0f cm from %.0f cm/s swim speed) from %s along %s (peak %.0f cm, %.2f s in the water)"),
+		FlightRange, CarryBonus, CarrierForwardSpeed, *FlightOrigin.ToCompactString(), *MotionDir.ToCompactString(), FlightPeak, FlightDuration);
 }
 
 void APuckActor::EnterResting()
 {
+	bLandingSkid = false;
 	Motion = EPuckMotion::Resting;
 	SlideSpeed = 0.f;
 	FlightTime = 0.f;
@@ -393,7 +533,7 @@ void APuckActor::UpdateEdgeOrientation(float DeltaSeconds, float TargetBlend, fl
 
 void APuckActor::TickSlide(float DeltaSeconds)
 {
-	const float Decel = FMath::Max(1.f, SlideDeceleration);
+	const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
 	const float TimeToStop = SlideSpeed / Decel;
 	const float Step = FMath::Min(DeltaSeconds, TimeToStop);
 	// Exact constant-deceleration integration, so the total skid is v0^2 / 2a to the centimetre.
@@ -401,13 +541,45 @@ void APuckActor::TickSlide(float DeltaSeconds)
 
 	FVector L = GetActorLocation() + MotionDir * Travel;
 	L.Z = GetRestZ();
+
+	if (bLandingSkid)
+	{
+		// After a flick: still on its edge, one small bounce over the first stretch of the skid, a
+		// side-to-side wobble that dies away, and over the last LandingTipOverFraction it tips flat.
+		// All of it is a function of how far the skid has gone, so it plays the same at any frame rate.
+		SkidTravelled += Travel;
+		SkidTime += DeltaSeconds;
+		const float Progress = (SkidTotal > KINDA_SMALL_NUMBER) ? FMath::Clamp(SkidTravelled / SkidTotal, 0.f, 1.f) : 1.f;
+
+		const float BounceShare = 0.45f;
+		if (Progress < BounceShare)
+		{
+			L.Z += static_cast<double>(FMath::Max(0.f, LandingBounceHeight) * FMath::Sin(UE_PI * Progress / BounceShare));
+		}
+
+		const float TipShare = FMath::Clamp(LandingTipOverFraction, 0.05f, 1.f);
+		EdgeBlend = FMath::Clamp((1.f - Progress) / TipShare, 0.f, 1.f);
+		const float Wobble = LandingWobbleDegrees * (1.f - Progress)
+			* FMath::Sin(2.f * UE_PI * FMath::Max(0.f, LandingWobbleHz) * SkidTime);
+		const FVector Fwd = MotionDir.GetSafeNormal2D();
+		const float TiltDeg = 90.f * EdgeBlend + Wobble * EdgeBlend;
+		SetActorRotation((FQuat(Fwd.IsNearlyZero() ? FVector::ForwardVector : Fwd, FMath::DegreesToRadians(TiltDeg))
+			* PuckFlatOrientation(MotionDir)).GetNormalized());
+	}
+
 	const bool bWall = ClampToWater(L);
 	MoveKinematic(L);
 
+	// A float epsilon left in SlideSpeed kept the puck Sliding - and therefore un-carriable - on the
+	// spot for the rest of the run (seen twice in 1510 coach runs). Under 1 cm/s it has stopped.
 	SlideSpeed = FMath::Max(0.f, SlideSpeed - Decel * Step);
+	if (SlideSpeed < 1.f) { SlideSpeed = 0.f; }
 
-	// Keep settling flat while the skid plays out (a landing skid starts on edge).
-	UpdateEdgeOrientation(DeltaSeconds, 0.f, FlickSettleTime);
+	if (!bLandingSkid)
+	{
+		// A bump skids flat; keep settling flat in case anything left it tilted.
+		UpdateEdgeOrientation(DeltaSeconds, 0.f, FlickSettleTime);
+	}
 
 	if (bWall)
 	{
@@ -423,12 +595,12 @@ void APuckActor::TickSlide(float DeltaSeconds)
 
 void APuckActor::TickFlight(float DeltaSeconds)
 {
-	const float Grav = FMath::Max(1.f, PuckGravity);
 	FlightTime += DeltaSeconds;
-	const float T = FMath::Min(FlightTime, FlightDuration);
+	const float U = (FlightDuration > 0.f) ? FMath::Min(FlightTime / FlightDuration, 1.f) : 1.f;
 
-	FVector L = FlightOrigin + MotionDir * (FlightSpeedXY * T);
-	L.Z = FMath::Max<double>(FlightOrigin.Z + FlightSpeedZ * T - 0.5f * Grav * T * T, GetRestZ());
+	// Evaluated from the launch point every frame (not integrated), so range and apex are exact.
+	FVector L = FlightOrigin + MotionDir * static_cast<double>(FlightRange * SnorkelerPuckFlickAlong(U, FlickWaterDrag));
+	L.Z = static_cast<double>(GetRestZ() + FlightPeak * SnorkelerPuckFlickHeight(U, FlickApexFraction, FlickSinkExponent));
 
 	if (ClampToWater(L))
 	{
@@ -441,10 +613,11 @@ void APuckActor::TickFlight(float DeltaSeconds)
 	}
 	MoveKinematic(L);
 
-	// Roll up onto the edge over the first FlickRiseTime and stay there for the rest of the arc.
+	// Turn 90 deg up onto the edge, edge-first, over the first FlickRiseTime after release, and slice
+	// through the water like that for the rest of the flight.
 	UpdateEdgeOrientation(DeltaSeconds, 1.f, FlickRiseTime);
 
-	if (FlightTime >= FlightDuration)
+	if (U >= 1.f)
 	{
 		UE_LOG(LogPuck, Log, TEXT("Flick landed at %s, %.0f cm from the launch point"),
 			*L.ToCompactString(), static_cast<float>(FVector::Dist2D(FlightOrigin, L)));
@@ -452,7 +625,22 @@ void APuckActor::TickFlight(float DeltaSeconds)
 		const float Skid = FMath::Max(0.f, LandingSlideDistance);
 		if (Skid > 0.f)
 		{
-			SlideSpeed = FMath::Sqrt(2.f * FMath::Max(1.f, SlideDeceleration) * Skid);
+			// Carry on at the touchdown speed (the drag curve's own end speed) and stop exactly Skid cm
+			// further on, so the landing neither lurches forward nor stops dead.
+			const float LandSpeed = FMath::Clamp(
+				FlightRange * SnorkelerPuckFlickAlongRateAtEnd(FlickWaterDrag) / FMath::Max(0.05f, FlightDuration), 40.f, 250.f);
+			// ...and it stops within LandingSlideSeconds, however slowly it touched down. A soft
+			// landing used to creep for 1.5 s before the puck could be picked up, which on top of the
+			// 1.1 s flight and the pick-up lock made a 3 m pass a three-second affair and handed
+			// every contested pass to whoever was chasing it.
+			SkidDecel = FMath::Max(20.f, LandSpeed * LandSpeed / (2.f * Skid));
+			SkidDecel = FMath::Max(SkidDecel, LandSpeed / FMath::Max(0.05f, LandingSlideSeconds));
+			SlideSpeed = FMath::Sqrt(2.f * SkidDecel * Skid);
+			SkidTotal = Skid;
+			SkidTravelled = 0.f;
+			SkidTime = 0.f;
+			bLandingSkid = true;
+			EdgeBlend = 1.f;
 			Motion = EPuckMotion::Sliding;
 		}
 		else
@@ -500,8 +688,20 @@ void APuckActor::Tick(float DeltaSeconds)
 	RefreshWaterBounds();
 	ClampToWater(Target);
 
+	// Locked to the stick. The old VInterpTo chase (FollowInterpSpeed 8, plus a velocity lead to
+	// cancel its trail) read as an elastic tether in play. A carried puck now sits exactly on the
+	// stick point every frame; the only easing is CarrySettleSeconds at the moment it is picked up or
+	// stolen, finishing exactly on the stick so it neither teleports there nor lags behind. The puck
+	// ticks after its carrier (SetCarrier adds the tick prerequisite), so this is this frame's stick.
 	const FVector Current = GetActorLocation();
-	const FVector NewLoc = FMath::VInterpTo(Current, Target, DeltaSeconds, FollowInterpSpeed);
+	FVector NewLoc = Target;
+	const float PrevCarryTime = CarryTime;
+	CarryTime += DeltaSeconds;
+	if (CarrySettleSeconds > KINDA_SMALL_NUMBER && PrevCarryTime < CarrySettleSeconds)
+	{
+		const float Remaining = FMath::Max(KINDA_SMALL_NUMBER, CarrySettleSeconds - PrevCarryTime);
+		NewLoc = FMath::Lerp(Current, Target, FMath::Clamp(DeltaSeconds / Remaining, 0.f, 1.f));
+	}
 	MoveKinematic(NewLoc);
 
 	// Cosmetic: face the direction of travel.

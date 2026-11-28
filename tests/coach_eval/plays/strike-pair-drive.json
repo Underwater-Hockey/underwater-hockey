@@ -1,0 +1,523 @@
+{
+ "name": "strike-pair-drive",
+ "version": 1,
+ "description": "CF and RF line up level with each other and sprint together; CF takes the puck and immediately passes sideways to RF, then swims alongside him as support, and the two drive it together, passing between them whenever a defender commits.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "rfSpot": {
+   "u": 0.487,
+   "v": 0.62
+  },
+  "rfAim": {
+   "u": 0.44,
+   "v": 0.95
+  },
+  "holdUp": {
+   "u": 0.74,
+   "v": 0.55
+  },
+  "driveLane": {
+   "u": 0.8,
+   "v": 0.8
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.5
+  },
+  "players": {
+   "CF": {
+    "u": 0.05,
+    "v": 0.46,
+    "down": false
+   },
+   "RF": {
+    "u": 0.05,
+    "v": 0.54,
+    "down": false
+   },
+   "LF": {
+    "u": 0.05,
+    "v": 0.3,
+    "down": false
+   },
+   "CB": {
+    "u": 0.05,
+    "v": 0.66,
+    "down": false
+   },
+   "LB": {
+    "u": 0.05,
+    "v": 0.14,
+    "down": false
+   },
+   "RB": {
+    "u": 0.05,
+    "v": 0.86,
+    "down": false
+   }
+  },
+  "opponent_players": {
+   "CF": {
+    "u": 0.95,
+    "v": 0.5,
+    "down": false
+   },
+   "LF": {
+    "u": 0.95,
+    "v": 0.7,
+    "down": false
+   },
+   "RF": {
+    "u": 0.95,
+    "v": 0.3,
+    "down": false
+   },
+   "CB": {
+    "u": 0.95,
+    "v": 0.433,
+    "down": false
+   },
+   "LB": {
+    "u": 0.95,
+    "v": 0.9,
+    "down": false
+   },
+   "RB": {
+    "u": 0.95,
+    "v": 0.1,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 80
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 18
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "CF and RF sprint level; CF takes it",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.dist_to(rfSpot) > 70",
+      "do": {
+       "go_to": "rfSpot",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "pass",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "drive",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "pass",
+   "caption": "Straight across to RF",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "dump": "rfAim"
+      }
+     },
+     {
+      "when": "player(RF).carrying",
+      "do": {
+       "go_to": {
+        "from": "RF",
+        "behind": 40,
+        "side": -90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.dist_to(rfSpot) > 80",
+      "do": {
+       "go_to": "rfSpot",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) > 45",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "rfSpot",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 5"
+    }
+   ]
+  },
+  {
+   "id": "drive",
+   "caption": "Drive it together; pass when a defender commits",
+   "rules": {
+    "RF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(CF, 200) == 0 and player(CF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "CF",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "driveLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 80,
+        "side": 60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(RF, 200) == 0 and player(RF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "RF",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "driveLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "RF",
+        "behind": 40,
+        "side": -90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_phase > 13"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Strike lost: the pair still hunts as a pair",
+   "rules": {
+    "RF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(CF, 200) == 0 and player(CF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "CF",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "driveLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 80,
+        "side": 60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "t_in_phase > 1.5 and me.carrying and threat < 150 and opponents_within(RF, 200) == 0 and player(RF).dist_to(puck) < 240",
+      "do": {
+       "pass_to": "RF",
+       "kind": "bump"
+      }
+     },
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "driveLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "RF",
+        "behind": 40,
+        "side": -90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "The pair has it in their half",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "pass",
+   "by": 6,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "together",
+   "never": true,
+   "when": "player(CF).dist_to(RF) > 300",
+   "until": "t_in_play > 12"
+  },
+  {
+   "id": "progress",
+   "by": 14,
+   "when": "puck.u > 0.65"
+  }
+ ],
+ "notes": "The sideways ball is a `dump` at a point out to the right, not a `pass_to`: pass_to aims 60 cm in front of the receiver's blade and leads a moving receiver by the puck's whole travel time, and RF - leaving the same goal line as CF - is still at full sprint when CF wins the puck, so the pass was led a metre and a half past him into their arriving forwards every time. A dump goes exactly 150 cm along the line to its aim with no lead, so the puck stops on rfSpot where RF is already standing, and it leaves CF free (a pass_to freezes the passer until the pass is collected) to swim alongside as the coach asks. CF backs off to 230 cm while the puck is in motion so it cannot re-take its own bump; the other four are parked 250 cm off the puck for the same reason. Staged on the goal line instead of setup.kickoff: the built-in kick-off line-up puts CF at v 0.5 and RF at v 0.7, which is 300 cm apart - exactly the 'together' limit - on the very first sample, so the expectation was decided by rounding. Here the two forwards line up level and 120 cm apart, which is the picture the coach drew; their six are staged on their own goal line in the same kick-off order, so the race is unchanged. In the drive each of the pair bumps the puck to the other as soon as a blade is inside 150 cm and the other is clear - the instruction's 'pass between them whenever a defender commits'. Carrying it out is not possible: at the demo profile a carrier is tackled within about 0.8 s of any pick-up made inside 3 m of a defender (_findings/strike-pair-drive.md), so the only way the pair moves the puck up the pool is the exchange. It is a pass_to rather than a dump because a passer now keeps running its own rule instead of being frozen for the flight, so CF really does swim alongside. In the drive the carrier sprints only while the puck is short of u 0.68 and then holds up, so the pair closes again and nobody shoots (a goal would end the play before the 12 s 'together' window closes). Their side is slowed to 110 cm/s (setup.opponent_skills): at the demo profile every bot swims at exactly our speed, so a carrier can never break contact and 'the two of them drive it together' is not playable at all."
+}

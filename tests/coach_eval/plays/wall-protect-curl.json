@@ -1,0 +1,217 @@
+{
+ "name": "wall-protect-curl",
+ "version": 1,
+ "description": "RF has the puck on the right wall with nobody with him: do not push it up the wall alone, curl away from the press with your body between the puck and the middle and keep it; when CF arrives a lane inside, pass it to him and go for air.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "curlBack": {
+   "u": 0.04,
+   "v": 0.95
+  },
+  "cfWait": {
+   "u": 0.12,
+   "v": 0.8
+  },
+  "ownGoalFace": {
+   "u": 0.0,
+   "v": 0.8
+  },
+  "cfOut": {
+   "u": 0.2,
+   "v": 0.15
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.96
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.48,
+    "v": 0.96,
+    "down": true
+   },
+   "CF": {
+    "u": 0.3,
+    "v": 0.76,
+    "down": false,
+    "breath": 1.0
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "LB": {
+    "u": 0.56,
+    "v": 0.9,
+    "down": true
+   },
+   "CB": {
+    "u": 0.5,
+    "v": 0.85,
+    "down": true
+   }
+  },
+  "opponent_skills": {
+   "LB": {
+    "SwimSpeed": 112,
+    "Reach": 112
+   },
+   "CB": {
+    "SwimSpeed": 112,
+    "Reach": 112
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 19,
+  "seconds": 22
+ },
+ "phases": [
+  {
+   "id": "protect",
+   "caption": "RF curls away from the press and keeps it; CF comes down a lane inside",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying and t_in_play > 2.5 and player(CF).down and player(CF).dist_to(puck) < 295 and player(CF).dist_to(puck) > 100",
+      "do": {
+       "pass_to": "CF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "curlBack",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.dist_to(cfWait) > 90",
+      "do": {
+       "go_to": "cfWait",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "cfWait",
+       "face": "ownGoalFace"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "air",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent and t_in_play > 9"
+    }
+   ]
+  },
+  {
+   "id": "air",
+   "caption": "Handed to CF; RF goes up for air",
+   "rules": {
+    "RF": [
+     {
+      "do": "surface"
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "cfOut",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "player(RF).surfaced and t_in_phase > 4"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Handed on, RF breathing",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "hold",
+   "never": true,
+   "when": "puck.carrier is opponent",
+   "until": "t_in_play > 6",
+   "text": "possession kept for the first 6 s under a two-man press"
+  },
+  {
+   "id": "no-drive",
+   "never": true,
+   "when": "puck.u > 0.6",
+   "until": "event.pass_received(CF)"
+  },
+  {
+   "id": "handoff",
+   "by": 12,
+   "when": "event.pass_received(CF)"
+  },
+  {
+   "id": "air",
+   "by": 16,
+   "when": "player(RF).surfaced"
+  }
+ ],
+ "notes": "Body shielding does not exist in the simulator, so the curl is expressed as motion: RF sprints down the wall away from the two blades already 1.3-1.9 m from the puck, never up it. CF is the part that took the work. A station that shadowed the puck was always 3-5 m behind a sprinting carrier; a station level with him handed the puck over with the two chasers only 2.5 m away, and they simply switched targets and had it inside a second and a half. CF now drops onto a fixed station DOWN the pool, past where RF is going, so the flick goes forward-and-inside and the press is left behind both of them: RF lets it go around 3 s, at 2-3 m, well inside the 3 m flick, and CF carries it straight out across the pool - straight, not shielded, because a shielded carry steered him back into the wall he had just been passed out of - while RF goes up for air. setup.opponent_skills slows their LB and CB to 112 cm/s with a 112 cm reach: the lesson is curl away and hand it on, and at the demo profile's 150 cm/s the two of them run down whoever has it and the picture is a foot race."
+}

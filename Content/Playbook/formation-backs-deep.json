@@ -1,0 +1,103 @@
+{
+  "name": "formation-backs-deep",
+  "version": 1,
+  "description": "Play our 3-3 with the backs a metre and a half deeper than usual and the weak-side forward wider, so nothing gets behind us and there is always an outlet off the wall.",
+  "team": "any",
+  "formation": "3-3",
+  "formation_override": {
+    "base": "3-3",
+    "positions": {
+      "LF": {
+        "loose": [
+          300,
+          -450
+        ],
+        "team": [
+          250,
+          -500
+        ],
+        "opp": [
+          250,
+          -450
+        ]
+      },
+      "LB": {
+        "loose": [
+          -550,
+          -250
+        ],
+        "team": [
+          -500,
+          -280
+        ],
+        "opp": [
+          -550,
+          -250
+        ]
+      },
+      "CB": {
+        "loose": [
+          -500,
+          0
+        ],
+        "team": [
+          -450,
+          0
+        ],
+        "opp": [
+          -470,
+          0
+        ]
+      },
+      "RB": {
+        "loose": [
+          -400,
+          250
+        ],
+        "team": [
+          -400,
+          250
+        ],
+        "opp": [
+          -400,
+          220
+        ]
+      }
+    }
+  },
+  "setup": {
+    "kickoff": true,
+    "opponents": "default",
+    "breath": "real",
+    "referees": 0,
+    "seed": 13,
+    "seconds": 40
+  },
+  "phases": [],
+  "expect": [
+    {
+      "id": "backs-behind",
+      "never": true,
+      "when": "player(LB).u > puck.u + 0.1 and player(RB).u > puck.u + 0.1",
+      "until": "t_in_play > 40",
+      "text": "both backs are never clearly ahead of the puck at once",
+      "after": "t_in_play > 6"
+    },
+    {
+      "id": "one-back-down",
+      "never": true,
+      "when": "player(LB).surfaced and player(CB).surfaced and player(RB).surfaced",
+      "until": "t_in_play > 40",
+      "text": "there is always a back on the bottom",
+      "after": "t_in_play > 6"
+    },
+    {
+      "id": "goal-safe",
+      "never": true,
+      "when": "event.goal_against",
+      "until": "t_in_play > 40",
+      "text": "nothing gets behind us"
+    }
+  ],
+  "notes": "Tier 1 (docs/coach_mode.md): a formation override, no script at all - the normal tree does the rest. Rows are the built-in 3-3 table of docs/ai_tactics.md in play-frame centimetres (ahead, side; side + = the strong side), with the three backs 150 cm deeper and LF 150 cm wider; CF and RF keep their built-in rows and so are not listed. `breath: real` on purpose: a defensive shape has to hold up under the real breathing rules, and the expectations are measured over 40 s of ordinary play. The two shape checks arm after 6 s: at a kick-off everybody starts on the surface at the wall."
+}

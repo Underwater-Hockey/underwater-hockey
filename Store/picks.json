@@ -1,0 +1,11 @@
+{
+  "_comment": "Chosen take per shot key, relative to Store/raw. The picked frames are committed under raw/picked; every take (raw/device, raw/mac) and the zips stay out of git (see .gitignore). Device captures from the hands-free PhotoMode runs, builds 8 and 9, 2026-09-16.",
+  "dive": "picked/photo_dive_3.png",
+  "mask": "picked/photo_mask_2.png",
+  "flick": "picked/photo_flick_3.png",
+  "six": "picked/photo_six_1.png",
+  "goal": "picked/photo_goal_1.png",
+  "venues": "picked/photo_venues_0.png",
+  "player": "picked/photo_player_0.png",
+  "setup": "picked/photo_setup_0.png"
+}

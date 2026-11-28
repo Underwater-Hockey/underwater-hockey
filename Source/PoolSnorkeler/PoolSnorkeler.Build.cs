@@ -28,7 +28,21 @@ public class PoolSnorkeler : ModuleRules
 			"Slate",
 			"SlateCore",
 			// FDisplayMetrics::RebuildDisplayMetrics for the notch / home-indicator safe area.
-			"ApplicationCore"
+			"ApplicationCore",
+			// UProceduralMeshComponent: the swimmers' skinned skin-and-suit body and their heads
+			// (Source/PoolSnorkeler/SnorkelerBodyMesh.*). A runtime engine plugin with no platform
+			// deny list, so it builds for iOS; enabled explicitly in PoolSnorkeler.uproject.
+			"ProceduralMeshComponent",
+			// USynthComponent / ISoundGenerator: the procedural water sounds are synthesised on the
+			// audio render thread (Source/PoolSnorkeler/SnorkelerWaterAudio.*, docs/audio.md). A core
+			// runtime module with no platform restriction; iOS's AudioMixerAudioUnit backend is built on it.
+			"AudioMixer",
+			// FMeshDescription + FMeshDescriptionBuilder -> UStaticMesh::BuildFromMeshDescriptions: the
+			// pusher plate is generated at runtime and shared by every swimmer
+			// (Source/PoolSnorkeler/SnorkelerStickMesh.*). All three are runtime engine modules.
+			"MeshDescription",
+			"StaticMeshDescription",
+			"MeshConversion"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

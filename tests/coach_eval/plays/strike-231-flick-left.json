@@ -1,0 +1,529 @@
+{
+ "name": "strike-231-flick-left",
+ "version": 1,
+ "description": "2-3-1 strike: RF and LF line up together, RF on the centre line takes the puck and flicks it forward-left for LF to run on to, and the two forwards drive as a pair within arm's reach; C follows three metres behind the puck as the safe pass, FB stays deep in the middle, and LW and RW stay on the surface until the puck settles, then drop on their own sides behind it.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "lfRun": {
+   "u": 0.531,
+   "v": 0.41
+  },
+  "lfAim": {
+   "u": 0.62,
+   "v": 0.1
+  },
+  "fbDeep": {
+   "u": 0.25,
+   "v": 0.5
+  },
+  "lwUp": {
+   "u": 0.22,
+   "v": 0.25
+  },
+  "rwUp": {
+   "u": 0.22,
+   "v": 0.75
+  },
+  "holdUp": {
+   "u": 0.72,
+   "v": 0.45
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.5
+  },
+  "players": {
+   "RF": {
+    "u": 0.05,
+    "v": 0.5,
+    "down": false
+   },
+   "LF": {
+    "u": 0.05,
+    "v": 0.42,
+    "down": false
+   },
+   "C": {
+    "u": 0.05,
+    "v": 0.6,
+    "down": false
+   },
+   "FB": {
+    "u": 0.05,
+    "v": 0.33,
+    "down": false
+   },
+   "LW": {
+    "u": 0.05,
+    "v": 0.22,
+    "down": false
+   },
+   "RW": {
+    "u": 0.05,
+    "v": 0.75,
+    "down": false
+   }
+  },
+  "opponent_players": {
+   "CF": {
+    "u": 0.95,
+    "v": 0.5,
+    "down": false
+   },
+   "LF": {
+    "u": 0.95,
+    "v": 0.7,
+    "down": false
+   },
+   "RF": {
+    "u": 0.95,
+    "v": 0.3,
+    "down": false
+   },
+   "CB": {
+    "u": 0.95,
+    "v": 0.433,
+    "down": false
+   },
+   "LB": {
+    "u": 0.95,
+    "v": 0.9,
+    "down": false
+   },
+   "RB": {
+    "u": 0.95,
+    "v": 0.1,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 85
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "RF and LF go together; RF takes it on the centre line",
+   "rules": {
+    "LW": [
+     {
+      "do": {
+       "go_to": "lwUp",
+       "depth": "surface"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "go_to": "rwUp",
+       "depth": "surface"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.dist_to(lfRun) > 70",
+      "do": {
+       "go_to": "lfRun",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "lfRun",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbDeep",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "flick",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "drive",
+     "when": "player(LF).carrying"
+    },
+    {
+     "to": "loose",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "flick",
+   "caption": "RF flicks it forward-left for LF",
+   "rules": {
+    "LW": [
+     {
+      "do": {
+       "go_to": "lwUp",
+       "depth": "surface"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "go_to": "rwUp",
+       "depth": "surface"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "dump": "lfAim"
+      }
+     },
+     {
+      "when": "player(LF).carrying",
+      "do": {
+       "go_to": {
+        "from": "LF",
+        "behind": 40,
+        "side": 90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.dist_to(lfRun) > 80",
+      "do": {
+       "go_to": "lfRun",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) > 45",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "lfRun",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbDeep",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "player(LF).carrying"
+    },
+    {
+     "to": "loose",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "drive",
+   "caption": "The pair drives; the wings drop in behind",
+   "rules": {
+    "LW": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 300,
+        "side": -250
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 300,
+        "side": 250
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 80,
+        "side": -60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and puck.u < 0.68",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "holdUp",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "LF",
+        "behind": 40,
+        "side": 90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbDeep",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_phase > 11"
+    }
+   ]
+  },
+  {
+   "id": "loose",
+   "caption": "Strike lost: the forwards hunt as a pair, FB stays deep",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 80,
+        "side": -60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "shield"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "LF",
+        "behind": 40,
+        "side": 90
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "hold": "fbDeep",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "C": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "The pair has it",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "rf-first",
+   "by": 5,
+   "when": "player(RF).carrying"
+  },
+  {
+   "id": "pair",
+   "by": 8,
+   "when": "player(LF).carrying"
+  },
+  {
+   "id": "pair-close",
+   "never": true,
+   "when": "player(RF).dist_to(LF) > 300",
+   "until": "t_in_play > 10",
+   "after": "t_in_play > 5",
+   "text": "the forwards stay within 3 m of each other"
+  },
+  {
+   "id": "fb-deep",
+   "never": true,
+   "when": "player(FB).u > 0.45",
+   "until": "t_in_play > 10"
+  }
+ ],
+ "notes": "The flick forward-left is a `dump` at a point out on the left, not a `pass_to`: pass_to aims 60 cm in front of the receiver's blade and leads a moving receiver by the puck's whole travel time, and LF - leaving the same goal line as RF - is still sprinting when RF wins the puck, so the pass was led three metres past him and the two forwards ended the phase 300 cm apart, which is the one thing this scenario forbids. A dump goes exactly 150 cm along the line to its aim with no lead, so the puck lands forward-and-left of the strike on lfRun, which is where LF's run ends; and it leaves RF free (a pass_to freezes the passer until the pass is collected) to follow the puck, which is what keeps the pair inside 3 m. RF holds 230 cm off the puck while it is in motion so it cannot re-take its own release. Staged on the goal line instead of setup.kickoff, because the built-in 2-3-1 kick-off line-up puts RF on the wall at v 0.7 - three metres off the centre line the coach's picture has him starting on, and six metres from LF at v 0.3 - so 'RF on the centre line' and 'the forwards stay within 3 m' were both false at the buzzer. Their six are staged on their own goal line in the kick-off order, so the race is unchanged, and no phase, including the lost-strike phase, lets FB leave fbDeep or the forwards leave the puck. Their side is slowed to 110 cm/s (setup.opponent_skills): the strike is an exact 50/50 race between two mirrored strikers and the lesson here is our 2-3-1 shape, not the coin toss."
+}

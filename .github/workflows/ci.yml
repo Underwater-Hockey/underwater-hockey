@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Python tests and repository hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # LFS objects are not fetched: the checks only need the pointer files and attributes.
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Repository hygiene
+        run: python3 Scripts/check_repo.py
+      - name: Python tests (metrics, sim, playbook, coach converter)
+        run: |
+          set -e
+          for t in tests/test_*.py; do echo "== $t"; python3 "$t"; done
+      - name: Play-expression C++ unit test
+        run: bash tests/cpp/run.sh
+      - name: Byte-compile Python tooling
+        run: python3 -m compileall -q Content/Python Scripts tests

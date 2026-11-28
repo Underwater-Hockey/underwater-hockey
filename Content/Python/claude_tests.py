@@ -1,4 +1,4 @@
-"""Scripted PIE tests for PoolSnorkeler (editor-side Python, driven over MCP)."""
+"""Scripted PIE tests for Underwater Hockey (editor-side Python, driven over MCP)."""
 import unreal, time
 import claude_recorder as R
 

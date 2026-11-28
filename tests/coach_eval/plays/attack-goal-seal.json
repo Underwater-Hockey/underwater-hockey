@@ -1,0 +1,359 @@
+{
+ "name": "attack-goal-seal",
+ "version": 1,
+ "description": "We have the puck in front of their goal. All three forwards stay on the bottom until it is in or cleared: LF and RF camp the two ends of the trough and send anything that comes their way straight back into the middle, CF muscles it in, RB and CB slide in behind the forwards to clean up, and LB stays back as the safety so a clearance is not a breakaway.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "troughLeft": {
+   "u": 0.94,
+   "v": 0.36
+  },
+  "troughRight": {
+   "u": 0.94,
+   "v": 0.64
+  },
+  "safety": {
+   "u": 0.5,
+   "v": 0.5
+  },
+  "cleanLeft": {
+   "u": 0.85,
+   "v": 0.42
+  },
+  "cleanRight": {
+   "u": 0.85,
+   "v": 0.58
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.86,
+   "v": 0.5
+  },
+  "carrier": "CF",
+  "players": {
+   "CF": {
+    "u": 0.86,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.9,
+    "v": 0.37,
+    "down": true
+   },
+   "RF": {
+    "u": 0.9,
+    "v": 0.63,
+    "down": true
+   },
+   "CB": {
+    "u": 0.85,
+    "v": 0.41,
+    "down": true
+   },
+   "RB": {
+    "u": 0.85,
+    "v": 0.59,
+    "down": true
+   },
+   "LB": {
+    "u": 0.45,
+    "v": 0.5,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "LB": {
+    "u": 0.93,
+    "v": 0.42,
+    "down": true
+   },
+   "RB": {
+    "u": 0.93,
+    "v": 0.58,
+    "down": true
+   },
+   "CB": {
+    "u": 0.8,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.38,
+    "v": 0.3,
+    "down": false
+   },
+   "CF": {
+    "u": 0.4,
+    "v": 0.5,
+    "down": false
+   },
+   "RF": {
+    "u": 0.38,
+    "v": 0.7,
+    "down": false
+   }
+  },
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 110,
+    "ReactionMin": 0.7,
+    "ReactionMax": 1.1
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 81,
+  "seconds": 26
+ },
+ "phases": [
+  {
+   "id": "seal",
+   "caption": "Forwards down and sealing the trough; CF muscles it in; the backs slide in; LB is the safety",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 250 and teammates_within(their_goal, 450) < 4",
+      "do": "wait"
+     },
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 400",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "their_goal",
+        "behind": 220
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 300",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 300",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "troughLeft",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 300",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 300",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "troughRight",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 350",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "cleanLeft",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying and me.dist_to(their_goal) < 220",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 350",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "hold": "cleanRight",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "when": "puck.carrier is opponent and puck.u < 0.6",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "when": "puck.loose and puck.u < 0.6",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "safety",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_play > 24"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "In: the mouth was sealed before the shot went in",
+   "terminal": true
+  },
+  {
+   "id": "fail",
+   "caption": "Not in: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_play > 25"
+    }
+   ]
+  }
+ ],
+ "expect": [
+  {
+   "id": "five-in",
+   "by": 4,
+   "when": "teammates_within(their_goal, 450) >= 4"
+  },
+  {
+   "id": "safety",
+   "never": true,
+   "when": "player(LB).u > 0.6",
+   "until": "event.goal"
+  },
+  {
+   "id": "no-clear",
+   "never": true,
+   "when": "puck.carrier is opponent and puck.u < 0.7",
+   "until": "t_in_play > 15",
+   "text": "they never clear it out of the goal area"
+  },
+  {
+   "id": "goal",
+   "by": 20,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "Four of the five attackers are staged inside the 450 cm arc of their goal from the first frame, because the coach's picture IS everybody already in: on the old staging the backs were still swimming in when a scramble put the puck in the trough at 1.4 s and the seal was never on screen. Their three defenders run the demo profile with a 110 cm/s cruise and a 0.7-1.1 s reaction: the lesson is our seal of the trough, and three fresh defenders on the raw profile simply strip the carrier every second and the twenty-second goal never comes."
+}

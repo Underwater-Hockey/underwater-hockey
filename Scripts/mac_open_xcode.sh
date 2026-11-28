@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mac_open_xcode.sh - generate the Xcode workspace for PoolSnorkeler and open it.
+# mac_open_xcode.sh - generate the Xcode workspace for Underwater Hockey (project PoolSnorkeler) and open it.
 #
 # You need this for exactly one thing: signing. Unreal drives the whole build from
 # Scripts/mac_build_ios.sh, but the Apple ID, the certificate and the provisioning profile live
@@ -31,6 +31,12 @@ OPEN=1
     Install UE 5.8 from the Epic Games Launcher, or export UE_ROOT to point at it."
 [[ -f "$PROJECT" ]] || die "Project not found: $PROJECT"
 
+# Use Xcode.app when xcode-select still points at the Command Line Tools (no sudo needed).
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* \
+      && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
 command -v xcodebuild >/dev/null 2>&1 || die "xcodebuild not found.
     Install Xcode, launch it once to accept the licence, then:
         sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -55,6 +61,8 @@ fi
 
 WORKSPACE="$(find "$PROJECT_ROOT" -maxdepth 1 -name '*.xcworkspace' -print -quit || true)"
 [[ -n "$WORKSPACE" ]] || WORKSPACE="$(find "$PROJECT_ROOT" -maxdepth 1 -name '*.xcodeproj' -print -quit || true)"
+# UE 5.8 on an installed engine writes the per-platform projects under Intermediate/ProjectFiles<Platform>/.
+[[ -n "$WORKSPACE" ]] || WORKSPACE="$(find "$PROJECT_ROOT/Intermediate" -maxdepth 2 -name 'PoolSnorkeler (IOS).xcodeproj' -print -quit 2>/dev/null || true)"
 [[ -n "$WORKSPACE" ]] || die "Project files were generated but no .xcworkspace/.xcodeproj appeared in $PROJECT_ROOT.
     Check the GenerateProjectFiles output above."
 

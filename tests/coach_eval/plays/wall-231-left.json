@@ -1,0 +1,268 @@
+{
+ "name": "wall-231-left",
+ "version": 1,
+ "description": "Left wall, LW has the puck with a defender in front: LW drives the wall; LF gets past the defender and sets up directly behind him facing back toward us, ready to back-pick when he curls; C sits inside off the wall as the safe pass; RF drops mid-pool; RW stays wide right for the swing; FB behind.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "wallUp": {
+   "u": 0.85,
+   "v": 0.12
+  },
+  "cUp": {
+   "u": 0.85,
+   "v": 0.25
+  },
+  "cSafe": {
+   "u": 0.45,
+   "v": 0.2
+  },
+  "rfMid": {
+   "u": 0.5,
+   "v": 0.45
+  },
+  "rwWide": {
+   "u": 0.45,
+   "v": 0.75
+  },
+  "fbBack": {
+   "u": 0.25,
+   "v": 0.3
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.04
+  },
+  "carrier": "LW",
+  "players": {
+   "LW": {
+    "u": 0.47,
+    "v": 0.04,
+    "down": true
+   },
+   "LF": {
+    "u": 0.62,
+    "v": 0.06,
+    "down": true
+   },
+   "C": {
+    "u": 0.45,
+    "v": 0.15,
+    "down": true
+   },
+   "RF": {
+    "u": 0.55,
+    "v": 0.2,
+    "down": true
+   },
+   "RW": {
+    "u": 0.3,
+    "v": 0.35,
+    "down": false
+   },
+   "FB": {
+    "u": 0.25,
+    "v": 0.2,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "RB": {
+    "u": 0.55,
+    "v": 0.04,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 21,
+  "seconds": 18
+ },
+ "phases": [
+  {
+   "id": "drive",
+   "caption": "LW drives; LF sits behind their defender facing back",
+   "rules": {
+    "LW": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) > 290 and player(LF).dist_to(puck) < 370 and player(LF).u > puck.u",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "wallUp",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": "steal"
+     },
+     {
+      "when": "puck.carrier is teammate",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 330,
+        "side": -20
+       },
+       "face": "their_goal"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "RB",
+        "ahead": 110
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "C": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) > 290 and player(LF).dist_to(puck) < 370 and player(LF).u > puck.u",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "cUp",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and puck.v > 0.16",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 60,
+        "side": 260
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) > 290 and player(LF).dist_to(puck) < 370 and player(LF).u > puck.u",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "cUp",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and puck.u < 0.62",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": "rfMid",
+       "face": "puck"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "do": {
+       "hold": "rwWide",
+       "face": "puck"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "go_to": "fbBack",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.66 and puck.carrier is teammate"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Through the defender",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "lf-behind",
+   "by": 4,
+   "when": "player(LF).u > opponent(RB).u and player(LF).dist_to(opponent(RB)) < 200"
+  },
+  {
+   "id": "c-inside",
+   "never": true,
+   "when": "player(C).v < 0.1",
+   "until": "t_in_play > 8"
+  },
+  {
+   "id": "keep-or-win",
+   "by": 12,
+   "when": "puck.u > 0.62 and puck.carrier is teammate or puck.carrier is me"
+  }
+ ],
+ "notes": "Live defender. 'Behind him' is his far side from the puck, 1.1 m past his body along our attack; if he takes the puck and turns, LF and C are the steal. C holds 2.6 m inside the puck and only goes in for the steal once the carrier is off the wall (puck v > 0.16), which keeps him off the wall line as the safe pass."
+}

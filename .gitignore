@@ -1,6 +1,13 @@
 # Unreal Engine generated directories
 Binaries/
-Build/
+# Build/ is generated EXCEPT the hand-made iOS resources (app icon set, launch screen, privacy
+# manifest) that App Store builds need - those must be committed.
+/Build/*
+!/Build/IOS/
+/Build/IOS/*
+!/Build/IOS/Resources/
+# The App Store export options (the engine's own upload plist marks every build TestFlight internal only).
+!/Build/Xcode/
 DerivedDataCache/
 Intermediate/
 Saved/
@@ -62,3 +69,29 @@ CMakeLists.txt
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Epic sample content: copied from the local engine install by setup.bat / setup.sh, never committed
+Content/Characters/Mannequins/
+Content/StarterContent/
+
+# Agent scratch notes, captures and local agent state (see AGENTS.md)
+plan/
+.claude/settings.local.json
+
+# Secrets and signing material
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+
+# Xcode archives from Scripts/mac_build_ios.sh dist (dSYMs exceed GitHub's 100 MB limit)
+Archive/
+
+# App Store assets: every raw take and the delivery zips stay out of git;
+# the picked frames (Store/raw/picked) and the composed set (Store/out) are committed.
+Store/*.zip
+Store/raw/device/
+Store/raw/mac/

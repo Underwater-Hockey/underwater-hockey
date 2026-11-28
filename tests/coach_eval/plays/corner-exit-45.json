@@ -1,0 +1,345 @@
+{
+ "name": "corner-exit-45",
+ "version": 1,
+ "description": "The puck is in their left corner and only LF goes in for it. LF brings it out at 45 degrees away from the corner and passes to CB, waiting on the bottom right in front of the goal; CB shoots, and all three forwards and RB follow the shot in so it cannot be cleared off the edge of the trough.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "exitLane": {
+   "u": 0.86,
+   "v": 0.28
+  },
+  "goalFront": {
+   "u": 0.82,
+   "v": 0.45
+  },
+  "postLeft": {
+   "u": 0.95,
+   "v": 0.33
+  },
+  "postRight": {
+   "u": 0.95,
+   "v": 0.6
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.97,
+   "v": 0.04
+  },
+  "players": {
+   "LF": {
+    "u": 0.9,
+    "v": 0.1,
+    "down": true
+   },
+   "CB": {
+    "u": 0.82,
+    "v": 0.45,
+    "down": true
+   },
+   "CF": {
+    "u": 0.8,
+    "v": 0.35,
+    "down": true
+   },
+   "RF": {
+    "u": 0.8,
+    "v": 0.6,
+    "down": true
+   },
+   "RB": {
+    "u": 0.72,
+    "v": 0.55,
+    "down": false
+   },
+   "LB": {
+    "u": 0.5,
+    "v": 0.5,
+    "down": false
+   }
+  },
+  "opponents": "passive",
+  "breath": "generous",
+  "opponent_players": {
+   "CB": {
+    "u": 0.95,
+    "v": 0.5,
+    "down": true
+   },
+   "LB": {
+    "u": 0.92,
+    "v": 0.3,
+    "down": true
+   },
+   "RB": {
+    "u": 0.92,
+    "v": 0.7,
+    "down": true
+   },
+   "*": {
+    "at": {
+     "u": 0.55,
+     "v": 0.5
+    },
+    "down": false
+   }
+  },
+  "referees": 0,
+  "seed": 11,
+  "seconds": 24
+ },
+ "phases": [
+  {
+   "id": "dig",
+   "caption": "LF alone into the corner; nobody follows him in",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "exitLane",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "goalFront",
+       "face": "puck"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.9,
+        "v": 0.62
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.8,
+        "v": 0.72
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "pass",
+     "when": "player(LF).carrying and player(LF).dist_to(their_corner_left) > 350"
+    },
+    {
+     "to": "pass",
+     "when": "t_in_phase > 9"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "pass",
+   "caption": "Out at 45 degrees and across to CB",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "CB",
+       "kind": "auto"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": "shoot"
+     },
+     {
+      "when": "puck.moving",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "goalFront",
+       "face": "puck"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.9,
+        "v": 0.62
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "u": 0.8,
+        "v": 0.72
+       },
+       "face": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "finish",
+     "when": "player(CB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 7"
+    }
+   ]
+  },
+  {
+   "id": "finish",
+   "caption": "CB shoots; the forwards and RB follow it in",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.dist_to(their_goal) < 230",
+      "do": "shoot"
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "go_to": "postLeft",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": "their_goal",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": "postRight",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": "goalFront",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Cleared: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "only-lf",
+   "never": true,
+   "when": "teammates_within(their_corner_left, 250) > 1",
+   "until": "event.pass_received(CB)"
+  },
+  {
+   "id": "out-45",
+   "by": 8,
+   "when": "event.pass_received(CB)"
+  },
+  {
+   "id": "follow",
+   "by": 12,
+   "when": "teammates_within(their_goal, 400) >= 4"
+  },
+  {
+   "id": "goal",
+   "by": 16,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'corner-exit-45' (SECONN guide), built on Content/Playbook/corner-exit-45.json. The 45-degree exit is the exitLane point rather than an angle. Their three backs are the catalogue's; their unplaced players are staged mid-pool on the surface, since a bot with no place starts on its kick-off wall, which for a puck in their corner is the wall right beside it. CF and RF hold off the exit lane in both phases: left on the normal tree, CF took the pass meant for CB and shot it himself."
+}

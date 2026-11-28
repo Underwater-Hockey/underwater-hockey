@@ -1,4 +1,4 @@
-// PoolSnorkeler - procedurally assembled Olympic (World Aquatics FR) 50 m pool.
+// Underwater Hockey - procedurally assembled Olympic (World Aquatics FR) 50 m pool.
 // Geometry is built from instanced engine primitives so it lights/collides like normal static meshes.
 #pragma once
 
@@ -42,7 +42,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions") float DeckThickness = 20.f;
 
 	// ---- features -------------------------------------------------------------
-	UPROPERTY(EditAnywhere, Category = "Pool|Features") bool bLaneRopes = true;
+	// Off since device playtesting: no lane-rope floats, cable or wall hooks in the pool (a UWH pitch has
+	// the ropes pulled anyway). The pieces are built at runtime (BeginPlay -> BuildAll), so this default
+	// reaches the cooked level; set it true to bring the ropes back (with the court gap below).
+	UPROPERTY(EditAnywhere, Category = "Pool|Features") bool bLaneRopes = false;
 	UPROPERTY(EditAnywhere, Category = "Pool|Features") bool bStartingBlocks = true;
 	UPROPERTY(EditAnywhere, Category = "Pool|Features") bool bStartingBlocksBothEnds = true;
 	UPROPERTY(EditAnywhere, Category = "Pool|Features") bool bBackstrokeFlags = true;
