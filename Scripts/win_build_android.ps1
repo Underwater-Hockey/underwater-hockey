@@ -1,5 +1,5 @@
 <#
-win_build_android.ps1 - build, package and install PoolSnorkeler for Android, on Windows.
+win_build_android.ps1 - build, package and install Underwater Hockey for Android, on Windows.
 
   .\Scripts\win_build_android.ps1 check      check the Android SDK/NDK/JDK, keystore and passwords
   .\Scripts\win_build_android.ps1 devices    list phones adb can see
@@ -133,7 +133,7 @@ function Preflight-Signing {
 }
 
 function Ensure-Icons {
-    # Launcher icons are generated, not committed (Scripts/gen_store_assets.py, Pillow).
+    # Launcher icons are generated, not committed (Scripts/gen_play_assets.py, Pillow).
     $icon = Join-Path $PROJECT_ROOT "Build\Android\res\drawable\icon.png"
     if (Test-Path $icon) { return }
     Say "Generating launcher icons"
@@ -141,10 +141,10 @@ function Ensure-Icons {
     if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
     if (-not $py) {
         Info "Python not found: the build will use UE's default icon. Install Python + Pillow and run"
-        Info "  python Scripts\gen_store_assets.py"
+        Info "  python Scripts\gen_play_assets.py"
         return
     }
-    & $py.Source (Join-Path $PROJECT_ROOT "Scripts\gen_store_assets.py")
+    & $py.Source (Join-Path $PROJECT_ROOT "Scripts\gen_play_assets.py")
     if ($LASTEXITCODE -ne 0) { Info "Icon generation failed (pip install pillow?). Continuing with UE's default icon." }
 }
 

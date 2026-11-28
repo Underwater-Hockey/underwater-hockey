@@ -1,0 +1,272 @@
+{
+ "version": 1,
+ "description": "Backs never contest together: CB holds our goal mouth so there is always one of ours between the puck and the goal, LB and RB cover goal-side and wide of the puck and drop in behind him rather than joining the tackle, and the three forwards are the ones who go to the puck and steal it.",
+ "team": "any",
+ "formation": "3-3",
+ "setup": {
+  "puck": {
+   "u": 0.35,
+   "v": 0.6
+  },
+  "opponent_carrier": "CF",
+  "opponents": "default",
+  "breath": "real",
+  "referees": 0,
+  "seconds": 46,
+  "seed": 13
+ },
+ "phases": [
+  {
+   "id": "cover",
+   "caption": "CB on the goal, LB and RB behind the puck and wide, forwards steal",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "open"
+       }
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.45,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": "own_goal",
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": "own_goal",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.55,
+        "v": 0.2
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.34",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.34,
+          "v": 0.16
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.34,
+          "v": 0.16
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 460,
+        "side": -260
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 460,
+        "side": -260
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.55,
+        "v": 0.8
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.34",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.34,
+          "v": 0.84
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.34,
+          "v": 0.84
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 460,
+        "side": 260
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 460,
+        "side": 260
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 44"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "notes": "any_teammate_between(puck, own_goal) is a 120 cm corridor round the SEGMENT, so a swimmer on either end of it counts: CB HOLDS the own_goal landmark (hold settles inside SlotHoldDistance 70, so he is never more than 70 cm off it, where a go_to oscillated out past 140) and breathes over that spot instead of leaving it, which makes 'a back between the puck and the goal' true at every tick whatever the puck does. The other two backs are kept beyond 150 cm of the puck by construction - 460 cm goal-side and 260 cm wide of it, and on fixed wide stations at u 0.34 once the puck is in our third - so two backs are never in the same contest; the tackling is the forwards' job, which is what the coach asked for. The play stops at the whistle: after a goal the bots go to ReturnToWall and no script runs.",
+ "expect": [
+  {
+   "id": "always-goalside",
+   "never": true,
+   "when": "not any_teammate_between(puck, own_goal)",
+   "until": "t_in_play > 40",
+   "text": "there is always a back between the puck and our goal"
+  },
+  {
+   "id": "no-double",
+   "never": true,
+   "when": "backs_within(puck, 150) >= 2",
+   "until": "t_in_play > 40"
+  }
+ ],
+ "name": "backs-cycle-goal-line"
+}

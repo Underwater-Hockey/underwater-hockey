@@ -1,4 +1,4 @@
-"""PIE recorder for PoolSnorkeler validation clips (editor-side Python, driven over MCP).
+"""PIE recorder for Underwater Hockey validation clips (editor-side Python, driven over MCP).
 
 start(prefix, seconds, fps, mode, dilation, script) registers a Slate post-tick callback that
   * gates on PIE world time (so global time dilation gives the renderer time per frame),

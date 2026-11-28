@@ -1,4 +1,4 @@
-"""Metrics for PoolSnorkeler bot-vs-bot runs (pure Python, stdlib only, no `unreal` import).
+"""Metrics for Underwater Hockey bot-vs-bot runs (pure Python, stdlib only, no `unreal` import).
 
 Works on the run files the headless sim harness writes (`Saved/Experiments/sim/<batch>/<run>.json`,
 see docs/sim_harness.md) and on the older `claude_experiments` files (same "rows" schema).
@@ -31,6 +31,13 @@ full run; `playing_frac` says how much of it was live. The referee / restart met
 `ref_player_*` family measures how far the referees stay out of the players' way: the 3D distance
 between every referee and every player capsule centre over the live samples, thresholded at
 REF_CONTACT_CM (110) for a collision and REF_CLOSE_CM (200) for "in the way".
+
+Coach mode (docs/coach_mode.md): a run whose file carries `"expect"` / `"play_status"`, or whose
+rows carry `"play_phase"`, also gets the PLAY_METRICS - `play_expect_pass` / `play_expect_total`
+(the play's own success criterion, a pending expectation counting as a miss), `play_completed` (every
+scripted side reached a terminal phase), `play_scripted_frac` (share of live bot samples the script
+actually drove) - plus the non-scalar `play_phase_times`, the first time each phase id was seen per
+team. State `Scripted` is counted like any other AI state. Runs without a play are untouched.
 """
 import json
 import math
@@ -51,7 +58,9 @@ FAR_PUCK_CM = 1500.0
 WALL_EPISODE_CM = 200.0
 WALL_EPISODE_MIN_S = 2.0
 
-STATES = ('ChasePuck', 'Steal', 'AttackGoal', 'Position', 'BreatheUp', 'Idle', 'Recover')
+# 'Scripted' is the coach-mode state (docs/coach_mode.md): the bot is doing what the loaded play's
+# rule says instead of picking a state itself, so its share says how much of a run the play drove.
+STATES = ('ChasePuck', 'Steal', 'AttackGoal', 'Position', 'BreatheUp', 'Idle', 'Recover', 'Scripted')
 # sub-state substrings counted as entry events (summed over the team); key -> substring(s)
 SUBS = collections.OrderedDict([
     ('wall_drive', ('wall-drive',)),
@@ -89,9 +98,14 @@ REFEREE_METRICS = [
     'playing_frac', 'restart_count', 'restart_mean_s', 'puck_return_mean_s', 'players_at_wall_at_buzzer_frac',
 ]
 
+# Coach-mode metrics (docs/coach_mode.md); appended to the default list for any batch whose runs
+# carry a play ("expect" / "play_status" in the run file, "play_phase" in the rows).
+PLAY_METRICS = ['play_expect_pass', 'play_expect_total', 'play_completed', 'play_scripted_frac']
+
 # Metrics that are counts (formatted without decimals when the value is integral).
 INTEGRAL_METRICS = {'samples', 'score_white', 'score_black', 'goals', 'steals', 'handoffs', 'turnovers',
-                    'pickups', 'wall_episodes', 'ref_count', 'restart_count'}
+                    'pickups', 'wall_episodes', 'ref_count', 'restart_count',
+                    'play_expect_pass', 'play_expect_total'}
 
 # ---- referee / restart constants (docs/referees.md) ----
 REF_TEAM = 'REF'
@@ -342,6 +356,65 @@ def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
     m['players_at_wall_at_buzzer_frac'] = _mean(at_wall)
 
 
+# ---- coach mode (docs/coach_mode.md) ------------------------------------------------------------
+def _play_metrics(m, run, all_rows, play_rows, live_mask):
+    """Fill m with the PLAY_METRICS when this run had a play loaded; do nothing otherwise.
+
+    `expect` is the run file's scored expectation list per team ({"id", "ok", "at", "text"}; ok null
+    = still pending when the run ended, which counts as a miss). `play_phase_times` is the first time
+    each phase id was seen per team, which is the teaching timeline ("swing at 8.4 s"). It is a dict,
+    not a scalar, so aggregate() and the tables skip it and only a single-run reader sees it."""
+    expect = run.get('expect')
+    status = run.get('play_status')
+    phase_rows = [r for r in all_rows if isinstance(r.get('play_phase'), dict)]
+    if expect is None and status is None and not phase_rows:
+        return
+
+    if isinstance(expect, dict):
+        entries = [x for side in ('white', 'black') for x in (expect.get(side) or [])]
+    elif isinstance(expect, list):
+        entries = list(expect)
+    else:
+        entries = []
+    m['play_expect_total'] = len(entries)
+    m['play_expect_pass'] = sum(1 for x in entries if isinstance(x, dict) and x.get('ok') is True)
+
+    if phase_rows:
+        times = collections.OrderedDict()
+        for side in ('white', 'black'):
+            seen = collections.OrderedDict()
+            for r in phase_rows:
+                pid = r['play_phase'].get(side) or ''
+                if pid and pid not in seen:
+                    seen[pid] = float(r['t'])
+            if seen:
+                times[side] = dict(seen)
+        if times:
+            m['play_phase_times'] = dict(times)
+
+    # A play is "completed" when every side that loaded one reached a terminal phase (or its clock
+    # ran out): the run showed the whole pattern rather than being cut off by `seconds`.
+    if isinstance(status, dict):
+        sides = [s for s in ('white', 'black') if isinstance(status.get(s), dict) and status[s].get('loaded')]
+        if sides:
+            m['play_completed'] = 1.0 if all(bool(status[s].get('ended')) for s in sides) else 0.0
+
+    # How much of live play the script actually drove (a `default` rule hands the tick back to the
+    # normal tree, and so does an empty chest, so this is well under 1 for most plays).
+    scripted = 0
+    total = 0
+    for r, live in zip(play_rows, live_mask):
+        if not live:
+            continue
+        for p in r['pawns']:
+            if not p.get('ai'):
+                continue
+            total += 1
+            if (p.get('state') or '') == 'Scripted':
+                scripted += 1
+    m['play_scripted_frac'] = (scripted / float(total)) if total else None
+
+
 # ---- one run --------------------------------------------------------------------------------
 def run_metrics(run):
     """Flat dict of scalar metrics for one run dict (see module doc). Missing values are None."""
@@ -393,6 +466,7 @@ def run_metrics(run):
     m['first_goal_t'] = next((r['t'] for r in all_rows if sum(r.get('score') or [0, 0]) > sum(s0)), None)
 
     _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s)
+    _play_metrics(m, run, all_rows, play_rows, live_mask)
 
     if len(rows) < 2:
         return dict(m)
@@ -655,11 +729,22 @@ def has_referees(batch_or_batches):
     return False
 
 
+def has_plays(batch_or_batches):
+    """True when any run carried a coach-mode play (then PLAY_METRICS are worth showing)."""
+    for b in batch_or_batches:
+        for _, md in b['runs']:
+            if md.get('play_expect_total') is not None or md.get('play_scripted_frac') is not None:
+                return True
+    return False
+
+
 def _metric_list(batch_or_batches, metrics):
     if metrics is None:
         keys = list(DEFAULT_METRICS)
         if has_referees(batch_or_batches):
             keys += [k for k in REFEREE_METRICS if k not in keys]
+        if has_plays(batch_or_batches):
+            keys += [k for k in PLAY_METRICS if k not in keys]
         return keys
     if metrics == 'all':
         seen = collections.OrderedDict()

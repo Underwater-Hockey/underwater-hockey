@@ -1,7 +1,24 @@
-# PoolSnorkeler
+<p align="center">
+  <img src="docs/images/icon.png" width="120" alt="Underwater Hockey app icon: a white hockey stick and a black puck on a blue tile">
+</p>
+
+# Underwater Hockey
 
 Realistic Olympic-pool snorkeling in Unreal Engine 5.8. Third person or first person (Tab); swim on the
 surface or dive under it.
+
+<p align="center">
+  <img src="docs/images/six.jpg" alt="A full 6 v 6 underwater hockey match on the pool floor, seen from a diving player's mask">
+</p>
+
+| | |
+|---|---|
+| <img src="docs/images/dive.jpg" alt="Diving down to the puck on the pool floor"> | <img src="docs/images/mask.jpg" alt="First-person view out of the mask, chasing an opponent"> |
+| <img src="docs/images/flick.jpg" alt="Flicking the puck past a defender"> | <img src="docs/images/goal.jpg" alt="Goal banner after White scores"> |
+| <img src="docs/images/venues.jpg" alt="Snorkeller at the surface of an outdoor beach pool"> | <img src="docs/images/player.jpg" alt="Player screen: body, stick hand, position and this game's skills"> |
+| <img src="docs/images/setup.jpg" alt="Game menu: free swim, 1 v 1, 3 v 3, 6 v 6, camera rig and coach"> | |
+
+Screenshots are the App Store set in `Store/out/` ([how they are made](docs/app_store_assets.md)).
 
 ## Controls
 | Input | Action |
@@ -76,3 +93,17 @@ Manual route: open `PoolSnorkeler.uproject`, accept the rebuild prompt, then Out
 `python Scripts/gen_assets.py` (needs numpy + Pillow) rewrites `RawAssets/`; re-run `build_level.py` afterwards.
 
 See `CLAUDE.md` for architecture notes.
+
+## Contributing
+
+Underwater Hockey is open to contributions from players, coaches, referees, artists and developers,
+including people working with coding agents. Start with [CONTRIBUTING.md](CONTRIBUTING.md); agents
+follow [AGENTS.md](AGENTS.md). Where the project is going is in [ROADMAP.md](ROADMAP.md), and how
+decisions are made is in [GOVERNANCE.md](GOVERNANCE.md). Everyone follows the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately ([SECURITY.md](SECURITY.md)).
+
+## License
+
+Underwater Hockey is licensed under the [Apache License 2.0](LICENSE). Unreal Engine is not part of
+this repository and is licensed separately by Epic Games under the Unreal Engine EULA. Required notices are in [NOTICE](NOTICE).
+

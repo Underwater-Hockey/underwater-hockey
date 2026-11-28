@@ -29,7 +29,7 @@ def _capture(fn):
 
 @unreal.uclass()
 class ClaudeDevTools(unreal.ToolsetDefinition):
-    """Live-development tools for the PoolSnorkeler project: run Python or console commands inside the
+    """Live-development tools for the Underwater Hockey project: run Python or console commands inside the
     running editor, trigger a Live Coding C++ compile, rebuild the level from Scripts/build_level.py,
     and read the tail of the editor log. Nothing here requires closing the editor."""
 

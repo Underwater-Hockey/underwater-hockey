@@ -1,0 +1,244 @@
+{
+ "version": 1,
+ "description": "They push at our goal, so everybody comes down: the three forwards come back onto the puck and tackle, LB and RB screen their wide forwards off our goal, and CB drops in between the puck and the goal and stays there.",
+ "team": "any",
+ "formation": "3-3",
+ "setup": {
+  "puck": {
+   "u": 0.4,
+   "v": 0.5
+  },
+  "opponent_carrier": "CF",
+  "players": {
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "CF": {
+    "u": 0.42,
+    "v": 0.5,
+    "down": true
+   },
+   "LF": {
+    "u": 0.4,
+    "v": 0.35,
+    "down": true
+   },
+   "RF": {
+    "u": 0.4,
+    "v": 0.65,
+    "down": true
+   },
+   "CB": {
+    "u": 0.55,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seconds": 26,
+  "seed": 3
+ },
+ "phases": [
+  {
+   "id": "stand",
+   "caption": "Everybody down, goal-side, one back on each attacker",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 420
+       },
+       "face": "puck",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.16",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "do": {
+       "screen": {
+        "opponent": "LF",
+        "from": "own_goal"
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.16",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "do": {
+       "screen": {
+        "opponent": "RF",
+        "from": "own_goal"
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "open"
+       }
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": {
+        "u": 0.7,
+        "v": 0.5
+       },
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 24"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "notes": "CB's one rule is a sprinted go_to 420 cm goal-side of the puck: the point clamps against the end wall on its own when the push reaches our goal, so he is always the deepest of ours without a special case. LB and RB screen the two wide attackers off our goal and only join the tackle once the puck is inside u 0.16; the three forwards do the tackling; a won puck is cleared up the middle to u 0.70, never at their goal, so the stand cannot end in a goal of ours. The play stops at the whistle: after a goal the bots go to ReturnToWall and the script is suspended.",
+ "expect": [
+  {
+   "id": "match-numbers",
+   "by": 5,
+   "when": "teammates_down >= 4"
+  },
+  {
+   "id": "backs-goalside",
+   "never": true,
+   "when": "player(CB).u > puck.u",
+   "until": "t_in_play > 12"
+  },
+  {
+   "id": "no-goal",
+   "never": true,
+   "when": "event.goal",
+   "until": "t_in_play > 20"
+  }
+ ],
+ "name": "defensive-stand"
+}

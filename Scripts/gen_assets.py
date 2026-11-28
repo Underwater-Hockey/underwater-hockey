@@ -1,5 +1,5 @@
 """
-Generates the raw textures and ambient audio for PoolSnorkeler.
+Generates the raw textures and ambient audio for Underwater Hockey.
 Run with plain CPython (numpy + Pillow). Output goes to ../RawAssets.
 The Unreal-side Scripts/build_level.py imports everything from there.
 """

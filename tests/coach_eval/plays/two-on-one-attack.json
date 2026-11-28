@@ -1,0 +1,226 @@
+{
+ "name": "two-on-one-attack",
+ "version": 1,
+ "description": "Two on one against their last back: CF carries straight at the defender to commit him, RF runs level about two metres to his right, CF passes only when the defender is on him, never early, and RF accelerates on to it and takes it to the goal. Nobody else joins.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "shootingSlot": {
+   "u": 0.88,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.62,
+   "v": 0.45
+  },
+  "carrier": "CF",
+  "players": {
+   "CF": {
+    "u": 0.6,
+    "v": 0.45,
+    "down": true
+   },
+   "RF": {
+    "u": 0.6,
+    "v": 0.6,
+    "down": true
+   },
+   "*": {
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "FB": {
+    "u": 0.78,
+    "v": 0.5,
+    "down": true
+   }
+  },
+  "opponent_count": 1,
+  "breath": "generous",
+  "referees": 0,
+  "seed": 5,
+  "seconds": 24
+ },
+ "phases": [
+  {
+   "id": "commit",
+   "caption": "CF takes it straight at the defender; RF runs ahead and three metres right",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 120,
+        "side": 300
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "release",
+     "when": "threat < 185"
+    },
+    {
+     "to": "release",
+     "when": "t_in_phase > 7"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "release",
+   "caption": "Defender committed: the pass goes now",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick",
+       "lead": 0.3
+      }
+     },
+     {
+      "do": "default"
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "finish",
+     "when": "player(RF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "finish",
+   "caption": "RF accelerates on to it and takes it to the goal",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "go_to": "shootingSlot",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "wait"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 12"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Broken up: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "not-early",
+   "never": true,
+   "when": "event.pass_sent and threat > 200",
+   "until": "phase == end",
+   "text": "the pass goes when the defender is within 2 m of the puck"
+  },
+  {
+   "id": "pass",
+   "by": 8,
+   "when": "event.pass_received(RF)"
+  },
+  {
+   "id": "goal",
+   "by": 16,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "From tests/coach_eval/scenarios.json 'two-on-one-attack' (WUHA manual 8.3), built on Content/Playbook/two-on-one.json. CF takes it straight at their last back and flicks to RF the moment the defender's blade is inside 1.85 m of the puck ('threat' is measured to the blade, which rides a metre ahead of the body, so a body-distance trigger is too late). RF finishes by CARRYING it into the trough rather than shooting: the catalogue's 'not-early' check runs until the play ends, and a shot is a release too - every shot from a sprinting RF went in with the beaten defender 5 m back, i.e. 'a pass sent with threat > 200'. The other four hold station with `wait`, because the coaching point is that nobody else joins."
+}

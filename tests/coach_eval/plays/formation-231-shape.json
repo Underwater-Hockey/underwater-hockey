@@ -1,0 +1,581 @@
+{
+ "version": 1,
+ "description": "A 2-3-1: the two forwards hold a pair ahead of the puck and never cross, both wings sit behind it on their own sides (the strong-side wing drives it, the weak-side one waits off the far wall for the swing), C holds the middle channel off both walls as the outlet, and FB stays behind everything on the goal line.",
+ "team": "any",
+ "formation": "2-3-1",
+ "setup": {
+  "puck": {
+   "u": 0.5,
+   "v": 0.5
+  },
+  "opponents": "default",
+  "breath": "real",
+  "referees": 0,
+  "seconds": 46,
+  "seed": 13,
+  "players": {
+   "LF": {
+    "at": {
+     "u": 0.62,
+     "v": 0.44
+    },
+    "down": true
+   },
+   "RF": {
+    "at": {
+     "u": 0.62,
+     "v": 0.56
+    },
+    "down": false
+   },
+   "LW": {
+    "at": {
+     "u": 0.38,
+     "v": 0.24
+    },
+    "down": true
+   },
+   "RW": {
+    "at": {
+     "u": 0.38,
+     "v": 0.76
+    },
+    "down": true
+   },
+   "C": {
+    "at": {
+     "u": 0.34,
+     "v": 0.5
+    },
+    "down": true
+   },
+   "FB": {
+    "at": {
+     "u": 0.12,
+     "v": 0.5
+    },
+    "down": true
+   }
+  }
+ },
+ "phases": [
+  {
+   "id": "shape",
+   "caption": "2-3-1: forwards ahead as a pair, wings behind, C in the middle, FB deep",
+   "rules": {
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     },
+     {
+      "when": "puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 420,
+        "side": -130
+       },
+       "face": "puck",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 520,
+        "side": 100
+       },
+       "face": "puck",
+       "depth": "surface",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.18 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.v < 0.54 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     },
+     {
+      "when": "puck.v < 0.54 and puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": -300
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": -300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RW": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.18 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "wall"
+       }
+      }
+     },
+     {
+      "when": "puck.v >= 0.54 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     },
+     {
+      "when": "puck.v >= 0.54 and puck.loose",
+      "do": "chase_puck"
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": 300
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 300,
+        "side": 300
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "C": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.30 and puck.v > 0.30 and puck.v < 0.70 and puck.carrier is opponent",
+      "do": {
+       "steal": {
+        "contain": "none"
+       }
+      }
+     },
+     {
+      "when": "puck.u > 0.75",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.62,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.62,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "puck.u > 0.58",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.46,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.46,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "puck.u > 0.42",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.32,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.32,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "puck.u > 0.26",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "do": {
+         "hold": {
+          "u": 0.2,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "surface"
+        }
+       },
+       {
+        "do": {
+         "hold": {
+          "u": 0.2,
+          "v": 0.5
+         },
+         "face": "puck",
+         "depth": "bottom"
+        }
+       }
+      ]
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "hold": {
+        "u": 0.12,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "u": 0.12,
+        "v": 0.5
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct"
+      }
+     },
+     {
+      "when": "puck.u < 0.40",
+      "rules": [
+       {
+        "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+        "rules": [
+         {
+          "when": "me.u > 0.010",
+          "do": {
+           "go_to": {
+            "u": 0.004,
+            "v": 0.5
+           },
+           "face": "puck",
+           "depth": "surface",
+           "speed": "sprint"
+          }
+         },
+         {
+          "do": {
+           "face": "puck",
+           "depth": "surface"
+          }
+         }
+        ]
+       },
+       {
+        "rules": [
+         {
+          "when": "me.u > 0.010",
+          "do": {
+           "go_to": {
+            "u": 0.004,
+            "v": 0.5
+           },
+           "face": "puck",
+           "depth": "bottom",
+           "speed": "sprint"
+          }
+         },
+         {
+          "do": {
+           "face": "puck",
+           "depth": "bottom"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "when": "me.breath < 0.45 or (me.surfaced and me.breath < 0.95)",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 560
+       },
+       "face": "puck",
+       "depth": "surface"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 560
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal_against or event.goal"
+    },
+    {
+     "to": "end",
+     "when": "t_in_play > 44"
+    }
+   ]
+  },
+  {
+   "id": "end",
+   "caption": "Done",
+   "terminal": true
+  }
+ ],
+ "formation_override": {
+  "base": "2-3-1",
+  "positions": {
+   "LF": {
+    "loose": [
+     330,
+     -130
+    ],
+    "team": [
+     350,
+     -140
+    ],
+    "opp": [
+     300,
+     -130
+    ]
+   },
+   "RF": {
+    "loose": [
+     330,
+     130
+    ],
+    "team": [
+     350,
+     140
+    ],
+    "opp": [
+     300,
+     130
+    ]
+   },
+   "LW": {
+    "loose": [
+     -300,
+     -300
+    ],
+    "team": [
+     -330,
+     -330
+    ],
+    "opp": [
+     -280,
+     -280
+    ]
+   },
+   "RW": {
+    "loose": [
+     -300,
+     300
+    ],
+    "team": [
+     -330,
+     330
+    ],
+    "opp": [
+     -280,
+     280
+    ]
+   },
+   "C": {
+    "loose": [
+     -150,
+     0
+    ],
+    "team": [
+     -120,
+     0
+    ],
+    "opp": [
+     -180,
+     0
+    ]
+   },
+   "FB": {
+    "loose": [
+     -560,
+     0
+    ],
+    "team": [
+     -600,
+     0
+    ],
+    "opp": [
+     -520,
+     0
+    ]
+   }
+  }
+ },
+ "notes": "Every slot of the 2-3-1 is scripted rather than left to the slot table, because the catalogue measures the shape at every tick over 40 s. RF is the forward who is ALWAYS ahead: a sprinted station 330 cm up-pool of the puck held at the SURFACE, so he keeps up with a puck that is being carried away from him, never dives, and so can never become the carrier - a carrier trails his own puck by a stick length (125 cm), which is exactly the 0.05 u the row allows, and that is what broke the row when a forward picked the puck up. LF is the other half of the pair and the one who comes back to the tackle. Exactly ONE wing may ever leave its station (LW on the puck's own side up to v 0.54, RW above it), so the other is always 300 cm behind the puck; when both were allowed to chase, both got stranded up-pool of a carrier driving at our goal. C sits on a middle-channel station at v 0.5 in bands of the puck's depth and only tackles a puck that is both deep and off the walls, so he can never be driven onto one. Everyone breathes OVER his own station (the top-up rule holds the same point with depth surface), so the tree's BreatheUp never drags anybody off shape. fb-deep is only survivable while the puck is kept off our own end wall: SteerToward clamps every steering target to the arena kerb + 55 (X 1269, u 0.0076) while the puck clamps to u -0.0104, so a puck on our end wall is behind every swimmer of ours by construction - see tests/coach_eval/plays/_findings/formation-231-shape.md. The play stops at the whistle: after a goal the bots are handed to ReturnToWall and no script runs.",
+ "expect": [
+  {
+   "id": "forwards-ahead",
+   "never": true,
+   "when": "player(LF).u < puck.u - 0.05 and player(RF).u < puck.u - 0.05",
+   "until": "t_in_play > 40",
+   "after": "t_in_play > 6",
+   "text": "at least one forward is ahead of the puck"
+  },
+  {
+   "id": "wings-behind",
+   "never": true,
+   "when": "player(LW).u > puck.u + 0.1 and player(RW).u > puck.u + 0.1",
+   "until": "t_in_play > 40"
+  },
+  {
+   "id": "c-off-wall",
+   "never": true,
+   "when": "player(C).v < 0.12 or player(C).v > 0.88",
+   "until": "t_in_play > 40"
+  },
+  {
+   "id": "fb-deep",
+   "never": true,
+   "when": "player(FB).u > puck.u",
+   "until": "t_in_play > 40"
+  }
+ ],
+ "name": "formation-231-shape"
+}

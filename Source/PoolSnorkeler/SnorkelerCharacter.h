@@ -1,4 +1,4 @@
-// PoolSnorkeler - third-person snorkeler pawn (underwater-hockey player).
+// Underwater Hockey - third-person snorkeler pawn (underwater-hockey player).
 #pragma once
 
 #include "CoreMinimal.h"
@@ -6,6 +6,7 @@
 #include "SnorkelerMovementComponent.h"
 #include "UwhTypes.h"
 #include "BreathComponent.h"
+#include "SnorkelerBodyMesh.h"
 #include "SnorkelerCharacter.generated.h"
 
 class USpringArmComponent;
@@ -41,10 +42,16 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Final floor clamp on the first-person view, applied after movement has run for the frame. */
+	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") USnorkelerMovementComponent* GetSnorkelerMovement() const { return SnorkelerMovement; }
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") bool IsCameraUnderwater() const { return bCameraUnderwater; }
+	/** Read-only presentation state for USnorkelerWaterAudioComponent (docs/audio.md). */
+	float GetUnderwaterBlend() const { return UnderwaterBlend; }
+	float GetKickPhase() const { return KickPhase; }
+	float GetKickWeight() const { return KickWeight; }
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") ESwimState GetSwimState() const;
 
 	// ---- team --------------------------------------------------------------
@@ -77,6 +84,16 @@ public:
 	    them. Default false: nothing changes for a normal match. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") bool bSpectator = false;
 
+	// ---- substitutions (docs/substitutions.md) --------------------------------
+	/** Active = in the game. Bench / ToBench swimmers are in the water but off every roster, never touch
+	    the puck and are not sent to a wall at a restart; ASnorkelerGameMode owns the transitions. */
+	UPROPERTY(BlueprintReadOnly, Category = "UWH|Subs") EUwhSubStatus SubStatus = EUwhSubStatus::Active;
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") EUwhSubStatus GetSubStatus() const { return SubStatus; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") bool IsActivePlayer() const { return SubStatus == EUwhSubStatus::Active; }
+	/** Set on the bench bot that came on for the subbed-off human: it plays the human's position (the AI
+	    deals it the human's roster slot and preferred position) until the human calls it back. */
+	UPROPERTY() TWeakObjectPtr<ASnorkelerCharacter> SubStandInFor;
+
 	// ---- water referee -------------------------------------------------------
 	/** True for the three water referees (docs/referees.md). Set by ASnorkelerGameMode::SpawnReferee
 	    before FinishSpawning. A referee is never on a roster (GetTeamPlayers skips it), never steals,
@@ -99,6 +116,43 @@ public:
 	    at the surface (the human "returns to the wall" like the bots after a goal). Look input stays live. */
 	UFUNCTION(BlueprintCallable, Category = "UWH") void SetAutoPilot(bool bOn, FVector Target = FVector::ZeroVector);
 	UFUNCTION(BlueprintPure, Category = "UWH") bool IsAutoPilot() const { return bAutoPilot; }
+	/** Silence this swimmer's ambience beds and water voice (and keep UpdateAmbience off them) while the
+	    player is elsewhere, e.g. operating the camera rig; false brings them straight back. */
+	UFUNCTION(BlueprintCallable, Category = "Audio") void SetAmbienceMuted(bool bMuted);
+	UFUNCTION(BlueprintPure, Category = "Audio") bool IsAmbienceMuted() const { return bAmbienceMuted; }
+
+	// ---- body type, stick hand, preferred position (docs/player_profile.md) ---
+	/** Which generated body this swimmer wears. Presentation only: the joints, the capsule, the kit and
+	    every length gameplay reads are the same for both, so the two play identically. Set it before
+	    BeginPlay, or call SetBodyType afterwards (which re-rigs the pawn in place). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body|Look") ESnorkelerBodyType BodyType = ESnorkelerBodyType::Male;
+	/** AI pawns (bots, water referees, table officials) take their BodyType from their Skills.Name at
+	    BeginPlay (PickBodyTypeForName): a fixed male / female mix, the same every match and every sim
+	    run. Cleared by SetBodyType. Ignored on the human, who uses the player profile. */
+	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bPickBodyTypeByName = true;
+	/** The pusher hand. Left mirrors the stick and its grip, the glove, the stick-arm pose and reach,
+	    the carry anchor, the glove plant and the referee signals across the body's midline, so a
+	    left-hander carries, bumps, flicks and steals exactly as a right-hander does on the other side. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "UWH") ESnorkelerHandedness Handedness = ESnorkelerHandedness::Right;
+	/** The human's preferred line (read by ASnorkelerAIController when it deals the team's positions).
+	    Bots ignore their own. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") EUwhPreferredPosition PreferredPosition = EUwhPreferredPosition::Any;
+	/** The human's pawn (not an AI pawn, not a referee) loads USnorkelerPlayerProfile at BeginPlay. Never
+	    in a render-less process, so a headless sim never depends on the machine's saved choices. */
+	UPROPERTY(EditAnywhere, Category = "UWH") bool bUsePlayerProfile = true;
+
+	UFUNCTION(BlueprintPure, Category = "Body|Look") ESnorkelerBodyType GetBodyType() const { return BodyType; }
+	/** Switch the body now: the skinned body and head are regenerated from the shared cache. */
+	UFUNCTION(BlueprintCallable, Category = "Body|Look") void SetBodyType(ESnorkelerBodyType NewBodyType);
+	UFUNCTION(BlueprintPure, Category = "UWH") ESnorkelerHandedness GetHandedness() const { return Handedness; }
+	UFUNCTION(BlueprintPure, Category = "UWH") bool IsLeftHanded() const { return Handedness == ESnorkelerHandedness::Left; }
+	/** Switch the stick hand now: the pusher moves to the other hand, the glove and the fist move with
+	    it (body mesh rebuilt) and the arm animation takes the mirrored side from this tick on. */
+	UFUNCTION(BlueprintCallable, Category = "UWH") void SetHandedness(ESnorkelerHandedness NewHandedness);
+	/** Deterministic body for a name: FemaleShare (0..1) of all names are female. */
+	static ESnorkelerBodyType PickBodyTypeForName(const FString& Name, float FemaleShare = 0.5f);
+	/** Deterministic stick hand for a name: LeftShare (0..1) of all names are left-handed. */
+	static ESnorkelerHandedness PickHandednessForName(const FString& Name, float LeftShare);
 
 	// ---- skills --------------------------------------------------------------
 	/** This swimmer's ability profile. ApplySkills() pushes it into the movement / breath components and
@@ -143,7 +197,12 @@ public:
 	// ---- bump / flick -------------------------------------------------------
 	/** Hold the stick button (LMB / right trigger) at least this long for a flick; a shorter
 	    click is a bump. Seconds. */
-	UPROPERTY(EditAnywhere, Category = "Puck") float FlickHoldTime = 0.5f;
+	UPROPERTY(EditAnywhere, Category = "Puck") float FlickHoldTime = 1.0f;
+	/** Stick button: a release within this many seconds is a tap, i.e. a bump. Held longer, flick
+	    power builds from FlickMinPower up to full at FlickHoldTime, and the release flicks. */
+	UPROPERTY(EditAnywhere, Category = "Puck") float FlickTapMaxSeconds = 0.2f;
+	/** Fraction of the full flick (distance and arc height) released right after the tap window. */
+	UPROPERTY(EditAnywhere, Category = "Puck") float FlickMinPower = 0.4f;
 	/** Extra pitch put on the pusher while a flick is primed, as a wind-up (deg). */
 	UPROPERTY(EditAnywhere, Category = "Puck") float FlickWindupPitch = -14.f;
 	/** How fast that wind-up blends in and out (1/s). */
@@ -158,6 +217,9 @@ public:
 	/** True once the stick button has been held past FlickHoldTime with a puck on the stick.
 	    Read by ASnorkelerHUD to draw the FLICK marker. */
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsFlickPrimed() const { return bFlickPrimed; }
+	/** Power a release would flick with right now: 0 inside the tap window, then FlickMinPower rising
+	    to 1 at FlickHoldTime. Only meaningful while IsFlickPrimed(). */
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetFlickPower() const;
 
 	// ---- input actions (read by the touch controls) --------------------------
 	// The seven Enhanced Input actions are built at runtime by BuildInputAssets() and owned by this
@@ -177,15 +239,32 @@ public:
 	// ---- steal --------------------------------------------------------------
 	/** How close the blade tip has to be to a puck carried by somebody ELSE to take it off them.
 	    30.48 cm = 12 in. */
-	UPROPERTY(EditAnywhere, Category = "Puck") float StealRadius = 30.48f;
-	/** Take a puck off another swimmer if one is carrying it within StealRadius of my blade tip.
+	UPROPERTY(EditAnywhere, Category = "Puck") float StealRadius = 60.96f;   // 24 in (doubled from 12 in after device playtesting)
+	/** Take a puck off another swimmer if one is carrying it within StealRadius (flat) of my stick point, while I am on the bottom.
 	    Possession transfers immediately (see APuckActor::TransferTo). Returns true if it worked. */
 	UFUNCTION(BlueprintCallable, Category = "Puck") bool TryStealPuck();
 	/** True when an opponent is carrying a puck inside StealRadius right now - the HUD prompt. */
 	UFUNCTION(BlueprintPure, Category = "Puck") bool CanStealNow() const;
+	/** Starts the quick stick-arm reach (StickReachSeconds). Presentation only; called on every stick
+	    press, and by the AI on each steal attempt. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void StartStickReach();
+	/** Flat distance (cm) from my stick point to the nearest puck someone else is carrying, at any
+	    range; -1 if nobody is. For the snorkeler.TouchDebug readout. */
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetStealDebugDistance() const;
 	/** Release the carried puck with a bump (false) or a flick (true) along the stick's push
 	    direction. This is exactly what the stick button does on release; the AI calls it too. */
-	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStick(bool bFlickIt);
+	/** FlickPower (0..1) scales a flick's distance and arc height; the AI's passes and shots use the
+	    default full power, the player's stick button passes the power its hold built up. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStick(bool bFlickIt, float FlickPower = 1.f);
+	/** The same release, but the puck travels `Range` cm (clamped to 30 cm .. the skill's distance
+	    for that kind) instead of the skill's full distance: an aimed pass stops AT the receiver
+	    rather than three metres past them. Used by ASnorkelerAIController::PassToReceiver. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickRange(bool bFlickIt, float Range, float FlickPower = 1.f);
+	/** The same again, but the puck travels along `AimDirection` (horizontal; zero = the blade) instead
+	    of the blade's own line. An aimed pass is a wrist action: the carrier has no time to turn its
+	    whole body at a strike, and releasing along the blade sent "slide it back to CB" 150 cm
+	    FORWARD - the direction the striker happened to be swimming. */
+	UFUNCTION(BlueprintCallable, Category = "Puck") void ReleasePuckWithStickAlong(bool bFlickIt, float Range, const FVector& AimDirection, float FlickPower = 1.f);
 
 protected:
 	// ---- components ---------------------------------------------------------
@@ -197,6 +276,9 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera") TObjectPtr<UCameraComponent> FirstPersonCamera;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Audio")  TObjectPtr<UAudioComponent> SurfaceAmbience;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Audio")  TObjectPtr<UAudioComponent> UnderwaterAmbience;
+	/** Procedural water sounds (SnorkelerWaterAudio.*): created at BeginPlay only when audio can play,
+	    so it is null in headless sims. Local stereo voice on the player's pawn, spatialised splashes on bots. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Audio") TObjectPtr<class USnorkelerWaterAudioComponent> WaterAudio;
 	UPROPERTY() TObjectPtr<USnorkelerMovementComponent> SnorkelerMovement;
 
 	// ---- procedural body ----------------------------------------------------
@@ -229,23 +311,39 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TObjectPtr<USceneComponent> FootGearL;
 	/** Right ankle joint. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TObjectPtr<USceneComponent> FootGearR;
-	/** Mask / snorkel / cap: worn kit, always visible. The glove lives in HandMeshes. */
+	/** Mask / snorkel / cap: worn kit, always visible. The glove is part of the skinned body. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> GearMeshes;
 	/** Fin pockets + blades; hidden whenever the swimmer is out of the water. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> FinMeshes;
-	/** Flesh-and-suit segments of the procedural body; hidden if a skeletal mannequin is found. */
-	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> PrimitiveBody;
-	/** Palm / finger / thumb segments of both hands. Right-hand parts are named "GloveR_*" and take
-		the contrasting glove colour; left-hand parts are named "HandL_*" and take skin. Hidden when
-		a skeletal mannequin is driving the body. */
-	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> HandMeshes;
+
+	// ---- skinned body (skin and suit) --------------------------------------------
+	// The body the player sees is one smooth generated mesh - torso, neck, arms, hands with fingers,
+	// legs and feet - skinned on the CPU every tick to the joint components above, so the procedural
+	// animation drives it exactly as it drove the old primitives. Built at BeginPlay from
+	// FSnorkelerBodyMeshBuilder (SnorkelerBodyMesh.*), never under -nullrhi, hidden behind a real
+	// mannequin. Sections = material slots = draw calls: 0 skin, 1 suit, 2 glove, 3 referee shirt.
+	/** Attached to BodyRoot, so its vertices are in body space. */
+	UPROPERTY(VisibleAnywhere, Category = "Body") TObjectPtr<class UProceduralMeshComponent> SkinnedBody;
+	/** The head, a static generated mesh on HeadGear: separate from the body so the mask view can hide
+		it from its owner (SetOwnerNoSee) while the arms and hands stay visible. */
+	UPROPERTY(VisibleAnywhere, Category = "Body") TObjectPtr<class UProceduralMeshComponent> HeadSkin;
+	/** Skin colour of the human player's swimmer (linear, into M_Plastic's Color). */
+	UPROPERTY(EditAnywhere, Category = "Body|Look") FLinearColor SkinColor = FLinearColor(0.70f, 0.46f, 0.34f);
+	/** Bots and referees pick a skin tone from a small range, keyed off the actor name, instead of all
+		wearing SkinColor. */
+	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bVarySkinTone = true;
+	UPROPERTY(EditAnywhere, Category = "Body|Look") float SkinRoughness = 0.45f;
+	/** Players wear jammers and a bare torso (false), or a sleeveless suit top in the suit colour
+		(true). Read when the mesh is built at BeginPlay. Referees always wear their shirt. */
+	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bSuitCoversTorso = false;
 	/** Grip frame of the pusher, parented to JointHandR (or to GetMesh() with a mannequin).
 		+X runs butt -> blade tip, +Y is the side the hook curves toward, +Z is the blade height. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TObjectPtr<USceneComponent> StickRoot;
 	/** Puck anchor: the middle of the blade's inner (concave) pushing face, pushed 5 cm out in front
 		of it (puck radius 4 cm + 1 cm gap). GetStickPoint() returns this, Z-snapped to the floor. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TObjectPtr<USceneComponent> StickBladeTip;
-	/** Handle / knuckle guard / blade segments of the pusher; shown whenever the swimmer is in the water. */
+	/** The pusher: one "StickPlate" part carrying the runtime-built pusher plate (SnorkelerStickMesh,
+	    swapped in by ResolveBodyShapes); shown whenever the swimmer is in the water. */
 	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> StickMeshes;
 
 	// ---- stick + glove tuning (live-editable: applied every tick by UpdateGear) ---
@@ -263,16 +361,45 @@ protected:
 	/** Puck anchor in stick space: 5 cm off the middle of the hook's concave (-Y) face, i.e. in
 		the crook of the hook, on the player's side of the blade. */
 	UPROPERTY(EditAnywhere, Category = "Gear|Stick") FVector StickAnchorOffset = FVector(15.5f, -7.5f, 0.f);
+	/** Carry the puck touching the front of the stick near the glove (true, see PuckCarryAlongStick /
+	    PuckCarryStandoff), or in the crook of the hook at StickAnchorOffset (false). UpdateGear moves
+	    StickBladeTip, so GetStickPoint, pick-up reach and steals all follow the choice. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") bool bCarryPuckInFrontOfStick = true;
+	/** Stick-space X (from the handle centre toward the blade) where the carried puck touches the
+	    stick: the middle of the blade (the handle-to-blade step is at 6.4). It was 7 (an inch past the
+	    glove), which on the 13 cm handle put the puck against the HANDLE - on device the stick read as
+	    flipped in the hand. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float PuckCarryAlongStick = 16.0f;
+	/** Puck centre to stick axis, horizontally: puck radius 4 cm + the blade face's 0.6..1.8 cm offset
+	    from the axis (1.2 cm plate, stepped 1.2 cm off the handle line), so the rim just touches it. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float PuckCarryStandoff = 5.2f;
+	/** No part of the pusher goes closer than this to the floor under it, cm. The swim pose, the flick
+	    wind-up and the stick-press reach are all written blind; KeepStickAboveFloor then lifts the stick
+	    arm at the shoulder just enough that the blade rests on the tile (or a kerb, or a goal) instead of
+	    passing through it. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float StickFloorClearance = 0.5f;
+	/** The most shoulder lift KeepStickAboveFloor may add, degrees. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Stick") float StickFloorMaxLift = 60.f;
 
 	// ---- team kit colours (picked by Team in ApplyGearMaterials) ------------
+	// Team kit (device playtesting): White plays in white clothes, white headgear (cap, mask frame, strap,
+	// ear guards, snorkel) and a white stick; Black in black. Gloves stay a contrasting colour per CMAS.
 	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor WhiteTeamCapColor = FLinearColor(0.88f, 0.88f, 0.90f);
-	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor WhiteTeamSuitColor = FLinearColor(0.04f, 0.07f, 0.16f);
+	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor WhiteTeamSuitColor = FLinearColor(0.86f, 0.87f, 0.89f);
+	/** Mask frame, strap, ear guards and snorkel; the lens stays glass. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor WhiteTeamHeadgearColor = FLinearColor(0.88f, 0.88f, 0.90f);
+	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor BlackTeamHeadgearColor = FLinearColor(0.03f, 0.03f, 0.04f);
+	/** The White team's pusher; the Black team's is StickColor. */
+	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor WhiteTeamStickColor = FLinearColor(0.90f, 0.90f, 0.92f);
 	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor BlackTeamCapColor = FLinearColor(0.03f, 0.03f, 0.04f);
 	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor BlackTeamSuitColor = FLinearColor(0.02f, 0.02f, 0.03f);
 	/** CMAS: the glove contrasts with the wearer's stick and is never orange. Red for Black so the
 	    two swimmers read apart at a glance underwater; White keeps GloveColor (blue). */
 	UPROPERTY(EditAnywhere, Category = "Gear|Team") FLinearColor BlackTeamGloveColor = FLinearColor(0.85f, 0.06f, 0.06f);
 	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> GearMaterial;
+	/** Skin (body + head): M_Skin from Scripts/build_level.py, a subsurface-scattering material with the same
+	    Color / Roughness parameters as GearMaterial, which it falls back to when missing. */
+	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> SkinMaterial;
 	bool bHasSkeletalBody = false;
 	void BuildBody();
 	void ApplyGearMaterials();
@@ -280,13 +407,35 @@ protected:
 	void UpdateGear();
 	void UpdateBodyAnimation(float DeltaSeconds);
 	// ---- referee-only code, in SnorkelerCharacterReferee.cpp ------------------
-	/** Vest, red cap, orange gloves, pusher hidden. Called from BeginPlay when bReferee. */
+	/** Orange shirt, red cap, orange gloves, pusher hidden. Called from BeginPlay when bReferee. The
+	    shirt, the open right hand and the gloved left hand are geometry of the skinned body, chosen
+	    by bReferee when it is built; this only tints them. */
 	void ApplyRefereeKit();
 	/** Overrides the arm targets while a signal is held; runs right after UpdateBodyAnimation. */
 	void UpdateSignalPose(float DeltaSeconds);
 	/** Steers the pawn toward AutoPilotTarget while bAutoPilot (called from Tick before movement). */
 	void UpdateAutoPilot(float DeltaSeconds);
-	UPROPERTY(VisibleAnywhere, Category = "Gear") TArray<TObjectPtr<class UStaticMeshComponent>> VestMeshes;
+
+	// ---- skinned body runtime (SnorkelerCharacter.cpp) ------------------------
+	/** (Re)builds SkinnedBody / HeadSkin for CurrentDetailTier if what is uploaded differs. Needs a
+	    renderer: a no-op under -nullrhi, behind a mannequin and on a dedicated server. */
+	void RebuildSkinnedBody();
+	/** Skins the body to this frame's joint transforms. Runs last in the pose part of Tick. */
+	void UpdateSkinnedBody(float DeltaSeconds);
+	/** Linear skin colour for this pawn: SkinColor, or a tone picked by name for bots and referees. */
+	FLinearColor ResolveSkinColor() const;
+	/** Bind-pose mesh the SkinnedBody sections were created from (shared between pawns). */
+	TSharedPtr<const struct FSnkBodyMesh> SkinnedBodyMesh;
+	int32 SkinnedBodyTier = INDEX_NONE;
+	/** Body type and stick hand the uploaded sections were built for (bit 0 female, bit 1 left). */
+	int32 SkinnedBodyVariant = INDEX_NONE;
+	/** Set when the sections were just (re)created, so the next UpdateSkinnedBody skins regardless. */
+	bool bSkinPoseDirty = true;
+	/** Seconds since the last skinning pass (distant tiers skin at 30 / 15 Hz, off-screen at 4 Hz). */
+	float SkinUpdateAge = 0.f;
+	TArray<FMatrix> SkinPalette;
+	TArray<FVector> SkinScratchPositions;
+	TArray<FVector> SkinScratchNormals;
 	ESnorkelerSignal CurrentSignal = ESnorkelerSignal::None;
 	float SignalSecondsLeft = 0.f;
 	/** 0..1 blend of the signal pose, so arms swing up and back over ~0.25 s. */
@@ -303,21 +452,24 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> UnderwaterPostProcessMaterial;
 
 	// ---- camera tuning ------------------------------------------------------
-	UPROPERTY(EditAnywhere, Category = "Camera") float WalkArmLength = 420.f;
-	UPROPERTY(EditAnywhere, Category = "Camera") float SurfaceArmLength = 380.f;
-	UPROPERTY(EditAnywhere, Category = "Camera") float UnderwaterArmLength = 330.f;
-	UPROPERTY(EditAnywhere, Category = "Camera") FVector WalkCameraOffset = FVector(0.f, 0.f, 70.f);
-	UPROPERTY(EditAnywhere, Category = "Camera") FVector SurfaceCameraOffset = FVector(0.f, 0.f, 130.f);   // keeps the camera ~75 cm above the waterline instead of skimming it
-	UPROPERTY(EditAnywhere, Category = "Camera") FVector UnderwaterCameraOffset = FVector(0.f, 0.f, 20.f);
+	// Third-person boom, halved after device playtesting (was 420 / 380 / 330 cm, offsets 70 / 130 / 20).
+	UPROPERTY(EditAnywhere, Category = "Camera") float WalkArmLength = 210.f;
+	UPROPERTY(EditAnywhere, Category = "Camera") float SurfaceArmLength = 190.f;
+	UPROPERTY(EditAnywhere, Category = "Camera") float UnderwaterArmLength = 165.f;
+	UPROPERTY(EditAnywhere, Category = "Camera") FVector WalkCameraOffset = FVector(0.f, 0.f, 35.f);
+	// Not halved to 65: the swim capsule floats 55 cm under the surface, so 65 would leave the camera
+	// ~10 cm above the waterline, skimming the translucent water plane. 95 keeps it ~40 cm clear.
+	UPROPERTY(EditAnywhere, Category = "Camera") FVector SurfaceCameraOffset = FVector(0.f, 0.f, 95.f);
+	UPROPERTY(EditAnywhere, Category = "Camera") FVector UnderwaterCameraOffset = FVector(0.f, 0.f, 10.f);
 	UPROPERTY(EditAnywhere, Category = "Camera") float CameraBlendSpeed = 3.f;
 	UPROPERTY(EditAnywhere, Category = "Camera") float UnderwaterFOV = 80.f;
 	UPROPERTY(EditAnywhere, Category = "Camera") float SurfaceFOV = 90.f;
-	/** Persisted view choice: false = third-person boom (default), true = first-person mask camera. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera") bool bFirstPerson = false;
+	/** Persisted view choice: true = first-person mask camera (default), false = third-person boom. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera") bool bFirstPerson = true;
 
 	// ---- first-person (mask) camera -----------------------------------------
-	// Defaults are the recommended values from docs/fpv/fpv_reference.md section 2.1 (the
-	// underwater-hockey head-cam study's FPV spec table).
+	// Defaults were tuned against underwater-hockey head-cam footage (FOV, eye height, roll,
+	// bob); adjust them against your own reference.
 	/** Eye point in HeadGear's own frame (gear space: +X forward, +Y right, +Z up, origin at the
 	    skull centre, body Z 168). 9 cm forward + 2 cm up sits just behind the mask lens. */
 	UPROPERTY(EditAnywhere, Category = "Camera|FPV") FVector FpvEyeOffset = FVector(9.f, 0.f, 2.f);
@@ -342,6 +494,19 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Camera|FPV") float FpvBobAmplitude = 2.5f;
 	/** Pitch oscillation riding with the bob (deg). */
 	UPROPERTY(EditAnywhere, Category = "Camera|FPV") float FpvBobPitch = 1.5f;
+	/** At the surface the mask lens is held this far UNDER the water plane (cm): a snorkeler floats
+	    face-down with the mask in the water. Keep it above ~6 so the near clip plane (10 cm, ~5 cm
+	    half-height at FpvFOV 95 on a phone) does not cut the water surface on a level look. */
+	UPROPERTY(EditAnywhere, Category = "Camera|FPV") float FpvSurfaceEyeDepth = 10.f;
+	/** Lowest the mask-view eye may go above the pool floor (cm). Must stay above the near clip plane
+	    or the tile in front of the lens is clipped away and the view looks through the bottom; the
+	    view-time clamp in CalcCamera never uses less than near clip + 4. */
+	UPROPERTY(EditAnywhere, Category = "Camera|FPV") float FpvFloorClearance = 14.f;
+	/** Look-to-swim, in BOTH views despite the name (it began as a mask-view feature): the swimmer goes
+	    where they look. Forward input follows the view pitch underwater, and looking down past
+	    USnorkelerMovementComponent::LookDiveMinPitch at the surface while swimming forward dives.
+	    DIVE / RISE still override. Human player only. */
+	UPROPERTY(EditAnywhere, Category = "Camera|FPV") bool bLookToSwimInFirstPerson = true;
 	/** Soft mask vignette, FPV only (doc 6.6: a real mask occludes the outer 8-12% of vision).
 	    Kept soft on purpose - a hard black porthole reads as cheap and kills the FOV. */
 	UPROPERTY(EditAnywhere, Category = "Camera|FPV") float FpvVignette = 0.6f;
@@ -350,6 +515,16 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Audio") float AmbienceFadeSpeed = 4.f;
 	UPROPERTY(EditAnywhere, Category = "Audio") float SurfaceAmbienceVolume = 0.8f;
 	UPROPERTY(EditAnywhere, Category = "Audio") float UnderwaterAmbienceVolume = 0.9f;
+	/** With the procedural water voice running, S_AmbientSurface is only distant outdoor air: its wind is
+	    continuous noise at -21 dBFS RMS, which at full SurfaceAmbienceVolume stacked into a constant wash.
+	    This scales SurfaceAmbienceVolume down at the surface (0.2 of 0.8 -> about -35 dBFS). */
+	UPROPERTY(EditAnywhere, Category = "Audio") float SurfaceAmbienceWaterVoiceScale = 0.2f;
+	/** ...and under water it closes down to this fraction of that, low-passed to SurfaceAmbienceMuffledCutoff (Hz).
+	    0 = gone: a muffled noise bed is exactly the low roar a swimmer should not hear. */
+	UPROPERTY(EditAnywhere, Category = "Audio") float SurfaceAmbienceMuffledVolume = 0.f;
+	UPROPERTY(EditAnywhere, Category = "Audio") float SurfaceAmbienceMuffledCutoff = 350.f;
+	/** Last low-pass cutoff pushed to SurfaceAmbience (only re-sent when it moves). */
+	float SurfaceAmbienceCutoffSent = 0.f;
 
 	// ---- mesh pose tuning ---------------------------------------------------
 	/** Body tilt (deg, positive = head leads / face down; +90 is fully prone) while swimming forward at the surface. */
@@ -387,7 +562,18 @@ protected:
 	/** Stick-arm shoulder pitch in the water; ~180 is straight along the body axis, less angles it floorwards. */
 	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SwimStickArmPitch = 145.f;
 	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SwimStickArmRoll = -12.f;
+	/** At the SURFACE the stick arm hangs down into the water: its shoulder pitch follows the body tilt
+	    so the arm points this many degrees forward of straight down (0 = plumb). SwimStickArmPitch is
+	    only used underwater. */
+	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SurfaceStickArmForwardAngle = 20.f;
 	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SwimStickElbowBend = 10.f;
+	/** Stick-button reach: every press in the water throws the stick arm out for this long (a sine
+	    pulse up and back), steal or not, so the grab reads on screen even with no puck in range. */
+	UPROPERTY(EditAnywhere, Category = "Body|Animation") float StickReachSeconds = 0.28f;
+	/** Extra shoulder pitch at the peak of the reach (deg, toward straight along the body axis). */
+	UPROPERTY(EditAnywhere, Category = "Body|Animation") float StickReachShoulderPitch = 32.f;
+	/** Shoulder pushed toward the head at the peak (cm): the protraction of a real reach. */
+	UPROPERTY(EditAnywhere, Category = "Body|Animation") float StickReachShrug = 9.f;
 	/** Trailing (left) arm: hangs along the flank and sculls gently. */
 	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SwimTrailArmPitch = -8.f;
 	UPROPERTY(EditAnywhere, Category = "Body|Animation") float SwimTrailArmRoll = 14.f;
@@ -493,6 +679,8 @@ protected:
 
 	bool bCameraUnderwater = false;
 	float UnderwaterBlend = 0.f;
+	/** SetAmbienceMuted: UpdateAmbience leaves the beds alone while this is set. */
+	bool bAmbienceMuted = false;
 	float CurrentTilt = 0.f;
 	float MeshHalfHeight = 90.f;
 
@@ -509,13 +697,39 @@ protected:
 	float KickWeight = 0.f;
 	float WalkWeight = 0.f;
 	float SwimBlend = 0.f;
-	FRotator PoseShoulderL = FRotator::ZeroRotator;
-	FRotator PoseShoulderR = FRotator::ZeroRotator;
-	FRotator PoseElbowL = FRotator::ZeroRotator;
-	FRotator PoseElbowR = FRotator::ZeroRotator;
+	// The arm poses are kept per ROLE (stick arm / free arm) in the right-handed frame the tunables are
+	// written in: the stick arm's values are the ones the right arm takes, the free arm's the left.
+	// ApplyArmPose writes them onto the joints of the current Handedness, mirrored for a left-hander.
+	FRotator PoseFreeShoulder = FRotator::ZeroRotator;
+	FRotator PoseStickShoulder = FRotator::ZeroRotator;
+	FRotator PoseFreeElbow = FRotator::ZeroRotator;
+	FRotator PoseStickElbow = FRotator::ZeroRotator;
 	FQuat PoseHead = FQuat::Identity;
-	FRotator PoseWristL = FRotator::ZeroRotator;
-	FRotator PoseWristR = FRotator::ZeroRotator;
+	FRotator PoseFreeWrist = FRotator::ZeroRotator;
+	FRotator PoseStickWrist = FRotator::ZeroRotator;
+
+	// ---- handedness rig -----------------------------------------------------------
+	/** The stick arm's joints (bStickArm) or the free arm's, for the current Handedness. */
+	void GetArmJoints(bool bStickArm, USceneComponent*& OutShoulder, USceneComponent*& OutElbow, USceneComponent*& OutHand) const;
+	/** A right-handed-frame arm rotation as the joint of the current Handedness takes it: unchanged for
+	    a right-hander, mirrored across the body's midline (pitch kept, yaw and roll negated) for a
+	    left-hander. Exact because every joint rests at identity. */
+	FRotator ToHandSide(const FRotator& RightHanded) const;
+	/** Called from UpdateGear once this frame's grip is on StickRoot: finds the lowest point of the
+	    pusher (SnorkelerStickMesh::GetMK1HullPoints through the chest -> shoulder -> elbow -> hand -> stick
+	    transforms, composed by hand so nothing is moved while it searches), traces the floor under it
+	    and, if the stick would be below StickFloorClearance, adds the shoulder pitch that puts it back on
+	    top (a few Newton steps, clamped to StickFloorMaxLift). Writes the stick shoulder only when it has
+	    to; the next frame starts again from the animated pose, so nothing accumulates. */
+	void KeepStickAboveFloor();
+	/** Moves the pusher onto the stick hand and mirrors its parts when Handedness differs from the side
+	    it is rigged on. Idempotent; a mirror is its own inverse, so switching back restores it exactly. */
+	void ApplyHandednessRig();
+	/** The side StickRoot hangs off and its parts are laid out for. */
+	ESnorkelerHandedness RiggedHandedness = ESnorkelerHandedness::Right;
+	/** While the game is paused (the pause menu is up) the pawn does not tick, so a body or hand change
+	    made from the menu is posed, geared and skinned once here instead of waiting for play to resume. */
+	void RefreshPoseWhilePaused();
 	float GlovePlantWeight = 0.f;
 	float GlovePlantPitchAdj = 0.f;
 
@@ -532,6 +746,8 @@ protected:
 	bool bStickPressConsumed = false;
 	/** 0..1 blend of the primed wind-up, applied to the pusher by UpdateGear. */
 	float FlickWindupBlend = 0.f;
+	/** Seconds since StartStickReach; anything past StickReachSeconds means no reach is playing. */
+	float StickReachAge = 100.f;
 
 	// =========================================================================
 	// ===== iOS / mobile render budget (branch ios-render) ====================
@@ -544,17 +760,17 @@ protected:
 	// =========================================================================
 
 	// ---- shadows -------------------------------------------------------------
-	/** Whether this pawn's procedural body / gear / pusher casts dynamic shadows. Every primitive is
-	    its own draw in the shadow-depth pass, so 72 parts x 16 pawns is roughly half the mobile draw
+	/** Whether this pawn's body / gear / pusher casts dynamic shadows. Every mesh section is its own
+	    draw in the shadow-depth pass, so 28 draws x 16 pawns is still a large slice of the mobile draw
 	    budget spent on shadows nobody looks at. Defaults true - the human is the one swimmer whose
 	    own shadow the player ever sees - and BeginPlay forces it false on bAiPawn / bReferee pawns.
 	    The puck keeps its shadow either way (it is one tiny mesh and its shadow reads as contact). */
 	UPROPERTY(EditAnywhere, Category = "Render|Mobile") bool bCastBodyShadows = true;
 
 	// ---- low-poly primitives -------------------------------------------------
-	/** Low-poly stand-in for /Engine/BasicShapes/Sphere (32x32, ~960 tris - 71% of a pawn's triangles
-	    live in its 12 spheres). Scripts/build_level.py generates it at the SAME 100 cm diameter, so
-	    every scale value in BuildBody still holds. Missing asset -> the engine sphere, unchanged. */
+	/** Low-poly stand-in for /Engine/BasicShapes/Sphere (32x32, ~960 tris; the kit still carries three:
+	    cap, snorkel top, stick butt). Scripts/build_level.py generates it at the SAME 100 cm diameter,
+	    so every scale value in BuildBody still holds. Missing asset -> the engine sphere, unchanged. */
 	UPROPERTY(EditAnywhere, Category = "Render|Mobile") TSoftObjectPtr<UStaticMesh> SphereMeshPath;
 	/** Same idea for /Engine/BasicShapes/Cylinder (~190 tris) -> SM_CylinderLow, 16 radial segments,
 	    100 cm tall and 100 cm across like the engine one. */
@@ -565,7 +781,8 @@ protected:
 	void ResolveBodyShapes();
 
 	// ---- distance detail tiers ------------------------------------------------
-	/** Master switch for the distance LOD. Off = every pawn always draws all 72 parts. */
+	/** Master switch for the distance LOD. Off = every pawn always draws its full-detail body and all
+	    of its kit (28 draws for a player pawn in the water). */
 	UPROPERTY(EditAnywhere, Category = "Render|LOD") bool bDistanceDetailLod = true;
 	/** Closer than this (cm, camera -> capsule) the pawn draws everything (tier 0). */
 	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTier1Distance = 800.f;
@@ -577,12 +794,13 @@ protected:
 	/** Dead band (cm) a pawn must come back INSIDE before a tier is dropped again, so a swimmer
 	    hovering on a threshold does not flicker parts in and out every quarter second. */
 	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTierHysteresis = 120.f;
-	/** Hidden from tier 1 up: both hands' finger and thumb segments, the glove pad and knuckle bar,
-	    the stick's grooves / guard / blades 1-3, the mask lens and strap, all three snorkel pieces
-	    and the two cap ear guards. 35 parts per player pawn. Filled in by BuildBody. */
+	/** Hidden from tier 1 up: the stick's grooves / guard / blades 1-3, the mask lens and strap, all
+	    three snorkel pieces and the two cap ear guards. 13 parts per player pawn. Filled in by
+	    BuildBody. (Fingers, thumbs and glove padding are no longer parts: the skinned body drops them
+	    by switching to its tier-1 mesh, see RebuildSkinnedBody.) */
 	UPROPERTY(VisibleAnywhere, Category = "Render|LOD") TArray<TObjectPtr<class UStaticMeshComponent>> DetailTier1Parts;
-	/** Hidden from tier 2 up, on top of tier 1: the palms and thenar pads, i.e. the hands go entirely.
-	    4 parts per player pawn. */
+	/** Hidden from tier 2 up, on top of tier 1. Empty on today's rig (tier 2 is the coarsest body mesh,
+	    not fewer parts); kept so kit added later can opt into the far tier. */
 	UPROPERTY(VisibleAnywhere, Category = "Render|LOD") TArray<TObjectPtr<class UStaticMeshComponent>> DetailTier2Parts;
 	/** 0 = full, 1 = no small detail, 2 = also no hands. Only ever changed by SetDetailTier. */
 	int32 CurrentDetailTier = 0;

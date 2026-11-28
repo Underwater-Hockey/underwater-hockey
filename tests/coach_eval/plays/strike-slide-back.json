@@ -1,0 +1,429 @@
+{
+ "name": "strike-slide-back",
+ "version": 1,
+ "description": "On the strike CF, first to the puck, does not fight for it: he slides it straight back under his body to CB who has stopped right behind him; CB curls to protect it and passes diagonally back and out to RB, and RB carries it to the right wall.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "cbTrail": {
+   "u": 0.44,
+   "v": 0.53
+  },
+  "cbAim": {
+   "u": 0.33,
+   "v": 0.58
+  },
+  "rbOut": {
+   "u": 0.425,
+   "v": 0.645
+  },
+  "rightWall": {
+   "u": 0.44,
+   "v": 0.97
+  },
+  "rbAim": {
+   "u": 0.26,
+   "v": 0.95
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 100
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 18
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "CF to the puck, CB stops right behind him, RB out to the right",
+   "rules": {
+    "CF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -40
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "when": "me.dist_to(cbTrail) > 80",
+      "do": {
+       "go_to": "cbTrail",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "cbTrail",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.dist_to(rbOut) > 80",
+      "do": {
+       "go_to": "rbOut",
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "hold": "rbOut",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "back",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "back",
+   "caption": "Slide it straight back to CB",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "dump": "cbAim"
+      }
+     },
+     {
+      "do": "wait"
+     }
+    ],
+    "CB": [
+     {
+      "when": "puck.loose and me.dist_to(puck) > 130",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "hold": "cbTrail",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "rbOut",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "out",
+     "when": "player(CB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 5"
+    }
+   ]
+  },
+  {
+   "id": "out",
+   "caption": "CB curls and passes back and out to RB",
+   "rules": {
+    "CB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "dump": "rbAim"
+      }
+     },
+     {
+      "do": {
+       "hold": "cbTrail",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "hold": "rbOut",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "hold": {
+        "from": "puck",
+        "behind": 250,
+        "side": -250
+       },
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "wall",
+     "when": "player(RB).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 6"
+    }
+   ]
+  },
+  {
+   "id": "wall",
+   "caption": "RB takes it to the right wall",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "*": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.v > 0.9"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 9"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Strike lost: play normally",
+   "rules": {
+    "*": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "rightWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "On the wall",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "first-touch",
+   "by": 4,
+   "when": "puck.carrier is teammate or puck.carrier is me"
+  },
+  {
+   "id": "back-pass",
+   "by": 7,
+   "when": "event.pass_received(CB)"
+  },
+  {
+   "id": "out-pass",
+   "by": 10,
+   "when": "event.pass_received(RB)"
+  },
+  {
+   "id": "wall",
+   "by": 14,
+   "when": "puck.v > 0.85"
+  }
+ ],
+ "notes": "The slide back is a `dump` at a point behind, not a `pass_to`: pass_to aims 60 cm in front of the receiver's blade AND leads a moving receiver by the puck's whole travel time, so CB - which cannot reach a station behind the strike before the strike happens, both swimmers leaving the same wall - was led by a metre and the 'slide straight back' came out as a 150 cm slide forward. A dump goes exactly 150 cm along the line to its point with no lead at all, so the puck lands on CB, who is standing still on that spot with its blade on it, while their side is still three metres away. CB's pass out to RB is a real pass_to, because by then RB has been settled on its station for a second. LF, RF and LB are parked 250 cm off the puck so nobody of ours takes the slide by mistake. Their side is slowed to 110 cm/s (setup.opponent_skills) because the strike itself is an exact 50/50 race between two mirrored strikers and the lesson here is the three-touch pattern."
+}

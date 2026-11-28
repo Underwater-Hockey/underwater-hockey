@@ -1,0 +1,271 @@
+{
+ "name": "wall-231-right",
+ "version": 1,
+ "description": "Right wall: RF has the puck against a defender, RW trails him on the wall as the back-pass, C holds a lane inside in the middle, LF gets past the defender and faces back for the back-pick, FB behind on the surface, LW on the surface on the far side.",
+ "team": "any",
+ "formation": "2-3-1",
+ "points": {
+  "upLane": {
+   "u": 0.88,
+   "v": 0.88
+  },
+  "cLane": {
+   "u": 0.52,
+   "v": 0.76
+  },
+  "cUp": {
+   "u": 0.85,
+   "v": 0.8
+  },
+  "fbBack": {
+   "u": 0.3,
+   "v": 0.85
+  },
+  "lwFar": {
+   "u": 0.4,
+   "v": 0.5
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.55,
+   "v": 0.96
+  },
+  "carrier": "RF",
+  "players": {
+   "RF": {
+    "u": 0.53,
+    "v": 0.96,
+    "down": true
+   },
+   "RW": {
+    "u": 0.45,
+    "v": 0.96,
+    "down": true
+   },
+   "C": {
+    "u": 0.5,
+    "v": 0.82,
+    "down": true
+   },
+   "LF": {
+    "u": 0.62,
+    "v": 0.9,
+    "down": true
+   },
+   "FB": {
+    "u": 0.3,
+    "v": 0.9,
+    "down": false
+   },
+   "LW": {
+    "u": 0.35,
+    "v": 0.65,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "LB": {
+    "u": 0.6,
+    "v": 0.96,
+    "down": true
+   }
+  },
+  "breath": "generous",
+  "referees": 0,
+  "seed": 23,
+  "seconds": 18
+ },
+ "phases": [
+  {
+   "id": "drive",
+   "caption": "RF drives; RW trails, C a lane inside, LF behind their defender facing back",
+   "rules": {
+    "RF": [
+     {
+      "when": "me.carrying and player(LF).dist_to(puck) > 150 and player(LF).dist_to(puck) < 280 and player(LF).u > puck.u",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick",
+       "require_clear_lane": false
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is teammate and player(RF).u > puck.u + 0.05",
+      "do": {
+       "hold": {
+        "from": "puck",
+        "ahead": 190,
+        "side": -60
+       },
+       "face": "puck"
+      }
+     },
+     {
+      "when": "puck.carrier is teammate",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 230,
+        "side": -60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": "steal"
+     }
+    ],
+    "RW": [
+     {
+      "when": "me.carrying and player(RW).u < player(RF).u - 0.08",
+      "do": {
+       "carry_to": "upLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": "wait"
+     },
+     {
+      "when": "puck.carrier is opponent and puck.u < player(RF).u - 0.04 and player(RW).u < player(RF).u - 0.06",
+      "do": "steal"
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "RF",
+        "behind": 230
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "C": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "cUp",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "cLane",
+       "face": "puck"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "upLane",
+       "style": "shield",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": "steal"
+     },
+     {
+      "when": "puck.carrier is teammate",
+      "do": {
+       "hold": {
+        "from": "LB",
+        "ahead": 110
+       },
+       "face": "their_goal"
+      }
+     },
+     {
+      "do": {
+       "hold": {
+        "from": "LB",
+        "ahead": 110
+       },
+       "face": "puck"
+      }
+     }
+    ],
+    "FB": [
+     {
+      "do": {
+       "go_to": "fbBack",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LW": [
+     {
+      "do": {
+       "go_to": "lwFar",
+       "depth": "surface"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "puck.u > 0.72 and t_in_play > 8"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 14"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Lost it: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Up the wall",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "rw-trail",
+   "never": true,
+   "when": "player(RW).u > player(RF).u",
+   "until": "t_in_play > 8"
+  },
+  {
+   "id": "c-lane",
+   "never": true,
+   "when": "player(C).v > 0.9 or player(C).v < 0.6",
+   "until": "t_in_play > 8"
+  },
+  {
+   "id": "progress",
+   "by": 12,
+   "when": "puck.u > 0.68"
+  }
+ ],
+ "notes": "Live defender with his blade already on the puck, so the carrier loses it in the first half second on every run: the play is the shape that wins it straight back. RW trails 2.3 m behind RF and steps in for the steal only while he is clearly behind RF; LF, past the defender and facing back, is the back-pick; whoever wins it sprints up the lane a metre off the wall (hugging it wedged the carrier against his own trailer); RW with the puck while level with RF waits for RF to take it, and while a teammate carries RF runs 2 m ahead of the puck instead of going for it, so the trailer stays the trailer. C holds a fixed lane at v 0.76 and, if the puck ends up on his stick, drives it up that lane rather than standing still."
+}

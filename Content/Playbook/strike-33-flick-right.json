@@ -1,0 +1,95 @@
+{
+  "name": "strike-33-flick-right",
+  "version": 1,
+  "description": "Kick-off in the 3-3: CF strikes and flicks the puck forward and right into RF's path, RF and RB drive the right side, LF holds level on the left, CB sits behind the puck and LB stays up and breathes.",
+  "team": "any",
+  "formation": "3-3",
+  "points": {
+    "rightLane": {"u": 0.57, "v": 0.65},
+    "leftOption": {"u": 0.55, "v": 0.30},
+    "rightSupport": {"u": 0.44, "v": 0.72}
+  },
+  "setup": {
+    "kickoff": true,
+    "opponents": "default",
+    "opponent_skills": {"*": {"SwimSpeed": 128}},
+    "breath": "generous",
+    "referees": 0,
+    "seed": 3,
+    "seconds": 25
+  },
+  "phases": [
+    {
+      "id": "strike",
+      "caption": "CF goes straight at the puck; the right side sets off with him",
+      "rules": {
+        "CF": [{"do": {"go_to": "puck", "speed": "sprint", "depth": "bottom"}}],
+        "RF": [{"do": {"go_to": "rightLane", "speed": "sprint", "depth": "bottom"}}],
+        "RB": [{"do": {"go_to": "rightSupport", "speed": "sprint", "depth": "bottom"}}],
+        "LF": [{"do": {"hold": "leftOption", "face": "puck"}}],
+        "CB": [{"do": {"hold": {"from": "puck", "behind": 300}, "face": "puck"}}],
+        "LB": [{"do": "surface"}]
+      },
+      "next": [
+        {"to": "release", "when": "player(CF).carrying"},
+        {"to": "fail", "when": "puck.carrier is opponent or t_in_phase > 8"}
+      ]
+    },
+    {
+      "id": "release",
+      "caption": "Flick it forward and right into RF",
+      "rules": {
+        "CF": [
+          {"when": "me.carrying and player(RF).dist_to(puck) < 320", "do": {"pass_to": "RF", "kind": "flick", "lead": 0.5}},
+          {"when": "me.carrying", "do": {"carry_to": "rightLane", "style": "shield"}},
+          {"do": "default"}
+        ],
+        "RF": [
+          {"when": "me.carrying", "do": {"carry_to": "their_goal", "style": "wall"}},
+          {"when": "puck.carrier is teammate", "do": {"go_to": {"from": "puck", "ahead": 150, "side": 200}, "speed": "sprint", "depth": "bottom"}},
+          {"do": "chase_puck"}
+        ],
+        "RB": [{"do": {"go_to": "rightLane", "speed": "sprint", "depth": "bottom"}}],
+        "LF": [{"do": {"hold": "leftOption", "face": "puck"}}],
+        "LB": [{"do": "surface"}]
+      },
+      "next": [
+        {"to": "drive", "when": "event.pass_received(RF) or player(RF).carrying"},
+        {"to": "fail", "when": "puck.carrier is opponent or t_in_phase > 6"}
+      ]
+    },
+    {
+      "id": "drive",
+      "caption": "RF and RB take it up the right side",
+      "rules": {
+        "RF": [
+          {"when": "me.dist_to(their_goal) < 230", "do": "shoot"},
+          {"when": "me.carrying", "do": {"carry_to": "their_goal", "style": "wall"}},
+          {"do": "chase_puck"}
+        ],
+        "RB": [{"do": {"hold": {"from": "puck", "behind": 200}, "face": "puck"}}],
+        "CF": [{"do": {"go_to": {"from": "puck", "ahead": 250}, "depth": "bottom"}}],
+        "LF": [{"do": {"hold": "leftOption", "face": "puck"}}],
+        "*": [{"do": "default"}]
+      },
+      "next": [
+        {"to": "end", "when": "event.goal"},
+        {"to": "fail", "when": "puck.carrier is opponent or t_in_phase > 12"}
+      ]
+    },
+    {
+      "id": "fail",
+      "caption": "Strike lost: play normally",
+      "rules": {"*": [{"do": "default"}]},
+      "terminal": true
+    },
+    {"id": "end", "caption": "Goal", "terminal": true}
+  ],
+  "expect": [
+    {"id": "cf-first", "by": 5, "when": "player(CF).carrying", "text": "CF wins the strike"},
+    {"id": "flick-right", "by": 9, "when": "event.pass_received(RF)", "text": "the flick reaches RF"},
+    {"id": "right-side", "by": 12, "when": "puck.v > 0.62", "text": "the puck is on the right side of the pool"},
+    {"id": "lb-up", "never": true, "when": "player(LB).down", "until": "t_in_play > 8", "text": "LB stays on the surface through the strike"}
+  ],
+  "notes": "From tests/coach_eval/scenarios.json 'strike-33-flick-right' (UWH wiki 3-3 diagrams + Reaching the puck). setup.kickoff means the game mode's own Ready -> buzzer runs and the play clock starts at the buzzer, so the `by` times are measured from live play. RF's run ends about 2.8 m forward-right of the spot, inside the 3 m coach-mode flick: at the first version's 4.5 m the pass could not reach RF and landed among their forwards. CF flicks at once when RF is inside range (their striker is 0.2 s behind), shielding toward the right lane otherwise, and RF runs into the space ahead-right of the puck rather than at the carrier. Their side is staged 15 per cent slower (setup.opponent_skills): at equal speed both strikers reach the spot within 0.15 s of each other, so the demo turned on a coin toss, which is no way to show a team its own strike. Even so this is the least reliable of the five examples - about 12 runs in 16 - because the flick lands in the water their forwards and backs are all swimming into: a strike into a live defence is a race, and the simulator resolves it honestly."
+}

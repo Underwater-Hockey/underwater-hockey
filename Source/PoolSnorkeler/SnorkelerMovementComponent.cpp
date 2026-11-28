@@ -44,12 +44,18 @@ float USnorkelerMovementComponent::GetMaxSpeed() const
 {
 	switch (GetSwimState())
 	{
-	case ESwimState::Surface:    return bSprinting ? MaxSurfaceSwimSpeed * SprintMultiplier : MaxSurfaceSwimSpeed;
-	case ESwimState::Underwater: return bSprinting ? MaxUnderwaterSwimSpeed * SprintMultiplier : MaxUnderwaterSwimSpeed;
+	case ESwimState::Surface:    return SpeedBoostMultiplier * (bSprinting ? MaxSurfaceSwimSpeed * SprintMultiplier : MaxSurfaceSwimSpeed);
+	case ESwimState::Underwater: return SpeedBoostMultiplier * (bSprinting ? MaxUnderwaterSwimSpeed * SprintMultiplier : MaxUnderwaterSwimSpeed);
 	default: break;
 	}
 	const float Base = Super::GetMaxSpeed();
 	return (bSprinting && IsMovingOnGround()) ? Base * WalkSprintMultiplier : Base;
+}
+
+void USnorkelerMovementComponent::SetConfineXY(bool bOn, const FBox2D& Area)
+{
+	bConfineXY = bOn && Area.bIsValid;
+	ConfineArea = Area;
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +120,7 @@ void USnorkelerMovementComponent::ResetToSurfaceAt(const FVector& NewLocation)
 {
 	bDescendHeld = false;
 	bAscendHeld = false;
+	bSnappedToBottom = false;
 	bDiving = false;
 	bSprinting = false;
 	BobTime = 0.f;
@@ -141,6 +148,7 @@ void USnorkelerMovementComponent::ResetToBottomAt(const FVector& NewLocation)
 	// would (PassiveBuoyancyRise).
 	bDescendHeld = false;
 	bAscendHeld = false;
+	bSnappedToBottom = false;
 	bDiving = true;
 	bSprinting = false;
 	BobTime = 0.f;
@@ -213,10 +221,35 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 	const FVector OldLocation = UpdatedComponent->GetComponentLocation();
 	const float WaterZ = GetWaterSurfaceZ();
 
+	// --- bottom snap -----------------------------------------------------------
+	// A diver who comes down onto the bottom stays there: players hug the tile in this sport, and
+	// without this the residual rise, a slightly-up look or a tiny heading error floated them off it.
+	// Rise held, or the human looking up past BottomUnsnapPitch, lets go (so does running out of floor).
+	float SnapCentreZ = 0.f;
+	if (bSurface)
+	{
+		bSnappedToBottom = false;
+	}
+	else
+	{
+		const bool bUnsnapAsked = bAscendHeld || bLookUpUnsnap;
+		const bool bHasFloor = ProbeFloorBelow(OldLocation, SnapCentreZ);
+		if (bSnappedToBottom && (bUnsnapAsked || !bHasFloor))
+		{
+			bSnappedToBottom = false;
+		}
+		else if (!bSnappedToBottom && !bUnsnapAsked && bHasFloor
+			&& OldLocation.Z <= SnapCentreZ + BottomSnapDistance
+			&& (Velocity.Z < -5.f || bDescendHeld))
+		{
+			bSnappedToBottom = true;
+		}
+	}
+
 	// --- desired velocity from input ----------------------------------------
 	const float InputMag = FMath::Clamp(Acceleration.Size() / FMath::Max(MaxAcceleration, 1.f), 0.f, 1.f);
 	FVector WishDir = Acceleration.GetSafeNormal();
-	if (bSurface) { WishDir.Z = 0.f; WishDir = WishDir.GetSafeNormal(); }
+	if (bSurface || bSnappedToBottom) { WishDir.Z = 0.f; WishDir = WishDir.GetSafeNormal(); }
 	const float TargetSpeed = GetMaxSpeed() * InputMag;
 	const float Interp = (InputMag > UE_KINDA_SMALL_NUMBER) ? SwimResponsiveness : WaterDrag;
 
@@ -226,7 +259,7 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 	// an arc the way a swimmer actually turns; a plain VInterpTo of the velocity vector shortcuts
 	// through zero and reads as a jerky sidestep. At the surface only the horizontal heading carves;
 	// the vertical axis is handled below.
-	const FVector PlanarVel = bSurface ? FVector(Velocity.X, Velocity.Y, 0.f) : Velocity;
+	const FVector PlanarVel = (bSurface || bSnappedToBottom) ? FVector(Velocity.X, Velocity.Y, 0.f) : Velocity;
 	const float CurSpeed = PlanarVel.Size();
 	FVector Heading = (CurSpeed > UE_KINDA_SMALL_NUMBER) ? PlanarVel / CurSpeed : FVector::ZeroVector;
 	if (InputMag > UE_KINDA_SMALL_NUMBER && !WishDir.IsNearlyZero())
@@ -255,9 +288,20 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 	FVector NewVel = Heading * NewSpeed;
 	if (bSurface) { NewVel.Z = Velocity.Z; }
 
+	// Look-to-swim at the surface: forward input aimed far enough below the horizon is a dive. The
+	// input keeps the view pitch (Input_Move feeds ControlRot.Vector()) even though WishDir above was
+	// flattened for the surface crawl.
+	bLookDiving = false;
+	if (bSurface && bLookDrivesVertical && InputMag >= LookDiveMinInput)
+	{
+		const FVector Aim = Acceleration.GetSafeNormal();
+		const float MinPitchRad = FMath::DegreesToRadians(FMath::Clamp(LookDiveMinPitch, 1.f, 89.f));
+		bLookDiving = Aim.Z < -FMath::Sin(MinPitchRad);
+	}
+
 	if (bSurface)
 	{
-		if (bDescendHeld)
+		if (bDescendHeld || bLookDiving)
 		{
 			// A held descend owns the vertical axis even at the surface. Without this the float
 			// spring fights the duck-dive and, above ~32 fps, no single frame can cover the 8 cm
@@ -281,22 +325,42 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 		//   Space     -> sink at DescendSpeed
 		//   Left Ctrl -> rise at AscendSpeed (OnMovementUpdated hands over to Surface on arrival)
 		//   neither   -> hover, damped toward the slow residual drift up
-		float TargetZ;
-		if (bDescendHeld)
+		//   look-to-swim with move input -> the carved 3D heading's own vertical part
+		const bool bLookSteers = bLookDrivesVertical && !bDescendHeld && !bAscendHeld && InputMag > UE_KINDA_SMALL_NUMBER;
+		if (bSnappedToBottom)
 		{
-			TargetZ = -DescendSpeed;
+			// Glued to the bottom: ride the floor under the capsule (plus BottomSnapGap), whatever the
+			// look, the dive key or the hover drift would say. Horizontal swimming is unchanged.
+			NewVel.Z = FMath::Clamp((SnapCentreZ - static_cast<float>(OldLocation.Z)) / FMath::Max(DeltaTime, KINDA_SMALL_NUMBER),
+				-BottomSnapSpeed, BottomSnapSpeed);
+			bDiving = true;
 		}
-		else if (bAscendHeld)
+		else if (bLookSteers)
 		{
-			TargetZ = AscendSpeed;
+			// The heading carved above already turns toward the 3D view direction at SwimTurnRate, so
+			// its Z is kept as is: look down to go deeper, look up to rise (OnMovementUpdated surfaces
+			// the swimmer on arrival). Letting go of the stick hovers rather than bobbing up.
+			bDiving = true;
 		}
 		else
 		{
-			// bDiving == false means the swimmer never meant to be under (fell/dived in from
-			// the deck), so they bob back up briskly instead of hovering.
-			TargetZ = bDiving ? DivingResidualRise : PassiveBuoyancyRise;
+			float TargetZ;
+			if (bDescendHeld)
+			{
+				TargetZ = -DescendSpeed;
+			}
+			else if (bAscendHeld)
+			{
+				TargetZ = AscendSpeed;
+			}
+			else
+			{
+				// bDiving == false means the swimmer never meant to be under (fell/dived in from
+				// the deck), so they bob back up briskly instead of hovering.
+				TargetZ = bDiving ? DivingResidualRise : PassiveBuoyancyRise;
+			}
+			NewVel.Z = FMath::FInterpTo(Velocity.Z, TargetZ, DeltaTime, VerticalResponsiveness);
 		}
-		NewVel.Z = FMath::FInterpTo(Velocity.Z, TargetZ, DeltaTime, VerticalResponsiveness);
 	}
 
 	Velocity = NewVel;
@@ -312,7 +376,7 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 		HandleImpact(Hit, DeltaTime, Delta);
 		SlideAlongSurface(Delta, 1.f - Hit.Time, Hit.Normal, Hit, true);
 	}
-	else if (bSurface && !bDescendHeld && InputMag > 0.2f)
+	else if (bSurface && !bDescendHeld && !bLookDiving && InputMag > 0.2f)
 	{
 		// A swimmer already resting against the pool wall barely moves, and the sweep for that
 		// sub-millimetre step comes back as an initial overlap (bStartPenetrating), which is NOT
@@ -337,6 +401,21 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 		}
 	}
 
+	// A subbed-off player waits inside the substitution box: clamp the capsule centre back into it and
+	// kill the velocity pushing outward. Before the read-back below, so the measured velocity agrees.
+	if (bConfineXY && UpdatedComponent)
+	{
+		const FVector P = UpdatedComponent->GetComponentLocation();
+		const FVector Clamped(FMath::Clamp(P.X, ConfineArea.Min.X, ConfineArea.Max.X),
+			FMath::Clamp(P.Y, ConfineArea.Min.Y, ConfineArea.Max.Y), P.Z);
+		if (!Clamped.Equals(P, 0.01))
+		{
+			UpdatedComponent->SetWorldLocation(Clamped, false, nullptr, ETeleportType::None);
+			if (!FMath::IsNearlyEqual(Clamped.X, P.X)) { Velocity.X = 0.0; }
+			if (!FMath::IsNearlyEqual(Clamped.Y, P.Y)) { Velocity.Y = 0.0; }
+		}
+	}
+
 	if (!bJustTeleported)
 	{
 		// Read the velocity back off the actual displacement, but never trust it past twice what
@@ -350,6 +429,25 @@ void USnorkelerMovementComponent::PhysSwim(float DeltaTime, int32 Iterations, bo
 			? Measured.GetClampedToMaxSize(SpeedCap)
 			: Measured;
 	}
+}
+
+bool USnorkelerMovementComponent::ProbeFloorBelow(const FVector& Loc, float& OutRestCentreZ) const
+{
+	OutRestCentreZ = 0.f;
+	const UWorld* World = GetWorld();
+	if (!World || !CharacterOwner) { return false; }
+
+	const float HalfH = CharacterOwner->GetSimpleCollisionHalfHeight();
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SnorkelerBottomProbe), false, CharacterOwner);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	FHitResult Hit;
+	// Far enough below to find the floor from the snap band, plus some slack for a kerb or trough edge.
+	const FVector End = Loc - FVector(0.0, 0.0, static_cast<double>(HalfH + BottomSnapDistance + 40.f));
+	if (!World->LineTraceSingleByObjectType(Hit, Loc, End, Objects, Params)) { return false; }
+	if (Hit.ImpactNormal.Z < 0.7f) { return false; }   // a wall or a steep ramp is not a bottom to rest on
+	OutRestCentreZ = static_cast<float>(Hit.ImpactPoint.Z) + HalfH + FMath::Max(0.f, BottomSnapGap);
+	return true;
 }
 
 bool USnorkelerMovementComponent::TryClimbOut(const FHitResult& WallHit)
@@ -478,6 +576,7 @@ bool USnorkelerMovementComponent::TryClimbOut(const FHitResult& WallHit)
 	bDiving = false;
 	bDescendHeld = false;
 	bAscendHeld = false;
+	bSnappedToBottom = false;
 
 	UpdatedComponent->SetWorldLocation(Dest, false, nullptr, ETeleportType::TeleportPhysics);
 	bJustTeleported = true;
@@ -523,7 +622,7 @@ void USnorkelerMovementComponent::OnMovementUpdated(float DeltaSeconds, const FV
 			// PhysSwim's surface branch drives the capsule down while descend is held; as soon as
 			// it is clear of the auto-surface band, hand the swimmer over to the underwater state.
 			// Frame-rate independent, unlike relying on the DiveImpulse to cover the band in one frame.
-			if (bDescendHeld && Loc.Z < SurfaceCentreZ - 8.f)
+			if ((bDescendHeld || bLookDiving) && Loc.Z < SurfaceCentreZ - 8.f)
 			{
 				bDiving = true;
 				SetMovementMode(MOVE_Custom, CMOVE_Underwater);

@@ -1,0 +1,22 @@
+# Issue and PR labels. Apply with: Scripts/sync_labels.sh (needs the gh CLI, run by a maintainer).
+- {name: bug,              color: d73a4a, description: "Something is broken"}
+- {name: enhancement,      color: a2eeef, description: "New feature or improvement"}
+- {name: gameplay,         color: 1d76db, description: "Feel and faithfulness to real underwater hockey"}
+- {name: proposal,         color: 5319e7, description: "Needs a comment period before work starts (GOVERNANCE.md)"}
+- {name: needs triage,     color: fbca04, description: "Not yet reviewed by a maintainer"}
+- {name: good first issue, color: 7057ff, description: "Scoped for a first contribution"}
+- {name: help wanted,      color: 008672, description: "Maintainers would welcome a PR"}
+- {name: claimed,          color: c2e0c6, description: "Someone has a live claim on this"}
+- {name: needs unreal,     color: bfd4f2, description: "Needs a UE 5.8 install to work on or verify"}
+- {name: no unreal needed, color: bfdadc, description: "Python tooling, docs or metrics; no engine required"}
+- {name: area/ai,          color: 0e8a16, description: "Bots, tactics, formations"}
+- {name: area/referees,    color: 0e8a16, description: "Water referees and restarts"}
+- {name: area/puck,        color: 0e8a16, description: "Puck carry, bump, flick, goals"}
+- {name: area/swimming,    color: 0e8a16, description: "Movement, breath, body animation"}
+- {name: area/rendering,   color: 0e8a16, description: "Water, post-process, materials, performance"}
+- {name: area/mobile,      color: 0e8a16, description: "iOS, Android, touch controls"}
+- {name: area/tooling,     color: 0e8a16, description: "Editor MCP tools, sim harness, scripts, CI"}
+- {name: area/docs,        color: 0e8a16, description: "Documentation"}
+- {name: agent-authored,   color: ededed, description: "Opened with a coding agent"}
+- {name: duplicate,        color: cfd3d7, description: "Already reported or fixed"}
+- {name: wontfix,          color: ffffff, description: "Will not be worked on"}

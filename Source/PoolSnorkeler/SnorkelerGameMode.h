@@ -1,4 +1,4 @@
-// PoolSnorkeler - single-player underwater-hockey match rules (score, match phases, dead-ball
+// Underwater Hockey - single-player underwater-hockey match rules (score, match phases, dead-ball
 // restarts, the water referees). Design contract: docs/referees.md.
 #pragma once
 
@@ -10,6 +10,30 @@
 class ASnorkelerCharacter;
 class ASnorkelerAIController;
 class ASnorkelerRefereeController;
+class AUwhDeckRefereeStation;
+class ASnorkelerCameraRigPawn;
+
+/** What the player picked on the game setup menu. */
+UENUM(BlueprintType)
+enum class EUwhGameSetup : uint8
+{
+	/** The player, the puck and the goals: no bots, no referees, play never stops. */
+	FreeSwim     UMETA(DisplayName = "Free swim"),
+	OneVOne      UMETA(DisplayName = "1 v 1"),
+	ThreeVThree  UMETA(DisplayName = "3 v 3"),
+	SixVSix      UMETA(DisplayName = "6 v 6"),
+	/** The player operates the belt camera and films a bots-only match (docs/camera_rig.md). Appended
+	    after SixVSix so the menu's setup actions 0..3 keep their values; this is action 4. */
+	CameraRig    UMETA(DisplayName = "Camera rig"),
+	/** Coach mode from the menu (docs/coach_mode.md "In the app"): an empty pool the player controller then
+	    stages a playbook play into and watches through the coach camera. Appended: action 5. */
+	Coach        UMETA(DisplayName = "Coach"),
+};
+
+/** A goal has just been counted for `Scoring`, before the restart timer is armed. Plain (non-dynamic)
+    multicast: the only listener is C++, the coach-mode playbook runtime (UUwhPlaybookSubsystem),
+    which turns it into the play's event.goal / event.goal_against. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnUwhGoal, EUwhTeam /*Scoring*/);
 
 UCLASS()
 class POOLSNORKELER_API ASnorkelerGameMode : public AGameModeBase
@@ -20,6 +44,9 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	/** Broadcast at the top of ScoreGoal (a goal that actually counted). */
+	FOnUwhGoal OnGoal;
 
 	// ---- score --------------------------------------------------------------
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Score") int32 ScoreWhite = 0;
@@ -169,6 +196,45 @@ public:
 	    its position immediately. */
 	UFUNCTION(Exec) void SetFormation(const FString& TeamName, const FString& FormationName);
 
+	// ---- underwater signals (docs/signals.md) ----------------------------------------
+	/** Spawn the chief (deck) referee's station at BeginPlay: the seated referee beside the officials'
+	    table with, per the setting, the underwater buzzer's speaker and control box or the
+	    half-submerged pipe he strikes. Presentation only, and never under -nullrhi, exactly like the
+	    officials' table itself. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Signal") bool bSpawnSignalStation = true;
+	/** The chief referee's reaction time between a goal and the stop signal (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Signal") float StopSignalDelay = 0.35f;
+	/** Where on the south wall the station stands (pool-local X, cm). East of the officials' table and
+	    clear of the deck box it reserves (ASnorkelerVenue::GetReservedDeckBox, X 2150..2850). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Signal") float SignalStationX = 2950.f;
+	/** The deck referee's station, or null (none spawned / -nullrhi). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Signal") AUwhDeckRefereeStation* GetSignalStation() const { return SignalStation.Get(); }
+	/** The mode chosen in GAME SETTINGS (USnorkelerSettings::GetSignalMode). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Signal") EUwhSignalMode GetSignalMode() const;
+	/** Console: `SetSignalMode buzzer` / `SetSignalMode pipe` - the settings row, from the console. */
+	UFUNCTION(Exec) void SetSignalMode(const FString& ModeName);
+	/** Console: `TestSignal start` / `TestSignal stop` - sound it now in the current mode. */
+	UFUNCTION(Exec) void TestSignal(const FString& KindName);
+	/** Re-deal every bot's position on both sides now (RefreshAssignedPosition), e.g. after the human's
+	    preferred position changed (USnorkelerPlayerProfile::SetPreferredPosition). Safe mid-match: it is
+	    the same re-deal SetFormation does live. Returns how many bots were re-dealt. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") int32 RedealPositions();
+	/** The human's preferred formation (USnorkelerPlayerProfile) onto PlayerTeam's formation - only in a
+	    chosen 3 v 3 or 6 v 6 with the human in the match and something rendering (1 v 1 has no teammates,
+	    free swim no team, the headless sim no human). bRedeal re-deals at once if it changed anything,
+	    exactly as SetFormation does live. Called by every ResetMatch and by the profile's setter.
+	    Returns true if the formation changed. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|AI") bool ApplyPreferredFormation(bool bRedeal);
+	/** END GAME on the pause menu (console `ReturnToSetupMenu`): back to the level-start state - no bots,
+	    no referees, 0-0, puck on the centre spot, the human held on its spot, awaiting a setup, unpaused.
+	    Leaves the referees' table, the venue and the player profile alone. */
+	UFUNCTION(Exec, BlueprintCallable, Category = "UWH|Setup") void ReturnToSetupMenu();
+	/** Share (0..1) of bots spawned left-handed, picked deterministically from each bot's name so a
+	    sim spec always gets the same hands. 0 by default: the AI's wall drives, presses and
+	    containment were tuned and measured with the pusher on the right, and every sim baseline was
+	    taken that way; the mirrored rig itself is exercised by the human's left-handed option. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI", meta = (ClampMin = "0.0", ClampMax = "1.0")) float BotLeftHandedFraction = 0.f;
+
 	// ---- HUD feed -----------------------------------------------------------
 	/** World time of the last goal; ASnorkelerHUD fades its banner out from here. */
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Score") float LastGoalTime = -1000.f;
@@ -189,6 +255,73 @@ public:
 	    Ready with the KickoffReadySeconds timer, then the buzzer. */
 	UFUNCTION(Exec) void ResetMatch();
 
+	// ---- game setup menu ------------------------------------------------------
+	/** Open the setup menu when the level starts (the player picks Free swim / 1v1 / 3v3 / 6v6) instead
+	    of dropping straight into the default line-up. Never in a render-less process or a -SimSpec run. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup") bool bShowSetupMenuAtStart = true;
+	/** True from BeginPlay until a setup is chosen (or ResetMatch / OnBuzzer is called from outside):
+	    nothing is spawned, the human floats on its spot and the match phases do not advance. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsAwaitingSetup() const { return bAwaitingSetup; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool HasChosenSetup() const { return bSetupChosen; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") EUwhGameSetup GetSetup() const { return CurrentSetup; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsFreeSwim() const { return bSetupChosen && CurrentSetup == EUwhGameSetup::FreeSwim; }
+	/** Tear down the bots and referees, set the line-up for Setup (Free swim 0 / 0 / no referees, 1v1
+	    one opponent, 3v3 two teammates and three opponents, 6v6 five and six; referees in every match)
+	    and start it with ResetMatch. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void StartSetup(EUwhGameSetup Setup);
+	/** Console: `PlayMode free` / `PlayMode 1v1` / `PlayMode 3v3` / `PlayMode 6v6` / `PlayMode camera` / `PlayMode coach` (an empty pool; plays come from the COACH menu). */
+	UFUNCTION(Exec) void PlayMode(const FString& ModeName);
+
+	// ---- camera rig (docs/camera_rig.md) ---------------------------------------------
+	/** Bots per side in the CAMERA RIG setup (the human is not on either roster there). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup", meta = (ClampMin = "1", ClampMax = "6")) int32 CameraRigTeamSize = 3;
+	/** The pawn the player operates in that setup; defaults to ASnorkelerCameraRigPawn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Setup") TSubclassOf<ASnorkelerCameraRigPawn> CameraRigClass;
+	/** Park the human swimmer as a hidden spectator (exactly as the sim harness does), spawn the rig
+	    and possess it. Idempotent. Must run BEFORE the bots spawn: the AI deals formation slots off
+	    the roster as each bot is possessed, and GetHumanPawn is null only once the rig is possessed. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void EnterCameraRig();
+	/** Repossess the swimmer (in the match again, shown, ambience back) and destroy the rig. Idempotent. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Setup") void LeaveCameraRig();
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") ASnorkelerCameraRigPawn* GetCameraRig() const;
+	/** True while a rig exists and the player controller is possessing it. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Setup") bool IsCameraRigActive() const;
+
+	// ---- substitutions (docs/substitutions.md) ------------------------------------
+	/** Bench bots per side, waiting in the team's substitution box. StartSetup sets it: 3 in a 3 v 3,
+	    4 in a 6 v 6 (CMAS: a match roster is up to 10, six in the water), 0 otherwise. 0 = no boxes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") int32 SubstitutesPerTeam = 0;
+	/** CMAS Volume 1: the substitution area starts this far from the end line of the goal the team
+	    defends (5 m)... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxStartFromGoalLine = 500.f;
+	/** ...and runs this far along the sideline (5 m, i.e. 5 to 10 m from the end line). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxLength = 500.f;
+	/** How far the in-water box reaches out from the sideline kerb into the pool (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxDepth = 300.f;
+	/** Gap between the kerb's inner face and the box: the kerb itself (8 cm) plus a hair. CMAS allows no
+	    neutral area between the playing area and a substitution area. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubBoxSidelineGap = 10.f;
+	/** Both boxes on the north sideline, opposite the officials' table on the south deck (CMAS's preferred
+	    placement). False puts them on the south sideline. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") bool bSubBoxesOnNorthSide = true;
+	/** A subbed-off human who is free to go rejoins once they are this far outside the box (cm), so
+	    bobbing on the line cannot flip them straight back to the bench. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|Subs") float SubRejoinMargin = 40.f;
+
+	/** The team's substitution box: floor to water surface, in world space. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") FBox GetSubBox(EUwhTeam Team) const;
+	/** This match has benches (a 3 v 3 / 6 v 6 is being played). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") bool HasSubstitutes() const;
+	/** Where a bench bot waits: its slot along the back of its team's box, at the surface fallback Z. */
+	FVector GetBenchSpot(const ASnorkelerCharacter* Who) const;
+	/** The subbed-off human presses CALL SUB: the bot playing their position leaves the game and swims to
+	    the box, and reaching it frees the human to swim back in. False if there is nothing to call. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Subs") bool RequestSubReturn(ASnorkelerCharacter* Human);
+	/** The human's side of a substitution, for the HUD. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") EUwhBenchState GetHumanBenchState() const;
+	/** The bot playing the subbed-off human's position (null while the human is in the game). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Subs") ASnorkelerCharacter* GetHumanStandIn() const { return HumanStandIn.Get(); }
+
 	/** The restart buzzer: phase Playing, HUD flash, every player AI gets its kickoff reaction, the
 	    human gets control back, referees go back to covering. Safe to call from any phase (the sim
 	    harness uses it to make play live at once). */
@@ -204,6 +337,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH") FVector GetTeamStartLocationAt(EUwhTeam Team, float WallY) const;
 
 protected:
+	// ---- underwater signals ---------------------------------------------------
+	/** Find the station already in the level, or build one on the south deck clear of the officials'
+	    table's reserved box. No-op without a renderer. */
+	void SpawnSignalStation();
+	/** Ask the station to sound; silently does nothing when there is no station. */
+	void SoundSignal(EUwhSignalKind Kind, float DelaySeconds, bool bPreview = false);
+	TWeakObjectPtr<AUwhDeckRefereeStation> SignalStation;
+
 	// ---- match phases ---------------------------------------------------------
 	/** Log + set the phase (and its start time). No-op if already there. */
 	void EnterPhase(EUwhMatchPhase NewPhase);
@@ -227,8 +368,51 @@ protected:
 	/** The human's pawn if it is in the match (a spectator does not count), else null. */
 	ASnorkelerCharacter* GetHumanPawn() const;
 
+	// ---- substitutions ----------------------------------------------------------
+	/** Per tick: the human reaching the box at the surface subs off, the called stand-in reaching it frees
+	    the human, a free human leaving it rejoins; the box markers follow HasSubstitutes. */
+	void UpdateSubstitutions();
+	/** Everyone back where a match starts: the human in the game with no sub boost, every stand-in or
+	    called-off bot on the bench. State only; ResetOpponentToOwnWall does the teleports. */
+	void ResetSubstitutions();
+	/** The human has reached the box at the surface: the nearest bench bot takes their position. */
+	void SubOffHuman(ASnorkelerCharacter* Human);
+	/** The called stand-in has reached the box (or is gone): the human may leave the box. */
+	void UnlockHuman(ASnorkelerCharacter* Human);
+	/** A free human has left the box: back in the game. */
+	void RejoinHuman(ASnorkelerCharacter* Human);
+	/** One off-court bot teleported to its bench spot at the surface, facing the pitch. */
+	void ResetBotToBench(ASnorkelerCharacter* Bot);
+	/** Bench slot bookkeeping (slot index = position along the back of the box). */
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>>& BenchSlotsFor(EUwhTeam Team) { return (Team == EUwhTeam::White) ? WhiteBenchSlots : BlackBenchSlots; }
+	const TArray<TWeakObjectPtr<ASnorkelerCharacter>>& BenchSlotsFor(EUwhTeam Team) const { return (Team == EUwhTeam::White) ? WhiteBenchSlots : BlackBenchSlots; }
+	int32 AssignBenchSlot(ASnorkelerCharacter* Bot);
+	void ReleaseBenchSlot(const ASnorkelerCharacter* Bot);
+	FVector BenchSpotForSlot(EUwhTeam Team, int32 Slot) const;
+	/** Spawn the two box markers (render-capable processes only); shown only while HasSubstitutes. */
+	void SpawnSubBoxMarkers();
+	void RefreshSubBoxMarkers(bool bShow);
+	/** SpawnBot's body; bBench puts the bot on the bench (off every roster from before BeginPlay). */
+	ASnorkelerCharacter* SpawnBotInternal(EUwhTeam Team, float WallY, const FSnorkelerSkills& BotSkills, bool bBench);
+
+	TWeakObjectPtr<ASnorkelerCharacter> HumanStandIn;
+	/** The subbed-off human is held in the box until their stand-in gets there. */
+	bool bHumanSubLocked = false;
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>> WhiteBenchSlots;
+	TArray<TWeakObjectPtr<ASnorkelerCharacter>> BlackBenchSlots;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SubBoxMarkers;
+	bool bSubBoxMarkersShown = false;
+
+	/** The rig while the CAMERA RIG setup runs, and the swimmer it parked (repossessed by LeaveCameraRig). */
+	TWeakObjectPtr<ASnorkelerCameraRigPawn> CameraRig;
+	TWeakObjectPtr<ASnorkelerCharacter> CameraRigParkedHuman;
+
 	/** Set by PlacePuckAtCentre / ResetMatch, cleared by ScoreGoal. */
 	bool bPuckPlaced = true;
+	/** See IsAwaitingSetup / HasChosenSetup / GetSetup. */
+	bool bAwaitingSetup = false;
+	bool bSetupChosen = false;
+	EUwhGameSetup CurrentSetup = EUwhGameSetup::OneVOne;
 	/** How long the current Ready phase lasts (ReadySignalSeconds after a goal, KickoffReadySeconds at a start). */
 	float ReadyDuration = 2.f;
 	/** World time the current phase was entered (a double: GetTimeSeconds() is one in 5.8). */

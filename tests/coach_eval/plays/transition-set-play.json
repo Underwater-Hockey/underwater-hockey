@@ -1,0 +1,710 @@
+{
+ "name": "transition-set-play",
+ "version": 1,
+ "description": "Our set play out of the defensive zone: RB clears to the right wall and swims it up at their first defender, then shoots it straight through him to CF; CF and RF are both down and tight, whoever gets a stick on it drives on while the other digs; every pass goes forward to a man swimming ahead, never square; when the carrier runs out of air LF drops off the surface in front of him and takes it on to the goal, with CB and RB sliding in behind.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "wallCorner": {
+   "u": 0.24,
+   "v": 0.93
+  },
+  "passSpot": {
+   "u": 0.4,
+   "v": 0.93
+  },
+  "cfWait": {
+   "u": 0.42,
+   "v": 0.92
+  },
+  "rfWait": {
+   "u": 0.66,
+   "v": 0.78
+  },
+  "lfDrop": {
+   "u": 0.72,
+   "v": 0.78
+  },
+  "leadWall": {
+   "u": 0.8,
+   "v": 0.9
+  },
+  "midLane": {
+   "u": 0.84,
+   "v": 0.52
+  },
+  "cleanUp": {
+   "u": 0.72,
+   "v": 0.7
+  },
+  "cbHome": {
+   "u": 0.5,
+   "v": 0.7
+  },
+  "cbClean": {
+   "u": 0.74,
+   "v": 0.62
+  },
+  "lfWait": {
+   "u": 0.6,
+   "v": 0.66
+  }
+ },
+ "setup": {
+  "puck": {
+   "u": 0.15,
+   "v": 0.76
+  },
+  "carrier": "RB",
+  "players": {
+   "RB": {
+    "u": 0.15,
+    "v": 0.76,
+    "down": true
+   },
+   "CF": {
+    "u": 0.42,
+    "v": 0.92,
+    "down": true
+   },
+   "RF": {
+    "u": 0.66,
+    "v": 0.78,
+    "down": true
+   },
+   "LF": {
+    "u": 0.6,
+    "v": 0.62,
+    "down": false
+   },
+   "CB": {
+    "u": 0.3,
+    "v": 0.7,
+    "down": false
+   },
+   "LB": {
+    "u": 0.1,
+    "v": 0.4,
+    "down": false
+   }
+  },
+  "opponents": "default",
+  "opponent_players": {
+   "LB": {
+    "u": 0.7,
+    "v": 0.86,
+    "down": true
+   },
+   "CB": {
+    "u": 0.9,
+    "v": 0.46,
+    "down": true
+   }
+  },
+  "opponent_count": 4,
+  "opponent_skills": {
+   "*": {
+    "SwimSpeed": 90,
+    "ReactionMin": 1.0,
+    "ReactionMax": 1.6
+   }
+  },
+  "breath": "real",
+  "seconds": 55,
+  "referees": 0,
+  "seed": 111
+ },
+ "phases": [
+  {
+   "id": "wall",
+   "caption": "RB clears to the right wall and swims it up at their first defender, then shoots it through him to CF",
+   "rules": {
+    "RB": [
+     {
+      "when": "me.carrying and me.u > 0.32 and player(CF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "CF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and puck.v < 0.87",
+      "do": {
+       "carry_to": "wallCorner",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "passSpot",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 320",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "go_to": "cleanUp",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "cfWait",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "do": {
+       "hold": "rfWait",
+       "face": "puck",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "hold": "lfWait",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "hold": "cbHome",
+       "face": "puck",
+       "depth": "surface"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "player(CF).carrying or player(RF).carrying or event.pass_received(CF) or event.pass_received(RF)"
+    },
+    {
+     "to": "recover",
+     "when": "puck.carrier is opponent"
+    },
+    {
+     "to": "recover",
+     "when": "t_in_phase > 16"
+    }
+   ]
+  },
+  {
+   "id": "drive",
+   "caption": "The forwards take it on, one leading the other, off the wall at the top and straight at the mouth; LF drops in off the surface",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and player(RF).u > me.u + 0.15 and player(RF).dist_to(puck) < 300 and threat < 280",
+      "do": {
+       "pass_to": "RF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 350",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 260,
+        "side": 40
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 350",
+      "do": "chase_puck"
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 350",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 300,
+        "side": -60
+       },
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 300",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "go_to": "lfDrop",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 300",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "go_to": "cleanUp",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": "cbClean",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "event.goal"
+    },
+    {
+     "to": "recover",
+     "when": "puck.carrier is opponent"
+    }
+   ]
+  },
+  {
+   "id": "recover",
+   "caption": "Lost it: the nearest forward presses, the other digs, and we go again the moment it is ours",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "RF": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LF": [
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.loose and me.dist_to(puck) < 300",
+      "do": "chase_puck"
+     },
+     {
+      "do": {
+       "go_to": "lfDrop",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "when": "me.carrying and me.breath < 0.35 and player(LF).down and player(LF).u > me.u + 0.15 and player(LF).dist_to(puck) < 300",
+      "do": {
+       "pass_to": "LF",
+       "kind": "flick"
+      }
+     },
+     {
+      "when": "me.carrying and me.breath < 0.30",
+      "do": "surface"
+     },
+     {
+      "when": "me.carrying and me.u > 0.55 and me.u < 0.78",
+      "do": {
+       "carry_to": "midLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying and me.u >= 0.78",
+      "do": {
+       "carry_to": "their_goal",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leadWall",
+       "style": "wall",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent and me.dist_to(puck) < 400",
+      "do": {
+       "steal": "open"
+      }
+     },
+     {
+      "do": {
+       "go_to": "cleanUp",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "go_to": "cbClean",
+       "depth": "bottom",
+       "speed": "sprint"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": "surface"
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "drive",
+     "when": "puck.carrier is teammate or puck.carrier is me"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_play > 52"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Set play broken up: play on normally",
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Goal off the set play",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "wall",
+   "by": 5,
+   "when": "puck.v > 0.85"
+  },
+  {
+   "id": "through",
+   "by": 12,
+   "when": "event.pass_received(CF) or event.pass_received(RF)"
+  },
+  {
+   "id": "lead-pass",
+   "never": true,
+   "when": "event.pass_sent and puck.v_delta_abs > puck.u_delta_abs",
+   "until": "phase == end",
+   "text": "no lateral passes"
+  },
+  {
+   "id": "lf-drops",
+   "by": 30,
+   "when": "player(LF).down and player(LF).u > 0.6"
+  },
+  {
+   "id": "goal",
+   "by": 45,
+   "when": "event.goal"
+  }
+ ],
+ "notes": "The catalogue's hardest: six coaching points, real breath and a live defence, and four things had to be staged for the picture to survive a headless run. (1) The 'never square' check measures a pass by its OWN vector, from the stick to where the puck stops, so the clear to the wall has to be a carry and the through ball has to be struck up the wall: RB starts at v 0.76, corners at u 0.24 and shoots it through at u 0.32, and every pass after it needs its receiver at least 375 cm further up the pitch and no more than 300 cm away, which makes it forward by construction. (2) There is no `shoot` anywhere in the play. A release taken inside the 230 cm shooting range leaves the stick with the puck already on the goal line, so its own vector is a short sideways nudge into the trough and the goal itself fails the coach's check (measured: a finish at u 0.99 that travelled 50 cm up and 75 cm across). Carrying the puck into the trough scores just as well and releases nothing - and for the same reason the drive comes off the wall at u 0.55 and attacks the mouth straight on through (0.84, 0.52), because from the wall side the last three metres are more across the pitch than up it. (3) Their side is four swimmers on the demo profile with a 90 cm/s cruise and a 1.0-1.6 s reaction: the lesson is the six-point pattern, and a full-speed six strips the first carrier at u 0.31 before the set play has started. (4) CF waits 250 cm up the wall from where the through ball is struck, inside a flick, because a live defender converging on the landing spot beats a receiver standing still on it. (5) Coaching point five is also what keeps the play legal: under 0.35 of a lungful the carrier hands the puck to LF if LF is up ahead, and under 0.30 he simply goes up for air and leaves it. Below 0.25 the bot's own low-breath rule takes the swimmer off the script and fires a parting bump at the goal from wherever he is pointing - measured at 13.7 s, 16.7 s and 26.2 s on separate runs, each a square release on the wall that failed the coach's check. Surfacing is a drop, not a pass, so the check never sees it, and it is what a real player does when the air runs out."
+}

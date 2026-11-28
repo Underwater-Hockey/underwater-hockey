@@ -141,7 +141,14 @@ void ASnorkelerRefereeController::OnBuzzer()
 	GoalSignalStep = 0;
 	SignalTimer = 0.f;
 	bReadySignalled = false;
-	bHasSideChoice = false;
+	// Start from the bearing table the restart spots were laid out with (KickoffVertex's default, the
+	// south one), so the hysteresis carries on from the formation the referees are already standing in
+	// rather than re-deciding on a puck sitting exactly on the centre line.
+	bHasSideChoice = true;
+	bPuckNorth = false;
+	// Hold the kickoff vertex until somebody plays the puck (TickCover).
+	bHoldKickoff = true;
+	bHasKickoffPuck = false;
 	EnterState(ERefState::Cover);
 }
 
@@ -514,6 +521,32 @@ float ASnorkelerRefereeController::SwimTowardAvoiding(ASnorkelerCharacter* Me, c
 	return D;
 }
 
+FVector ASnorkelerRefereeController::KickoffVertex(int32 RoleIndex, const FVector& PuckLoc, const FBox& Arena, bool bNorthTable)
+{
+	const ASnorkelerRefereeController* Def = GetDefault<ASnorkelerRefereeController>();
+	const int32 RoleSlot = FMath::Abs(RoleIndex) % 3;
+	const float BearingDeg = bNorthTable ? SnorkelerRefBearingNorth[RoleSlot] : SnorkelerRefBearingSouth[RoleSlot];
+
+	// Same radius shrink near the walls as ComputeCoverTarget.
+	const float WallDist = static_cast<float>(FMath::Min(
+		FMath::Min(PuckLoc.X - Arena.Min.X, Arena.Max.X - PuckLoc.X),
+		FMath::Min(PuckLoc.Y - Arena.Min.Y, Arena.Max.Y - PuckLoc.Y)));
+	const float NearWall = FMath::Max(1.f, Def->TriangleRadiusNearWall);
+	const float Radius = FMath::Lerp(Def->TriangleRadiusNearWall, Def->TriangleRadius, FMath::Clamp(WallDist / NearWall, 0.f, 1.f));
+
+	const float Rad = FMath::DegreesToRadians(BearingDeg);
+	FVector Target = PuckLoc + FVector(static_cast<double>(FMath::Cos(Rad)), static_cast<double>(FMath::Sin(Rad)), 0.0) * static_cast<double>(Radius);
+
+	// Same clamp as ComputeCoverTarget's ClampInside: the arena shrunk by ArenaInset on the walls only.
+	const double In = static_cast<double>(FMath::Max(0.f, Def->ArenaInset));
+	const double InX = FMath::Min(In, FMath::Max(0.0, (Arena.Max.X - Arena.Min.X) * 0.5 - 1.0));
+	const double InY = FMath::Min(In, FMath::Max(0.0, (Arena.Max.Y - Arena.Min.Y) * 0.5 - 1.0));
+	Target.X = FMath::Clamp(Target.X, Arena.Min.X + InX, Arena.Max.X - InX);
+	Target.Y = FMath::Clamp(Target.Y, Arena.Min.Y + InY, Arena.Max.Y - InY);
+	Target.Z = PuckLoc.Z;
+	return Target;
+}
+
 FVector ASnorkelerRefereeController::ComputeCoverTarget(const ASnorkelerCharacter* Me, const FVector& PuckLoc)
 {
 	const FBox Arena = GetBounds(0.f);
@@ -683,8 +716,40 @@ void ASnorkelerRefereeController::TickCover(ASnorkelerCharacter* Me, USnorkelerM
 		PrevPuckTime = Now;
 		bHasPrevPuck = true;
 	}
-	const FVector Anchor = PuckLoc + PuckVel * static_cast<double>(CoverLeadSeconds);
-	FVector Target = ComputeCoverTarget(Me, Anchor);
+	// Kickoff hold: from the buzzer until somebody plays the puck, stay on the vertex we waited on at
+	// the restart (GetSpot IS that vertex, KickoffVertex around the centre spot), just dropped to the
+	// bottom. The led, pushed-out cover target used to start moving the moment the buzzer went, while
+	// the puck had not been touched - so the triangle the referees restarted in and the one they then
+	// swam to looked like two different formations.
+	if (bHoldKickoff)
+	{
+		const APuckActor* Puck = FindPuck();
+		if (!bHasKickoffPuck)
+		{
+			KickoffPuckLoc = PuckLoc;
+			bHasKickoffPuck = true;
+		}
+		const bool bPlayed = !Puck
+			|| Puck->GetMotionState() != EPuckMotion::Resting
+			|| SnorkelerRefDist2D(PuckLoc, KickoffPuckLoc) > 25.f;
+		if (bPlayed)
+		{
+			bHoldKickoff = false;
+			UE_LOG(LogSnorkeler, Log, TEXT("[Ref] %s (%s): puck in play - covering"), *NameOf(Me), *GetRoleName());
+		}
+	}
+
+	FVector Target;
+	if (bHoldKickoff)
+	{
+		Target = GetSpot();
+		Target.Z = Me->GetActorLocation().Z;
+	}
+	else
+	{
+		const FVector Anchor = PuckLoc + PuckVel * static_cast<double>(CoverLeadSeconds);
+		Target = ComputeCoverTarget(Me, Anchor);
+	}
 	if (bBreathing)
 	{
 		// Breathe OUTSIDE the play: while up for air the referee is not covering anything, and its
@@ -723,6 +788,7 @@ void ASnorkelerRefereeController::TickCover(ASnorkelerCharacter* Me, USnorkelerM
 
 	if (bBreathing)                                        { SetSubState(TEXT("breathe")); }
 	else if (Urgency > SnorkelerRefAvoidSubStateUrgency)   { SetSubState(TEXT("avoid")); }
+	else if (bHoldKickoff)                                 { SetSubState(TEXT("kickoff")); }
 	else if (D > DeadZone)                                 { SetSubState(TEXT("move")); }
 	else                                                   { SetSubState(TEXT("hold")); }
 }

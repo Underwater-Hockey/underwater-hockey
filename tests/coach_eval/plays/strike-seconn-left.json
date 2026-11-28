@@ -1,0 +1,259 @@
+{
+ "name": "strike-seconn-left",
+ "version": 1,
+ "description": "SECONN strike: on the tone the three forwards and LB go to the bottom; CF takes the puck and goes to his left, LF and RF get ahead of him for a pass, LB follows the puck on the bottom as CF's back-pass, and RB drops back into support and takes some air.",
+ "team": "any",
+ "formation": "3-3",
+ "points": {
+  "leftLane": {
+   "u": 0.58,
+   "v": 0.25
+  }
+ },
+ "setup": {
+  "kickoff": true,
+  "opponents": "default",
+  "breath": "generous",
+  "referees": 0,
+  "seed": 3,
+  "seconds": 16
+ },
+ "phases": [
+  {
+   "id": "strike",
+   "caption": "Everybody down on the tone; CF to the puck",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.dist_to(puck) > 330",
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": 150
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     },
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "side": -120,
+        "ahead": 60
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.52,
+        "v": 0.3
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.52,
+        "v": 0.55
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 280,
+        "side": -100
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.25,
+        "v": 0.6
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "screen": "CF",
+       "from": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "left",
+     "when": "player(CF).carrying"
+    },
+    {
+     "to": "fail",
+     "when": "puck.carrier is opponent or t_in_phase > 8"
+    }
+   ]
+  },
+  {
+   "id": "left",
+   "caption": "CF goes left; LF and RF ahead of him; LB trails",
+   "rules": {
+    "CF": [
+     {
+      "when": "me.carrying",
+      "do": {
+       "carry_to": "leftLane",
+       "style": "direct",
+       "speed": "sprint"
+      }
+     },
+     {
+      "when": "puck.carrier is opponent",
+      "do": {
+       "steal": "none"
+      }
+     },
+     {
+      "do": "chase_puck"
+     }
+    ],
+    "LF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 250,
+        "side": -80
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RF": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "ahead": 250,
+        "side": 150
+       },
+       "depth": "bottom"
+      }
+     }
+    ],
+    "LB": [
+     {
+      "do": {
+       "go_to": {
+        "from": "puck",
+        "behind": 220
+       },
+       "speed": "sprint",
+       "depth": "bottom"
+      }
+     }
+    ],
+    "RB": [
+     {
+      "do": {
+       "go_to": {
+        "u": 0.25,
+        "v": 0.6
+       },
+       "depth": "surface"
+      }
+     }
+    ],
+    "*": [
+     {
+      "do": "default"
+     }
+    ],
+    "CB": [
+     {
+      "do": {
+       "screen": "CF",
+       "from": "puck"
+      }
+     }
+    ]
+   },
+   "next": [
+    {
+     "to": "end",
+     "when": "t_in_phase > 8"
+    },
+    {
+     "to": "fail",
+     "when": "t_in_phase > 9"
+    }
+   ]
+  },
+  {
+   "id": "fail",
+   "caption": "Strike lost: play normally",
+   "rules": {
+    "*": [
+     {
+      "do": "default"
+     }
+    ]
+   },
+   "terminal": true
+  },
+  {
+   "id": "end",
+   "caption": "Out on the left",
+   "terminal": true
+  }
+ ],
+ "expect": [
+  {
+   "id": "five-down",
+   "by": 3,
+   "when": "teammates_down >= 4"
+  },
+  {
+   "id": "cf-left",
+   "by": 7,
+   "when": "player(CF).carrying and puck.v < 0.4"
+  },
+  {
+   "id": "lb-trail",
+   "by": 8,
+   "when": "player(LB).down and player(LB).dist_to(puck) < 350"
+  },
+  {
+   "id": "rb-air",
+   "by": 8,
+   "when": "player(RB).surfaced"
+  }
+ ],
+ "notes": "CF curves in from the right so that the body is already heading left when the blade reaches the puck. Five down, LB trailing on the bottom and RB up for air all hold; carrying the puck left from the strike does not - their striker's blade is ~1 m away at the pick-up and takes it within 0.2 s (tests/coach_eval/plays/_findings/strike-seconn-left.md)."
+}
