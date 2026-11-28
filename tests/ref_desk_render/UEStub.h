@@ -63,6 +63,8 @@ public:
 };
 template <typename K, typename VV> struct TPair { K Key; VV Value; TPair(const K& InK, const VV& InV) : Key(InK), Value(InV) {} };
 template <typename Sig> using TFunction = std::function<Sig>;
+template <typename T> class TObjectPtr { public: T* P = nullptr; TObjectPtr() {} TObjectPtr(T* In) : P(In) {} operator T*() const { return P; } T* operator->() const { return P; } T* Get() const { return P; } };
+template <typename T> class TWeakObjectPtr { public: T* P = nullptr; TWeakObjectPtr() {} TWeakObjectPtr(T* In) : P(In) {} T* Get() const { return P; } T* operator->() const { return P; } bool IsValid() const { return P != nullptr; } void Reset() { P = nullptr; } };
 template <typename T> class TUniquePtr { public: std::unique_ptr<T> P; TUniquePtr() {} TUniquePtr(std::unique_ptr<T>&& In) : P(std::move(In)) {} TUniquePtr& operator=(std::unique_ptr<T>&& In) { P = std::move(In); return *this; } T* Get() const { return P.get(); } T* operator->() const { return P.get(); } explicit operator bool() const { return (bool)P; } };
 template <typename T, typename... A> std::unique_ptr<T> MakeUnique(A&&... Args) { return std::make_unique<T>(std::forward<A>(Args)...); }
 

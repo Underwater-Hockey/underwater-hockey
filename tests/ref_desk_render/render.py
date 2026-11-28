@@ -56,6 +56,9 @@ def main():
             open(os.path.join(src, name), 'w').write(text)
         for name in ('UwhRefDeskHUD', 'UwhRefDeskPlayerController', 'UwhRefDeskGameMode', 'SnorkelerPlayerController'):
             open(os.path.join(gen, name + '.generated.h'), 'w').close()
+        # SnorkelerPlayerController.h includes the coach camera only for this enum and a pointer.
+        with open(os.path.join(src, 'CoachCameraPawn.h'), 'w') as f:
+            f.write('#pragma once\n#include "CoreMinimal.h"\nenum class ECoachCameraMode : uint8 { Overhead, Follow, Eye, Free, Off };\nclass ACoachCameraPawn;\n')
         with open(os.path.join(src, 'SnorkelerGameMode.h'), 'w') as f:
             f.write('#pragma once\n#include "CoreMinimal.h"\nclass ASnorkelerGameMode : public AGameModeBase { public: static UClass* StaticClass(); };\n')
         exe = os.path.join(tmp, 'harness')
