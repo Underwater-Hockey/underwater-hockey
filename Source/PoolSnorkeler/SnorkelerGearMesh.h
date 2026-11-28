@@ -1,4 +1,4 @@
-// PoolSnorkeler - worn kit generated at runtime (no .uasset): the freediving fin (foot pocket + blade)
+// Underwater Hockey - worn kit generated at runtime (no .uasset): the freediving fin (foot pocket + blade)
 // and the twin-lens mask (frame + lenses). Built once per process like the pusher (SnorkelerStickMesh)
 // and shared by every swimmer; ASnorkelerCharacter::ResolveBodyShapes swaps them onto the placeholder
 // primitives BuildBody makes in the constructor.

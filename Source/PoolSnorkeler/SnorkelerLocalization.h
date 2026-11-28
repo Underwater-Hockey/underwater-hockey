@@ -1,4 +1,4 @@
-// PoolSnorkeler - the language the menus and the HUD are drawn in (docs/localization.md).
+// Underwater Hockey - the language the menus and the HUD are drawn in (docs/localization.md).
 //
 // Ten languages, picked for where underwater hockey is played: English, French, Spanish, German, Dutch,
 // Italian, Portuguese, Turkish, Japanese and Simplified Chinese. Every string the player can read lives in

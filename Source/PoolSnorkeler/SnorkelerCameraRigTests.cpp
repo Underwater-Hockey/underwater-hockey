@@ -1,4 +1,4 @@
-// PoolSnorkeler - automation tests for the belt camera rig's pure maths (SnorkelerCameraRig.h: the
+// Underwater Hockey - automation tests for the belt camera rig's pure maths (SnorkelerCameraRig.h: the
 // static Step* / Solve* / Auto* functions). No world, no pawn: run headless with
 //   UnrealEditor-Cmd <uproject> -ExecCmds="Automation RunTests PoolSnorkeler.CameraRig; Quit" -nullrhi
 #include "Misc/AutomationTest.h"

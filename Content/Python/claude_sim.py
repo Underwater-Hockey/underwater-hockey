@@ -1,4 +1,4 @@
-"""Headless simulation harness driver for PoolSnorkeler (editor-side Python, driven over MCP).
+"""Headless simulation harness driver for Underwater Hockey (editor-side Python, driven over MCP).
 
 Design contract: docs/sim_harness.md. The C++ half (`USimScenarioLibrary`, `USimHarnessSubsystem`)
 runs the scenarios; this module writes batch specs, builds the DebugGame editor DLL with UBT, launches

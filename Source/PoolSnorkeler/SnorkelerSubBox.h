@@ -1,4 +1,4 @@
-// PoolSnorkeler - a team's in-water substitution box marker. See docs/substitutions.md.
+// Underwater Hockey - a team's in-water substitution box marker. See docs/substitutions.md.
 #pragma once
 
 #include "CoreMinimal.h"

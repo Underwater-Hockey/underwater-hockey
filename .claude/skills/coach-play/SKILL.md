@@ -1,6 +1,6 @@
 ---
 name: coach-play
-description: Turn an underwater-hockey coaching instruction into a PoolSnorkeler playbook JSON, validate it, verify it headlessly and revise it until the coach's expectations are met. Use whenever the user describes what they want a team or a position to DO ("RW drives the right wall, then swing it to LW", "play our 3-3 with the backs deeper", "show me a 2-on-1"), asks for a play / drill / set piece to be built or fixed, or asks to check an existing file under Content/Playbook or Saved/Playbook.
+description: Turn an underwater-hockey coaching instruction into an Underwater Hockey playbook JSON, validate it, verify it headlessly and revise it until the coach's expectations are met. Use whenever the user describes what they want a team or a position to DO ("RW drives the right wall, then swing it to LW", "play our 3-3 with the backs deeper", "show me a 2-on-1"), asks for a play / drill / set piece to be built or fixed, or asks to check an existing file under Content/Playbook or Saved/Playbook.
 ---
 
 # Coach play converter (Phase A of docs/coach_mode.md M3)

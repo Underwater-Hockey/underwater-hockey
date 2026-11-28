@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-play condition language: tokenizer, recursive-descent parser and
+// Underwater Hockey - the coach-play condition language: tokenizer, recursive-descent parser and
 // evaluator for the grammar in UwhPlayExpr.h. PURE STANDARD C++ (no Unreal headers or types) so
 // tests/cpp/run.sh can build and run it with a plain clang++ on any machine.
 //

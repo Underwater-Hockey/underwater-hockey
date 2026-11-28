@@ -1,4 +1,4 @@
-// PoolSnorkeler - substitution box marker. See SnorkelerSubBox.h and docs/substitutions.md.
+// Underwater Hockey - substitution box marker. See SnorkelerSubBox.h and docs/substitutions.md.
 //
 // NOTE on unity builds: every file-local helper carries a "SnkSubBox" prefix, because UBT merges the
 // module's anonymous namespaces into one translation unit.

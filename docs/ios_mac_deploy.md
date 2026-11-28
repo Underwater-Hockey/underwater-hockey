@@ -1,6 +1,6 @@
-# PoolSnorkeler on the Mac — build, install, TestFlight
+# Underwater Hockey on the Mac — build, install, TestFlight
 
-The ordered checklist for getting PoolSnorkeler onto an iPhone and then into TestFlight.
+The ordered checklist for getting Underwater Hockey onto an iPhone and then into TestFlight.
 
 This is the **procedure**. The **analysis** — why a Mac is unavoidable, what the port actually
 costs, the draw-call and touch-input work that is still outstanding, the performance budget — is in
@@ -143,7 +143,7 @@ content. Build with `mac_build_ios.sh`.
 
 developer.apple.com → **Certificates, Identifiers & Profiles → Identifiers → "+" → App IDs → App**:
 
-- Description: `PoolSnorkeler`
+- Description: `Underwater Hockey`
 - Bundle ID: **explicit**, `com.underwaterhockey.underwaterhockey`
 
 It must match `BundleIdentifier` in `Config/DefaultEngine.ini` exactly, and it can never change
@@ -232,7 +232,7 @@ If you want to watch progress, UAT is verbose by default; the shader count ticki
 
 ### On the phone
 
-Launch **PoolSnorkeler** from the home screen. It is landscape only, iPhone only.
+Launch **Underwater Hockey** from the home screen. It is landscape only, iPhone only.
 
 Expect, with the current source:
 

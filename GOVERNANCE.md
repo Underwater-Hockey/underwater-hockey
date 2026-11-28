@@ -1,6 +1,6 @@
 # How decisions are made
 
-PoolSnorkeler is small, so the process is light. It is modelled on the RFC process of the ArtCraft /
+Underwater Hockey is small, so the process is light. It is modelled on the RFC process of the ArtCraft /
 Craft apps projects, scaled down for one game.
 
 ## Roles

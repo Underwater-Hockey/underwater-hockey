@@ -1,4 +1,4 @@
-// PoolSnorkeler - canvas HUD, touch overlay and menus (no UMG assets).
+// Underwater Hockey - canvas HUD, touch overlay and menus (no UMG assets).
 #pragma once
 
 #include "CoreMinimal.h"

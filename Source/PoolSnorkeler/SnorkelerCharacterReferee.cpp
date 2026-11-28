@@ -1,4 +1,4 @@
-// PoolSnorkeler - water-referee kit and hand-signal poses for ASnorkelerCharacter.
+// Underwater Hockey - water-referee kit and hand-signal poses for ASnorkelerCharacter.
 //
 // Everything referee-only lives here (docs/referees.md "Kit and signal poses"):
 //   - ApplyRefereeKit(): red cap, orange gloves on both hands, an orange shirt, pusher hidden. The

@@ -1,4 +1,4 @@
-// PoolSnorkeler - coach-mode play data model, JSON loader, validator, pitch frame and vocabulary
+// Underwater Hockey - coach-mode play data model, JSON loader, validator, pitch frame and vocabulary
 // (docs/coach_mode.md "Part 1: the play format"). Plain C++ on purpose: nothing in here is
 // reflected (no USTRUCT / UCLASS), so the format can change under Live Coding and the DebugGame
 // sim DLL without a full rebuild. The reflected surface is UUwhPlaybookSubsystem /

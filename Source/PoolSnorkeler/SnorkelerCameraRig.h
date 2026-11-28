@@ -1,4 +1,4 @@
-// PoolSnorkeler - the belt-driven broadcast camera rig the player operates in the CAMERA RIG game
+// Underwater Hockey - the belt-driven broadcast camera rig the player operates in the CAMERA RIG game
 // setup (docs/camera_rig.md).
 //
 // The real thing: a camera sealed in a plexiglass sphere, hung from one strand of a belt loop that runs

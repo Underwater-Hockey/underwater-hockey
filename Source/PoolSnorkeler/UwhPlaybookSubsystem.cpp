@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-mode play runtime. See UwhPlaybookSubsystem.h and docs/coach_mode.md
+// Underwater Hockey - the coach-mode play runtime. See UwhPlaybookSubsystem.h and docs/coach_mode.md
 // "Part 1 runtime".
 //
 // Three things live in this file:

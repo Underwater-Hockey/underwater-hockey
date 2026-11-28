@@ -1,4 +1,4 @@
-"""Metrics for PoolSnorkeler bot-vs-bot runs (pure Python, stdlib only, no `unreal` import).
+"""Metrics for Underwater Hockey bot-vs-bot runs (pure Python, stdlib only, no `unreal` import).
 
 Works on the run files the headless sim harness writes (`Saved/Experiments/sim/<batch>/<run>.json`,
 see docs/sim_harness.md) and on the older `claude_experiments` files (same "rows" schema).

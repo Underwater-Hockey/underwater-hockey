@@ -1,4 +1,4 @@
-// PoolSnorkeler - procedural synthesis of the two underwater signals (docs/signals.md).
+// Underwater Hockey - procedural synthesis of the two underwater signals (docs/signals.md).
 //
 // No sound assets: the electronic buzzer and the pipe strikes are rendered straight to 16-bit PCM
 // here and played through a USoundWaveProcedural, the same "diffable and reproducible from source"

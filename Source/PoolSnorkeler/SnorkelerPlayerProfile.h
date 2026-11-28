@@ -1,4 +1,4 @@
-// PoolSnorkeler - the human player's own choices: body type, stick hand and preferred position.
+// Underwater Hockey - the human player's own choices: body type, stick hand and preferred position.
 //
 // Three small persisted settings the home menu's SETTINGS page edits (docs/player_profile.md). They
 // live in GameUserSettings.ini next to the venue choice (SnorkelerVenue.*), flushed on every change,

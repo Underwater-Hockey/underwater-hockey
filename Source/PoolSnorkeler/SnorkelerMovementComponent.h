@@ -1,4 +1,4 @@
-// PoolSnorkeler - custom swim movement (surface + underwater) built on CharacterMovementComponent.
+// Underwater Hockey - custom swim movement (surface + underwater) built on CharacterMovementComponent.
 #pragma once
 
 #include "CoreMinimal.h"

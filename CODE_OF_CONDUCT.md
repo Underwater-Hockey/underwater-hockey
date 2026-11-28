@@ -1,6 +1,6 @@
 # Code of Conduct
 
-PoolSnorkeler is made by underwater hockey players, game developers, artists and people who are
+Underwater Hockey is made by underwater hockey players, game developers, artists and people who are
 new to all of it. We want every one of them to feel welcome.
 
 ## Expected

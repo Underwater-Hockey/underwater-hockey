@@ -1,6 +1,6 @@
-# Contributing to PoolSnorkeler
+# Contributing to Underwater Hockey
 
-PoolSnorkeler is an underwater hockey game built in the open. Anyone can help: players, underwater
+Underwater Hockey is an underwater hockey game built in the open. Anyone can help: players, underwater
 hockey referees and coaches, artists, C++ and Python developers, and people running coding agents.
 You do not need permission to start. Read this page, pick something, and say on the issue that you
 are on it.

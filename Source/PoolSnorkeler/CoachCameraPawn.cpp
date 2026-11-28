@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-mode demonstration camera. See CoachCameraPawn.h and docs/coach_mode.md
+// Underwater Hockey - the coach-mode demonstration camera. See CoachCameraPawn.h and docs/coach_mode.md
 // "Part 2 of the runtime: showing it to a group".
 //
 // This is the Python coach-cam recipe (claude_sim._overhead_setup / _overhead_follow) made native:

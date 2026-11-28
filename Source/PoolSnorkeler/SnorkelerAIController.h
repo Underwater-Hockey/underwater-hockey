@@ -1,4 +1,4 @@
-// PoolSnorkeler - one underwater-hockey bot: a tick-driven decision tree, no behaviour-tree assets.
+// Underwater Hockey - one underwater-hockey bot: a tick-driven decision tree, no behaviour-tree assets.
 // Bots play on EITHER team, so nothing in here may assume Black: every query goes through
 // Me->GetTeam() and ASnorkelerGameMode::GetTeamPlayers().
 #pragma once

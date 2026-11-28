@@ -1,4 +1,4 @@
-// PoolSnorkeler - underwater-hockey puck.
+// Underwater Hockey - underwater-hockey puck.
 #pragma once
 
 #include "CoreMinimal.h"

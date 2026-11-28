@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mac_open_xcode.sh - generate the Xcode workspace for PoolSnorkeler and open it.
+# mac_open_xcode.sh - generate the Xcode workspace for Underwater Hockey (project PoolSnorkeler) and open it.
 #
 # You need this for exactly one thing: signing. Unreal drives the whole build from
 # Scripts/mac_build_ios.sh, but the Apple ID, the certificate and the provisioning profile live

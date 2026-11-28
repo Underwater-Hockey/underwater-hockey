@@ -1,4 +1,4 @@
-// PoolSnorkeler - goal trigger for the underwater-hockey court.
+// Underwater Hockey - goal trigger for the underwater-hockey court.
 #pragma once
 
 #include "CoreMinimal.h"

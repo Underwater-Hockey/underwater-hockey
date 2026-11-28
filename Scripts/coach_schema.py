@@ -298,7 +298,7 @@ def dump_schema(path=None):
     path = path or SCHEMA_PATH
     schema = json_schema('response')
     schema['$schema'] = 'http://json-schema.org/draft-07/schema#'
-    schema['title'] = 'PoolSnorkeler coach-mode play (docs/coach_mode.md Part 1)'
+    schema['title'] = 'Underwater Hockey coach-mode play (docs/coach_mode.md Part 1)'
     d = os.path.dirname(path)
     if d and not os.path.isdir(d):
         os.makedirs(d)

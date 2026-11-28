@@ -1,4 +1,4 @@
-// PoolSnorkeler - the underwater-signal setting (docs/signals.md): whether play is started and
+// Underwater Hockey - the underwater-signal setting (docs/signals.md): whether play is started and
 // stopped by the electronic underwater buzzer or by the deck referee striking the pipe.
 //
 // Persistence follows the same idiom as the venue and the language (SnorkelerVenue.h,

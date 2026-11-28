@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mac_build_ios.sh - build, package and install PoolSnorkeler for iPhone, on a Mac.
+# mac_build_ios.sh - build, package and install Underwater Hockey for iPhone, on a Mac.
 #
 #   ./Scripts/mac_build_ios.sh devices     list connected iPhones and their identifiers
 #   ./Scripts/mac_build_ios.sh dev         Development build (default) - a signed .app, the iteration build
@@ -374,7 +374,7 @@ cmd_install() {
             xcrun devicectl device install app --device "$udid" "$ipa" || die "Install failed.
     Run '$0 devices' and check the troubleshooting section of docs/ios_mac_deploy.md."
         fi
-        say "Installed. Launch PoolSnorkeler from the home screen."
+        say "Installed. Launch Underwater Hockey from the home screen."
         info "Four fingers on the screen opens the console in a Development build."
         return
     fi
@@ -389,7 +389,7 @@ cmd_install() {
     paired over the network rather than by cable (ios-deploy cannot install that way - use Xcode 15+
     so this script can use devicectl), or the provisioning profile does not list this device's UDID.
     Run '$0 devices' first."
-    say "Installed. Launch PoolSnorkeler from the home screen."
+    say "Installed. Launch Underwater Hockey from the home screen."
     info "Four fingers on the screen opens the console in a Development build."
 }
 

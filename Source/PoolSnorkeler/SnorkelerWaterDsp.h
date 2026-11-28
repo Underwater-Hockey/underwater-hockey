@@ -1,4 +1,4 @@
-// PoolSnorkeler - procedural water sound synthesis (the DSP half of USnorkelerWaterAudioComponent).
+// Underwater Hockey - procedural water sound synthesis (the DSP half of USnorkelerWaterAudioComponent).
 //
 // Everything here runs on the AUDIO RENDER THREAD, inside ISoundGenerator::OnGenerateAudio. It has
 // no UObject, no allocation after construction and no locks: the game thread talks to it only through

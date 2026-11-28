@@ -1,4 +1,4 @@
-// PoolSnorkeler - player controller that owns the on-screen touch controls (iPhone / iPad, and the
+// Underwater Hockey - player controller that owns the on-screen touch controls (iPhone / iPad, and the
 // Windows editor with snorkeler.TouchControls 1).
 //
 // Why a controller and not the pawn: touches are a *screen* concern, they outlive any one pawn, and

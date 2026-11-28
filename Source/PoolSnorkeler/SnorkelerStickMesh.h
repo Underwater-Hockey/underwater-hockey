@@ -1,4 +1,4 @@
-// PoolSnorkeler - the pusher mesh: one smooth plate whose outline is traced from a reference render
+// Underwater Hockey - the pusher mesh: one smooth plate whose outline is traced from a reference render
 // of an underwater-hockey stick (the app icon uses the same trace), generated at runtime (no .uasset).
 // The functions keep their original MK1 names.
 #pragma once

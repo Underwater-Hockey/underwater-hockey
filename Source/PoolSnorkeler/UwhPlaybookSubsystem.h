@@ -1,4 +1,4 @@
-// PoolSnorkeler - the coach-mode play runtime (docs/coach_mode.md "Part 1 runtime"): one loaded
+// Underwater Hockey - the coach-mode play runtime (docs/coach_mode.md "Part 1 runtime"): one loaded
 // play per team, the phase state machine, the play clock, edge-triggered events, expectation
 // scoring, the formation override, and the per-bot "what does the play want me to do this tick".
 //

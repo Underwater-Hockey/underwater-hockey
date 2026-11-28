@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  PoolSnorkeler setup for Linux / macOS: compile -> build level -> open editor
+#  Underwater Hockey setup for Linux / macOS: compile -> build level -> open editor
 #  The Linux/macOS counterpart of setup.bat, which stays the Windows entry point.
 #  Safe to re-run.
 #

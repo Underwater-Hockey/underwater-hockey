@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repository hygiene checks for PoolSnorkeler. Plain CPython, no Unreal needed.
+"""Repository hygiene checks for Underwater Hockey. Plain CPython, no Unreal needed.
 
     python3 Scripts/check_repo.py
 

@@ -1,4 +1,4 @@
-// PoolSnorkeler - headless simulation harness. See SimHarness.h and docs/sim_harness.md.
+// Underwater Hockey - headless simulation harness. See SimHarness.h and docs/sim_harness.md.
 //
 // Two halves share this file: USimScenarioLibrary (build a scenario, write a sample row - static,
 // so PIE Python and the headless process run the same code) and USimHarnessSubsystem (the batch

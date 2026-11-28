@@ -3,7 +3,7 @@
 #   Scripts/sync_labels.sh [owner/repo]
 # Needs the gh CLI, logged in with write access. Never deletes labels.
 set -euo pipefail
-repo="${1:-Underwater-Hockey/PoolSnorkeler}"
+repo="${1:-Underwater-Hockey/underwater-hockey}"
 cd "$(git rev-parse --show-toplevel)"
 python3 - .github/labels.yml <<'PY' | while IFS=$'\t' read -r name color desc; do
 import re, sys

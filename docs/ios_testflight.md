@@ -1,4 +1,4 @@
-# Shipping PoolSnorkeler to iOS / TestFlight
+# Shipping Underwater Hockey to iOS / TestFlight
 
 An honest assessment of what it takes to get this UE 5.8.2 C++ project onto an iPhone via
 TestFlight. Written against the code as it stands (`Source/PoolSnorkeler/*`, 13,974 lines across
@@ -465,10 +465,10 @@ Set these before anything else. They land in `Config/DefaultEngine.ini` (or bett
 `Config/IOS/IOSEngine.ini`) under `[/Script/IOSRuntimeSettings.IOSRuntimeSettings]`.
 
 **Bundle Information**
-- `Bundle Identifier` → **`com.example.poolsnorkeler`**
-  (from `DefaultGame.ini`: `CompanyName`, `ProjectName=PoolSnorkeler`). It must match
+- `Bundle Identifier` → **`com.underwaterhockey.underwaterhockey`**
+  (set explicitly; the default would be built from `CompanyName` and `ProjectName=PoolSnorkeler`). It must match
   the App ID you register in the Apple Developer portal, exactly, forever.
-- `Bundle Display Name` → `Pool Snorkeler` (this is the home-screen label; ≤12 chars ideally)
+- `Bundle Display Name` → `Underwater Hockey` (this is the home-screen label; ≤12 chars ideally)
 - `Bundle Name` → `PoolSnorkeler`
 - `Version Info` → `0.1.0`
 
@@ -502,7 +502,7 @@ Set these before anything else. They land in `Config/DefaultEngine.ini` (or bett
 
 1. Xcode → **Settings → Accounts → Add (+)** → your Apple Developer account.
 2. developer.apple.com → **Certificates, Identifiers & Profiles → Identifiers → Register an App ID**
-   → **App IDs** → **App** → Description `PoolSnorkeler`, Bundle ID **`com.example.poolsnorkeler`**
+   → **App IDs** → **App** → Description `Underwater Hockey`, Bundle ID **`com.underwaterhockey.underwaterhockey`**
    (explicit, not wildcard — TestFlight requires application identifiers in the provisioning profile).
 3. **Certificates → Create a Certificate:**
    - `iOS App Development` — for on-device testing

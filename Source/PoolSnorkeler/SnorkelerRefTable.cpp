@@ -1,4 +1,4 @@
-// PoolSnorkeler - the referees' table, its scoreboard and the two table officials.
+// Underwater Hockey - the referees' table, its scoreboard and the two table officials.
 // See SnorkelerRefTable.h and docs/ref_table.md.
 //
 // NOTE on unity builds: every file-local helper here carries a "SnkRefTable" prefix, because UBT

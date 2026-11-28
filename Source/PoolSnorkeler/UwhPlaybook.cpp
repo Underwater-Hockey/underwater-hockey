@@ -1,4 +1,4 @@
-// PoolSnorkeler - coach-mode play data model: the pitch frame, point resolution, the verb and
+// Underwater Hockey - coach-mode play data model: the pitch frame, point resolution, the verb and
 // sensor vocabulary, the JSON loader, the validator, the vocabulary dump and the run-spec builder.
 // See UwhPlaybook.h and docs/coach_mode.md "Part 1: the play format".
 //

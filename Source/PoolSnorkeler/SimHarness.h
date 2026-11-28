@@ -1,4 +1,4 @@
-// PoolSnorkeler - headless simulation harness: scenario setup, the sample-row writer and the batch
+// Underwater Hockey - headless simulation harness: scenario setup, the sample-row writer and the batch
 // runner that drives a `-game -nullrhi` process from a batch spec. Design contract (spec / row /
 // output formats, shared with the Python side): docs/sim_harness.md.
 #pragma once

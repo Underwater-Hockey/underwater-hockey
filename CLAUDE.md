@@ -1,4 +1,4 @@
-# PoolSnorkeler — project notes for Claude Code
+# Underwater Hockey — project notes for Claude Code
 
 @AGENTS.md
 
