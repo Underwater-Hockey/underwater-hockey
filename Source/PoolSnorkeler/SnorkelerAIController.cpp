@@ -2944,6 +2944,7 @@ void ASnorkelerAIController::SwimToSupport(ASnorkelerCharacter* Me, USnorkelerMo
 void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
 	bool bAttemptSteal, EUwhContainSide Contain)
 {
+	bPressHolding = false;   // set again below only by the close press hold
 	if (!Me) { return; }
 
 	const FVector MyLoc = Me->GetActorLocation();
@@ -2999,6 +3000,7 @@ void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMoveme
 		// A puck that is moving away is never "close enough to hold": keep pushing (and sprint
 		// when it is pulling away), otherwise the carrier simply swims out of the hold.
 		const bool bPuckMoving = PuckSpeed > 30.f;
+		bPressHolding = !(TDist > StealHoldDistance || bPuckMoving);
 		if (TDist > StealHoldDistance || bPuckMoving)
 		{
 			const float Scale = bPuckMoving ? 1.f : FMath::Clamp(TDist / 150.f, 0.35f, 1.f);
@@ -3738,17 +3740,18 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			// force. Clearing it here would float a bot off the bottom every time it hesitated.
 			SetVertical(MC, bHeldDescend, bHeldAscend);
 			MC->bSprinting = false;
-			// A bot parked on its slot is still holding station while it hesitates. Events can keep
-			// re-arming the delay, so without this the watchdog could lift it off the tile mid-hold
-			// (see SwimToSupport). A bot that is away from its slot stays under the watchdog.
-			// The same holds for a coach-mode Static side, which is parked in the Scripted state.
-			const bool bOnSlot = State == EUwhAiState::Position && bHasSlot
-				&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance);
-			const bool bStaticHold = State == EUwhAiState::Scripted && TeamMode == EUwhOpponentMode::Static;
-			if (bOnSlot || bStaticHold)
-			{
-				StuckTimer = 0.f;
-			}
+		}
+		// A bot parked on its slot, holding a press, or on a coach-mode Static side is still holding
+		// station while it hesitates. Events can keep re-arming the delay, so without this the
+		// watchdog could lift it off the tile mid-hold (see SwimToSupport). A bot away from its slot,
+		// or a presser that was still closing in, stays under the watchdog.
+		const bool bOnSlot = State == EUwhAiState::Position && bHasSlot
+			&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance);
+		const bool bStaticHold = State == EUwhAiState::Scripted && TeamMode == EUwhOpponentMode::Static;
+		const bool bPressHold = State == EUwhAiState::Steal && bPressHolding;
+		if (bOnSlot || bStaticHold || bPressHold)
+		{
+			StuckTimer = 0.f;
 		}
 		return;
 	}
