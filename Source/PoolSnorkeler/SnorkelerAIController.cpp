@@ -2924,6 +2924,11 @@ void ASnorkelerAIController::SwimToSupport(ASnorkelerCharacter* Me, USnorkelerMo
 	if (D <= FMath::Max(1.f, SlotHoldDistance))
 	{
 		HoldStation(Me, MC, FaceTarget);
+		// Parked on the slot is deliberate stillness, not "stuck". The watchdog in Tick counts any
+		// underwater swimmer under StuckSpeed, so without this a bot holding its slot on the bottom
+		// was lifted off the tile for UnstickRiseSeconds every StuckSeconds. (The coach-mode arrive
+		// and the scripted hold verbs already reset it the same way.)
+		StuckTimer = 0.f;
 		return;
 	}
 
@@ -3001,7 +3006,9 @@ void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMoveme
 		}
 		else
 		{
-			// Close enough: hold still (no input) but keep the nose on the puck.
+			// Close enough: hold still (no input) but keep the nose on the puck. A deliberate hold, so
+			// the stuck watchdog must not lift the presser off the bottom (see SwimToSupport).
+			StuckTimer = 0.f;
 			FVector Aim = PuckLoc - MyLoc;
 			Aim.Z = 0.f;
 			if (!Aim.IsNearlyZero())
@@ -3769,6 +3776,9 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 				SetSubState(TEXT("static"));   // a team-mode hold, not a play rule: the rows show "static"
 				HoldStation(Me, MC, bTickHasPuck ? TickPuckLoc : MyLoc);
 				SetVertical(MC, bDownNow, !bDownNow);
+				// Holding still is the whole point: without this the stuck watchdog lifted a Static
+				// side off the bottom every StuckSeconds, and the Recover state then swam it at the puck.
+				StuckTimer = 0.f;
 				return;
 			}
 		}

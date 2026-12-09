@@ -23,7 +23,7 @@ Evaluated top-down every tick; the first match wins.
 |---|-------|--------------|------------------------------|
 | — | *(reaction gate)* | a reaction delay is still running and the lungs are not the problem | `reacting` |
 | 1 | `BreatheUp` | breath is low, **or** an early top-up is allowed by the team rule | `handoff`, `parting-shot`, `forced-dump`, `holding`, `recovering`, `waiting-Ndown` |
-| 2 | `Recover` | stuck: under `StuckSpeed` for `StuckSeconds` off the surface | — |
+| 2 | `Recover` | stuck: under `StuckSpeed` for `StuckSeconds` off the surface (holding a slot or a press hold does not count) | — |
 | 3 | `AttackGoal` | I carry the puck | `clear`, `pressing`, `break±35/70/110`, `shield180`, `handoff` |
 | 4 | `Steal` | an **opponent** carries it **and I am one of the `PressCount` nearest** | `press`, `blade` |
 | 5 | `ChasePuck` | it is loose **and I hold the claim** (or I am the second man in) | `claim`, `double`, `receive` |
