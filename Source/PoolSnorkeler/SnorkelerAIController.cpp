@@ -3738,6 +3738,14 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			// force. Clearing it here would float a bot off the bottom every time it hesitated.
 			SetVertical(MC, bHeldDescend, bHeldAscend);
 			MC->bSprinting = false;
+			// A bot parked on its slot is still holding station while it hesitates. Events can keep
+			// re-arming the delay, so without this the watchdog could lift it off the tile mid-hold
+			// (see SwimToSupport). A bot that is away from its slot stays under the watchdog.
+			if (State == EUwhAiState::Position && bHasSlot
+				&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance))
+			{
+				StuckTimer = 0.f;
+			}
 		}
 		return;
 	}
