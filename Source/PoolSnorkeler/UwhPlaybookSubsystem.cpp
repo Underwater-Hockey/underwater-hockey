@@ -26,6 +26,7 @@
 #include "SnorkelerGameMode.h"
 #include "SnorkelerMovementComponent.h"
 #include "SnorkelerPlayerController.h"
+#include "SnorkelerPlayerProfile.h"
 #include "UwhPlayExpr.h"
 #include "UwhPlaybook.h"
 
@@ -2909,8 +2910,11 @@ namespace
 		{
 			UUwhPlaybookSubsystem* Sub = UwhPlaybookFor(World);
 			if (!Sub) { return; }
-			if (Args.Num() < 1) { Sub->UnloadAll(); return; }
-			Sub->UnloadPlay(UwhPlaybookTeamArg(Args, 0));
+			if (Args.Num() < 1) { Sub->UnloadAll(); }
+			else { Sub->UnloadPlay(UwhPlaybookTeamArg(Args, 0)); }
+			// With nothing loaded the player's own GAME SPEED owns the dilation again (it was held off while a
+			// play ran). Not inside UnloadPlay itself: scenario staging unloads and reloads mid-Restart.
+			if (!Sub->HasPlay(EUwhTeam::White) && !Sub->HasPlay(EUwhTeam::Black)) { USnorkelerPlayerProfile::ApplyGameSpeed(World); }
 		}));
 
 	FAutoConsoleCommandWithWorldAndArgs GUwhCoachRun(
@@ -3261,7 +3265,12 @@ FString UUwhPlaybookLibrary::LoadPlayFile(UObject* WorldContextObject, const FSt
 
 void UUwhPlaybookLibrary::UnloadPlays(UObject* WorldContextObject)
 {
-	if (UUwhPlaybookSubsystem* Sub = UwhPlaybookSubsystemOf(WorldContextObject)) { Sub->UnloadAll(); }
+	if (UUwhPlaybookSubsystem* Sub = UwhPlaybookSubsystemOf(WorldContextObject))
+	{
+		Sub->UnloadAll();
+		// Same as Coach.Unload: the player's GAME SPEED applies again once no play is loaded.
+		USnorkelerPlayerProfile::ApplyGameSpeed(WorldContextObject);
+	}
 }
 
 void UUwhPlaybookLibrary::StartPlays(UObject* WorldContextObject)

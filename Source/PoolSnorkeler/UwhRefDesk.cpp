@@ -100,7 +100,12 @@ void FUwhRefDesk::Init()
 			const bool bMoved = IFileManager::Get().Move(*AsidePath, *TourneyPath);
 			UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not read %s: %s - %s %s"), *TourneyPath, *ToF(Error),
 				bMoved ? TEXT("kept it as") : TEXT("could not move it to"), *AsidePath);
-			ShowBanner(TEXT("COULD NOT READ the tournament file - it was kept aside, starting a new one"), RefDeskWarnColor, 8.f, true);
+			// If it could not be moved, the original is still the only copy: leave it untouched for this session.
+			bTournamentSaveBlocked = !bMoved;
+			ShowBanner(bMoved
+				? TEXT("COULD NOT READ the tournament file - it was kept aside, starting a new one")
+				: TEXT("COULD NOT READ the tournament file - it is left as it was and nothing will be saved over it"),
+				RefDeskWarnColor, 8.f, true);
 		}
 	}
 	else
@@ -180,6 +185,11 @@ FString FUwhRefDesk::ReportFilePath(const FString& MatchId, const TCHAR* Extensi
 void FUwhRefDesk::SaveTournament()
 {
 	const FString Path = SaveDir / TEXT("tournament.uwhref");
+	if (bTournamentSaveBlocked)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] not saving %s: it could not be read and could not be kept aside"), *Path);
+		return;
+	}
 	if (!FFileHelper::SaveStringToFile(ToF(Tourney.Serialize()), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not write %s"), *Path);

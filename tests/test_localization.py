@@ -39,7 +39,12 @@ def problems(rows):
 
 def main():
     with open(SOURCE, encoding="utf-8") as handle:
-        rows = load_rows(handle.read())
+        text = handle.read()
+    rows = load_rows(text)
+    # Every invocation in the table must parse; a row written in a form the pattern does not read (a
+    # comment between strings, say) would otherwise drop out of the check silently.
+    invocations = len(re.findall(r"^\s*SNORKELER_TEXT_ROW\(", text, re.MULTILINE))
+    assert len(rows) == invocations, f"parsed {len(rows)} of {invocations} SNORKELER_TEXT_ROW rows; make the unread ones plain strings"
     assert len(rows) > 100, f"parsed only {len(rows)} rows; did the table's macro change?"
     # The checker itself must catch a dropped placeholder.
     broken = [("Fake", ["{0} m"] + ["{0} m"] * 8 + ["m"])]

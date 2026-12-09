@@ -253,6 +253,8 @@ private:
 	bool bHasMatch = false;
 	/** The finished match has been written to its fixture and its report files. */
 	bool bMatchFiled = false;
+	/** tournament.uwhref could not be read AND could not be moved aside: never write over it this session. */
+	bool bTournamentSaveBlocked = false;
 
 	FString SaveDir;
 	int64 LastUtcMs = 0;
