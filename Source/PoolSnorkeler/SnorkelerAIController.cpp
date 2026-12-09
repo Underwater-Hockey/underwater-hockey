@@ -2924,6 +2924,11 @@ void ASnorkelerAIController::SwimToSupport(ASnorkelerCharacter* Me, USnorkelerMo
 	if (D <= FMath::Max(1.f, SlotHoldDistance))
 	{
 		HoldStation(Me, MC, FaceTarget);
+		// Parked on the slot is deliberate stillness, not "stuck". The watchdog in Tick counts any
+		// underwater swimmer under StuckSpeed, so without this a bot holding its slot on the bottom
+		// was lifted off the tile for UnstickRiseSeconds every StuckSeconds. (The coach-mode arrive
+		// and the scripted hold verbs already reset it the same way.)
+		StuckTimer = 0.f;
 		return;
 	}
 
@@ -2939,6 +2944,7 @@ void ASnorkelerAIController::SwimToSupport(ASnorkelerCharacter* Me, USnorkelerMo
 void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMovementComponent* MC,
 	bool bAttemptSteal, EUwhContainSide Contain)
 {
+	bPressHolding = false;   // set again below only by the close press hold
 	if (!Me) { return; }
 
 	const FVector MyLoc = Me->GetActorLocation();
@@ -2994,6 +3000,7 @@ void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMoveme
 		// A puck that is moving away is never "close enough to hold": keep pushing (and sprint
 		// when it is pulling away), otherwise the carrier simply swims out of the hold.
 		const bool bPuckMoving = PuckSpeed > 30.f;
+		bPressHolding = !(TDist > StealHoldDistance || bPuckMoving);
 		if (TDist > StealHoldDistance || bPuckMoving)
 		{
 			const float Scale = bPuckMoving ? 1.f : FMath::Clamp(TDist / 150.f, 0.35f, 1.f);
@@ -3001,7 +3008,12 @@ void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMoveme
 		}
 		else
 		{
-			// Close enough: hold still (no input) but keep the nose on the puck.
+			// Close enough: hold still (no input) but keep the nose on the puck. A deliberate hold, so
+			// the stuck watchdog must not lift the presser off the bottom (see SwimToSupport).
+			StuckTimer = 0.f;
+			// Nothing to replay during a reaction delay: forget the approach steer.
+			bHasHeldSteer = false;
+			bHeldSprint = false;
 			FVector Aim = PuckLoc - MyLoc;
 			Aim.Z = 0.f;
 			if (!Aim.IsNearlyZero())
@@ -3690,10 +3702,14 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 					*NameOf(Me), TeammatesDown, EffectiveDesiredDown);
 			}
 		}
-		else if (bBreathRecovering && TeammatesDown < EffectiveDesiredDown
+		else if (bBreathRecovering && TeammatesDown < FMath::Min(EffectiveDesiredDown, TeamSize - 1)
 			&& BreathFrac >= EarlyDiveBreathFraction)
 		{
-			// The bottom is short of bodies: cut the recovery short and go back down early.
+			// The bottom is short of bodies: cut the recovery short and go back down early. "Short"
+			// is measured against what the rest of the team can actually field: EffectiveDesiredDown
+			// never drops below DesiredDown (2), so a lone bot (1v1) has no teammate who could ever be
+			// down and used to count as short for ever, cutting every recovery at
+			// EarlyDiveBreathFraction instead of RecoverBreathFraction (docs/ai_tactics.md E).
 			bBreathRecovering = false;
 			bLoggedStayDown = false;
 		}
@@ -3727,6 +3743,18 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			// force. Clearing it here would float a bot off the bottom every time it hesitated.
 			SetVertical(MC, bHeldDescend, bHeldAscend);
 			MC->bSprinting = false;
+		}
+		// A bot parked on its slot, holding a press, or on a coach-mode Static side is still holding
+		// station while it hesitates. Events can keep re-arming the delay, so without this the
+		// watchdog could lift it off the tile mid-hold (see SwimToSupport). A bot away from its slot,
+		// or a presser that was still closing in, stays under the watchdog.
+		const bool bOnSlot = State == EUwhAiState::Position && bHasSlot
+			&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance);
+		const bool bStaticHold = State == EUwhAiState::Scripted && TeamMode == EUwhOpponentMode::Static;
+		const bool bPressHold = State == EUwhAiState::Steal && bPressHolding;
+		if (bOnSlot || bStaticHold || bPressHold)
+		{
+			StuckTimer = 0.f;
 		}
 		return;
 	}
@@ -3769,6 +3797,9 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 				SetSubState(TEXT("static"));   // a team-mode hold, not a play rule: the rows show "static"
 				HoldStation(Me, MC, bTickHasPuck ? TickPuckLoc : MyLoc);
 				SetVertical(MC, bDownNow, !bDownNow);
+				// Holding still is the whole point: without this the stuck watchdog lifted a Static
+				// side off the bottom every StuckSeconds, and the Recover state then swam it at the puck.
+				StuckTimer = 0.f;
 				return;
 			}
 		}
