@@ -1324,6 +1324,8 @@ void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
 			}
 			Possess(Swimmer);
 			SetViewTargetWithBlend(Swimmer, 0.f);
+			// The view is the swimmer's again, so are its ears (muted while parked, below).
+			Swimmer->SetAmbienceMuted(false);
 			UE_LOG(LogSnorkeler, Log, TEXT("[Coach] camera off - back on the swimmer%s."),
 				bPlayLoaded ? TEXT(" (still parked as a spectator while a play is loaded)") : TEXT(""));
 		}
@@ -1375,6 +1377,9 @@ void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
 			Swimmer->bSpectator = true;
 			Swimmer->SetActorHiddenInGame(true);
 			Swimmer->SetActorEnableCollision(false);
+			// And out of earshot: the parked swimmer's own water voice and beds follow ITS state (surface
+			// slosh, snorkel breathing) and would play over the overhead view, as the camera rig mutes them.
+			Swimmer->SetAmbienceMuted(true);
 		}
 	}
 
@@ -1477,7 +1482,13 @@ void ASnorkelerPlayerController::InjectCoachTouchInput(ACoachCameraPawn* Cam, fl
 		}
 
 		Point.Previous = Point.Current;
+		Point.bInjected = true;
 	}
+
+	// Same bookkeeping as the swimmer path: OnTouchEnd holds back a button finger that has not been
+	// injected yet (bReleasePending), and only this loop lets it go. This path never set bInjected, so
+	// EVERY tap on the coach row left a pending point behind for good and that button stayed lit.
+	Touches.RemoveAll([](const FSnorkelerTouchPoint& Point) { return Point.bReleasePending; });
 }
 
 // ---------------------------------------------------------------------------

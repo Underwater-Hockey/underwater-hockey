@@ -164,7 +164,14 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 	// Mouse look with the swimmer's inverted Y, so pushing the mouse forward tilts the camera up
 	// exactly as it makes the swimmer look up.
 	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigLookAction, EKeys::Mouse2D); M.Modifiers.Add(MakeNegate(false, true, false)); }
-	{ RigMappingContext->MapKey(RigLookAction, EKeys::Gamepad_Right2D); }
+	// Right stick: same sense as the mouse (stick up tilts up) and a rate, not a per-frame delta, so the
+	// pan speed no longer doubles at 120 Hz. x 60 keeps the old 60 Hz speed (the swimmer does the same).
+	{
+		FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigLookAction, EKeys::Gamepad_Right2D);
+		M.Modifiers.Add(MakeNegate(false, true, false));
+		M.Modifiers.Add(NewObject<UInputModifierScaleByDeltaTime>(this));
+		M.Modifiers.Add(MakeScale(60.f));
+	}
 
 	// Zoom rate: E / right trigger in, Q / left trigger out; the wheel is a per-notch delta (see
 	// WheelZoomScale). The triggers are analog keys, so half a pull is half the rate.
