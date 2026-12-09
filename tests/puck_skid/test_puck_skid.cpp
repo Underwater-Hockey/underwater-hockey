@@ -70,6 +70,21 @@ int main()
 			Prev = D;
 		}
 	}
+	// The touchdown speed is the drag curve's own end speed, never raised to a floor: a soft flick
+	// (40% power from a standstill: 61 cm over 0.70 s) lands at ~27 cm/s and skids at that speed.
+	{
+		const float Drag = 2.f;
+		const float Full = UwhFlickTouchdownSpeed(152.5f, 1.1f, Drag);
+		const float Soft = UwhFlickTouchdownSpeed(61.f, 1.1f * std::sqrt(0.4f), Drag);
+		Check(Full > 40.f && Full < 50.f, "full-power touchdown speed out of the expected range", Full);
+		Check(Soft < 40.f && Soft > 20.f, "soft flick touchdown speed was floored", Soft);
+		const FUwhPuckSkid S = UwhComputePuckSkid(Soft, MaxDistance, MaxSeconds);
+		Check(S.Speed <= Soft + 1e-3f, "soft flick speeds up at touchdown", Soft);
+		// No drag: straight-line flight lands at the mean speed.
+		Check(std::fabs(UwhFlickTouchdownSpeed(100.f, 1.f, 0.f) - 100.f) < 1e-3f, "zero-drag touchdown speed", 100.f);
+		Check(UwhFlickTouchdownSpeed(-5.f, 1.f, Drag) == 0.f, "negative range gives a speed", -5.f);
+	}
+
 	// Degenerate input: nothing to skid.
 	Check(UwhComputePuckSkid(0.f, MaxDistance, MaxSeconds).Distance == 0.f, "zero speed skids", 0.f);
 	Check(UwhComputePuckSkid(50.f, 0.f, MaxSeconds).Distance == 0.f, "zero distance skids", 50.f);

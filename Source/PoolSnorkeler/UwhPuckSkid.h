@@ -19,6 +19,15 @@ struct FUwhPuckSkid
 	float Distance = 0.f;
 };
 
+/** Speed (cm/s) at which a flick of Range cm over Duration s touches down: the end slope of the
+    water-drag curve Along(U) = (1 - e^-kU) / (1 - e^-k), i.e. Range * k e^-k / (1 - e^-k) / Duration
+    (Range / Duration for k ~ 0). Not clamped, so a soft flick keeps its real, slow touchdown. */
+inline float UwhFlickTouchdownSpeed(float Range, float Duration, float Drag)
+{
+	const float Rate = (Drag < 0.01f) ? 1.f : Drag * std::exp(-Drag) / (1.f - std::exp(-Drag));
+	return std::max(0.f, Range) * Rate / std::max(0.05f, Duration);
+}
+
 /** The skid for a puck that touched down at LandSpeed. It carries on at that speed and decelerates
     to stop after MaxDistance, or sooner: never later than MaxSeconds and never with less than
     MinDecel. A slow touchdown therefore skids LESS far than MaxDistance; it is never sped up to make

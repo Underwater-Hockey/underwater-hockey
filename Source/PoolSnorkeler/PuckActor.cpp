@@ -52,13 +52,6 @@ namespace
 		return (1.f - FMath::Exp(-Drag * T)) / (1.f - FMath::Exp(-Drag));
 	}
 
-	/** d(Along)/dU at touchdown, for the landing speed. */
-	float SnorkelerPuckFlickAlongRateAtEnd(float Drag)
-	{
-		if (Drag < 0.01f) { return 1.f; }
-		return Drag * FMath::Exp(-Drag) / (1.f - FMath::Exp(-Drag));
-	}
-
 	/** Share of the apex height at normalised flight time U: an ease-out climb to the apex over
 	    ApexFrac, then a glide that turns into a sink, 1 - s^SinkExp, back down to the tile. */
 	float SnorkelerPuckFlickHeight(float U, float ApexFrac, float SinkExp)
@@ -77,9 +70,8 @@ namespace
 	    own touchdown speed and stops within SlideDistance cm and SlideSeconds s (UwhPuckSkid.h). */
 	FUwhPuckSkid SnorkelerPuckLandingSkid(float Range, float Duration, float Drag, float SlideDistance, float SlideSeconds)
 	{
-		const float LandSpeed = FMath::Clamp(
-			Range * SnorkelerPuckFlickAlongRateAtEnd(Drag) / FMath::Max(0.05f, Duration), 40.f, 250.f);
-		return UwhComputePuckSkid(LandSpeed, FMath::Max(0.f, SlideDistance), SlideSeconds);
+		// Unclamped: a 40 cm/s floor used to speed a soft flick (~27 cm/s at 40% power) up at touchdown.
+		return UwhComputePuckSkid(UwhFlickTouchdownSpeed(Range, Duration, Drag), FMath::Max(0.f, SlideDistance), SlideSeconds);
 	}
 }
 
