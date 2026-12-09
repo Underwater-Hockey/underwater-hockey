@@ -182,18 +182,22 @@ FString FUwhRefDesk::ReportFilePath(const FString& MatchId, const TCHAR* Extensi
 	return SaveDir / TEXT("reports") / (MatchId + Extension);
 }
 
-void FUwhRefDesk::SaveTournament()
+bool FUwhRefDesk::SaveTournament()
 {
 	const FString Path = SaveDir / TEXT("tournament.uwhref");
 	if (bTournamentSaveBlocked)
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] not saving %s: it could not be read and could not be kept aside"), *Path);
-		return;
+		ShowBanner(TEXT("TOURNAMENT NOT SAVED - its file could not be read; keep a paper sheet"), RefDeskEndColor, 6.f, true);
+		return false;
 	}
 	if (!FFileHelper::SaveStringToFile(ToF(Tourney.Serialize()), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not write %s"), *Path);
+		ShowBanner(TEXT("COULD NOT SAVE the tournament file - keep a paper sheet"), RefDeskEndColor, 6.f, true);
+		return false;
 	}
+	return true;
 }
 
 void FUwhRefDesk::SaveMatch()
@@ -848,9 +852,10 @@ void FUwhRefDesk::SaveFixtureFromDraft()
 	Target->Label = Draft.Label.IsEmpty() ? ToStd(WhiteName + TEXT(" v ") + BlackName) : ToStd(Draft.Label);
 	Target->Time = ToStd(Draft.Time);
 	Target->Knockout = Draft.bKnockout;
-	SaveTournament();
+	const bool bSaved = SaveTournament();
 	Screen = EUwhDeskScreen::Home;
-	ShowBanner(FString::Printf(TEXT("Fixture saved: %s"), *ToF(Target->Label)), RefDeskInfoColor, 3.f);
+	// A failed save has already put up its own critical banner; "saved" would be untrue.
+	if (bSaved) { ShowBanner(FString::Printf(TEXT("Fixture saved: %s"), *ToF(Target->Label)), RefDeskInfoColor, 3.f); }
 }
 
 void FUwhRefDesk::ReturnHome()

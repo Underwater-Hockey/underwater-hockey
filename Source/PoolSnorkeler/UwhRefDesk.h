@@ -215,7 +215,8 @@ public:
 	void RequestDeleteTeam(int32 TeamIndex);
 	void EditRosterName(int32 TeamIndex, int32 Cap);
 	void RequestDeleteFixture(int32 FixtureIndex);
-	void SaveTournament();
+	/** False when nothing was written (blocked, or the write failed); a critical banner says so. */
+	bool SaveTournament();
 	void ApplyRulesPreset(int32 PresetIndex);
 	void ToggleHaptics();
 	void ToggleFlash();

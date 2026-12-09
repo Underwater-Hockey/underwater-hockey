@@ -1088,6 +1088,10 @@ bool UUwhPlaybookSubsystem::LoadPlay(EUwhTeam Team, const FString& Json, FString
 		S.Play.Expect.Num(), (S.Play.Expect.Num() == 1) ? TEXT("") : TEXT("s"));
 
 	BindWorldDelegates();
+	// A loaded play owns the world's dilation from here on (USnorkelerPlayerProfile::ApplyGameSpeed holds off
+	// while one is loaded), so hand it over now: the world runs at the play speed the coach row shows, on
+	// every load path, not only the menu's.
+	SetPlaySpeed(PlaySpeed);
 	return true;
 }
 
