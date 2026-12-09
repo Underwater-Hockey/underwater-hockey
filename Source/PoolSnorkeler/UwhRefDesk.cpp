@@ -93,7 +93,19 @@ void FUwhRefDesk::Init()
 		}
 		else
 		{
-			UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not read %s: %s"), *TourneyPath, *ToF(Error));
+			// Set the unreadable file aside before anything saves over it: the desk starts on an empty
+			// tournament and Shutdown / SaveMatch write tournament.uwhref unconditionally, which used to
+			// wipe every team, fixture and result in it for good.
+			const FString AsidePath = TourneyPath + TEXT(".unreadable-") + FDateTime::UtcNow().ToString();
+			const bool bMoved = IFileManager::Get().Move(*AsidePath, *TourneyPath);
+			UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not read %s: %s - %s %s"), *TourneyPath, *ToF(Error),
+				bMoved ? TEXT("kept it as") : TEXT("could not move it to"), *AsidePath);
+			// If it could not be moved, the original is still the only copy: leave it untouched for this session.
+			bTournamentSaveBlocked = !bMoved;
+			ShowBanner(bMoved
+				? TEXT("COULD NOT READ the tournament file - it was kept aside, starting a new one")
+				: TEXT("COULD NOT READ the tournament file - it is left as it was and nothing will be saved over it"),
+				RefDeskWarnColor, 8.f, true);
 		}
 	}
 	else
@@ -170,13 +182,22 @@ FString FUwhRefDesk::ReportFilePath(const FString& MatchId, const TCHAR* Extensi
 	return SaveDir / TEXT("reports") / (MatchId + Extension);
 }
 
-void FUwhRefDesk::SaveTournament()
+bool FUwhRefDesk::SaveTournament()
 {
 	const FString Path = SaveDir / TEXT("tournament.uwhref");
+	if (bTournamentSaveBlocked)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] not saving %s: it could not be read and could not be kept aside"), *Path);
+		ShowBanner(TEXT("TOURNAMENT NOT SAVED - its file could not be read; keep a paper sheet"), RefDeskEndColor, 6.f, true);
+		return false;
+	}
 	if (!FFileHelper::SaveStringToFile(ToF(Tourney.Serialize()), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not write %s"), *Path);
+		ShowBanner(TEXT("COULD NOT SAVE the tournament file - keep a paper sheet"), RefDeskEndColor, 6.f, true);
+		return false;
 	}
+	return true;
 }
 
 void FUwhRefDesk::SaveMatch()
@@ -831,9 +852,10 @@ void FUwhRefDesk::SaveFixtureFromDraft()
 	Target->Label = Draft.Label.IsEmpty() ? ToStd(WhiteName + TEXT(" v ") + BlackName) : ToStd(Draft.Label);
 	Target->Time = ToStd(Draft.Time);
 	Target->Knockout = Draft.bKnockout;
-	SaveTournament();
+	const bool bSaved = SaveTournament();
 	Screen = EUwhDeskScreen::Home;
-	ShowBanner(FString::Printf(TEXT("Fixture saved: %s"), *ToF(Target->Label)), RefDeskInfoColor, 3.f);
+	// A failed save has already put up its own critical banner; "saved" would be untrue.
+	if (bSaved) { ShowBanner(FString::Printf(TEXT("Fixture saved: %s"), *ToF(Target->Label)), RefDeskInfoColor, 3.f); }
 }
 
 void FUwhRefDesk::ReturnHome()

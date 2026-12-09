@@ -107,6 +107,11 @@ namespace
 	/** MenuSliderPointer / HandleMenuPress pointer id of the mouse (finger indices are 0 and up). */
 	constexpr int32 SnorkelerMenuMousePointer = -2;
 
+	/** A touch and a mouse press on the menu this close together are one click seen twice (mouse-as-touch;
+	    both halves land in the same input pass). Short, so a deliberate second click (END GAME's
+	    confirmation) is never mistaken for the echo of the first. */
+	constexpr double SnorkelerMenuDuplicatePressSeconds = 0.15;
+
 	/** The value a slider item takes at viewport X, clamped to its track. */
 	float SnorkelerMenuSliderValueAt(const FSnorkelerMenuItem& Item, double ScreenX)
 	{
@@ -638,6 +643,14 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 	// The setup menu takes every press while it is open; nothing reaches the controls underneath.
 	if (MenuState.bOpen)
 	{
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastMenuMousePressSeconds < SnorkelerMenuDuplicatePressSeconds)
+		{
+			// The mouse half of a mouse-as-touch click already pressed this item; the pair is used up.
+			LastMenuMousePressSeconds = -1.0;
+			return;
+		}
+		LastMenuTouchPressSeconds = Now;
 		HandleMenuPress(TouchToViewport(Location), static_cast<int32>(FingerIndex));
 		return;
 	}
@@ -699,6 +712,9 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		// MENU is an action, not a held control: open the menu and track nothing.
 		if (HitButton->Button == ESnorkelerTouchButton::Menu)
 		{
+			// Counts as a menu press, so the mouse half of a mouse-as-touch click cannot also press whatever
+			// the freshly opened menu has under the MENU button.
+			LastMenuTouchPressSeconds = FPlatformTime::Seconds();
 			OpenMenu();
 			return;
 		}
@@ -1546,6 +1562,9 @@ bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
 	auto Fail = [this](const FString& Why)
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] could not start the play: %s"), *Why);
+		// Every failure after the load has unloaded the play, which may have left the world at its play speed:
+		// hand the dilation back to GAME SPEED (a no-op while a play is still loaded).
+		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 		CoachMenuError = SnkText(ESnorkelerText::CoachPlayFailed);
 		// Stay on PLAYBOOK, with the reason in the header.
 		bMenuRequested = true;
@@ -1584,6 +1603,10 @@ bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
 		Book->UnloadAll();
 		return Fail(Error);
 	}
+	// A play starts at x1 on the coach row, so the world must run at x1 too. UnloadAll and Restart only touch
+	// the dilation when the play speed was off x1, so without this a player whose GAME SPEED is x0.50 watched
+	// every play in slow motion while the SPEED button read x1 (and its first press "to x0.5" changed nothing).
+	Book->SetPlaySpeed(1.f);
 
 	SetCoachCamera(ECoachCameraMode::Overhead);
 	if (!IsCoachCameraActive())
@@ -3371,6 +3394,14 @@ void ASnorkelerPlayerController::OnMenuBack()
 void ASnorkelerPlayerController::OnMenuMouseClick()
 {
 	if (!MenuState.bOpen) { return; }
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastMenuTouchPressSeconds < SnorkelerMenuDuplicatePressSeconds)
+	{
+		// The touch half of a mouse-as-touch click already pressed this item; the pair is used up.
+		LastMenuTouchPressSeconds = -1.0;
+		return;
+	}
+	LastMenuMousePressSeconds = Now;
 	float MouseX = 0.f;
 	float MouseY = 0.f;
 	if (GetMousePosition(MouseX, MouseY))

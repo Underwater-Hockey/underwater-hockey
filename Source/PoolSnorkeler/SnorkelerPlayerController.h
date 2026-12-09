@@ -739,6 +739,12 @@ protected:
 	double EndGameArmedUntil = 0.0;
 	/** The finger (or SnorkelerMenuMousePointer) dragging the GAME SPEED slider; INDEX_NONE when none is. */
 	int32 MenuSliderPointer = INDEX_NONE;
+	/** Real time of the last menu press by a finger and by the mouse. With mouse-as-touch on (forced touch
+	    controls in PIE, a Windows touchscreen) one click arrives as BOTH a touch and a LeftMouseButton
+	    press; the second of the pair is dropped (SnorkelerMenuDuplicatePressSeconds); before that a single click
+	    armed and fired END GAME at once, toggled SIGNAL twice (no change) and BACK went two pages. */
+	double LastMenuTouchPressSeconds = -1.0;
+	double LastMenuMousePressSeconds = -1.0;
 
 	TArray<FSnorkelerTouchPoint> Touches;
 	bool bTouchControlsEnabled = false;
