@@ -3011,6 +3011,9 @@ void ASnorkelerAIController::TickSteal(ASnorkelerCharacter* Me, USnorkelerMoveme
 			// Close enough: hold still (no input) but keep the nose on the puck. A deliberate hold, so
 			// the stuck watchdog must not lift the presser off the bottom (see SwimToSupport).
 			StuckTimer = 0.f;
+			// Nothing to replay during a reaction delay: forget the approach steer.
+			bHasHeldSteer = false;
+			bHeldSprint = false;
 			FVector Aim = PuckLoc - MyLoc;
 			Aim.Z = 0.f;
 			if (!Aim.IsNearlyZero())
