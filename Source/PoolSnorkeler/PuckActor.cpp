@@ -3,6 +3,7 @@
 #include "SnorkelerMovementComponent.h"
 #include "SnorkelerGameMode.h"
 #include "UwhPlaybookSubsystem.h"
+#include "UwhPuckSkid.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -70,6 +71,15 @@ namespace
 		}
 		const float S = (T - A) / (1.f - A);
 		return 1.f - FMath::Pow(S, FMath::Max(0.5f, SinkExp));
+	}
+
+	/** The landing skid of a flick with this range and flight time: it carries on at the drag curve's
+	    own touchdown speed and stops within SlideDistance cm and SlideSeconds s (UwhPuckSkid.h). */
+	FUwhPuckSkid SnorkelerPuckLandingSkid(float Range, float Duration, float Drag, float SlideDistance, float SlideSeconds)
+	{
+		const float LandSpeed = FMath::Clamp(
+			Range * SnorkelerPuckFlickAlongRateAtEnd(Drag) / FMath::Max(0.05f, Duration), 40.f, 250.f);
+		return UwhComputePuckSkid(LandSpeed, FMath::Max(0.f, SlideDistance), SlideSeconds);
 	}
 }
 
@@ -320,6 +330,7 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	if (ASnorkelerCharacter* C = Carrier.Get())
 	{
 		if (C->CarriedPuck.Get() == this) { C->CarriedPuck = nullptr; }
+		RemoveTickPrerequisiteActor(C);
 	}
 	// Cleared directly rather than through ClearCarrier(): a re-spot is the referee putting the puck
 	// back on the centre spot, not a player releasing it, so it raises no OnPuckReleased.
@@ -422,7 +433,11 @@ FVector APuckActor::GetPredictedRestLocation() const
 	}
 	else if (Motion == EPuckMotion::Flying)
 	{
-		L = FlightOrigin + MotionDir * static_cast<double>(FlightRange + FMath::Max(0.f, LandingSlideDistance));
+		// The same skid TickFlight will start at touchdown, which is shorter than LandingSlideDistance
+		// after a slow landing.
+		const FUwhPuckSkid Skid = SnorkelerPuckLandingSkid(FlightRange, FlightDuration, FlickWaterDrag,
+			LandingSlideDistance, LandingSlideSeconds);
+		L = FlightOrigin + MotionDir * static_cast<double>(FlightRange + Skid.Distance);
 	}
 	L.Z = GetRestZ();
 	ClampToWater(L);
@@ -569,6 +584,9 @@ void APuckActor::TickSlide(float DeltaSeconds)
 
 	const bool bWall = ClampToWater(L);
 	MoveKinematic(L);
+	// The move can score a goal, and in free swim a goal re-spots the puck (ResetTo) from inside the
+	// overlap callback. It is then Resting on the centre spot and this skid is over.
+	if (Motion != EPuckMotion::Sliding) { return; }
 
 	// A float epsilon left in SlideSpeed kept the puck Sliding - and therefore un-carriable - on the
 	// spot for the rest of the run (seen twice in 1510 coach runs). Under 1 cm/s it has stopped.
@@ -612,6 +630,10 @@ void APuckActor::TickFlight(float DeltaSeconds)
 		return;
 	}
 	MoveKinematic(L);
+	// As in TickSlide: a goal scored by this move may have re-spotted the puck (free swim). Without
+	// this the rest of the frame tilted it onto its edge on the centre spot, or - on the flight's last
+	// frame - started a landing skid from there.
+	if (Motion != EPuckMotion::Flying) { return; }
 
 	// Turn 90 deg up onto the edge, edge-first, over the first FlickRiseTime after release, and slice
 	// through the water like that for the rest of the flight.
@@ -622,21 +644,21 @@ void APuckActor::TickFlight(float DeltaSeconds)
 		UE_LOG(LogPuck, Log, TEXT("Flick landed at %s, %.0f cm from the launch point"),
 			*L.ToCompactString(), static_cast<float>(FVector::Dist2D(FlightOrigin, L)));
 
-		const float Skid = FMath::Max(0.f, LandingSlideDistance);
-		if (Skid > 0.f)
+		// Carry on at the touchdown speed (the drag curve's own end speed), so the landing neither
+		// lurches forward nor stops dead, and stop within LandingSlideDistance and LandingSlideSeconds,
+		// however slowly it touched down. A soft landing used to creep for 1.5 s before the puck could
+		// be picked up, which on top of the 1.1 s flight and the pick-up lock made a 3 m pass a
+		// three-second affair and handed every contested pass to whoever was chasing it. A slow
+		// touchdown skids LESS far: the speed used to be raised to sqrt(2 a d) to make the full
+		// distance, which kicked the puck forward at touchdown (~43 -> ~72 cm/s on a default flick)
+		// and broke the time limit (~0.84 s, not 0.5).
+		const FUwhPuckSkid Skid = SnorkelerPuckLandingSkid(FlightRange, FlightDuration, FlickWaterDrag,
+			LandingSlideDistance, LandingSlideSeconds);
+		if (Skid.Distance > 0.f)
 		{
-			// Carry on at the touchdown speed (the drag curve's own end speed) and stop exactly Skid cm
-			// further on, so the landing neither lurches forward nor stops dead.
-			const float LandSpeed = FMath::Clamp(
-				FlightRange * SnorkelerPuckFlickAlongRateAtEnd(FlickWaterDrag) / FMath::Max(0.05f, FlightDuration), 40.f, 250.f);
-			// ...and it stops within LandingSlideSeconds, however slowly it touched down. A soft
-			// landing used to creep for 1.5 s before the puck could be picked up, which on top of the
-			// 1.1 s flight and the pick-up lock made a 3 m pass a three-second affair and handed
-			// every contested pass to whoever was chasing it.
-			SkidDecel = FMath::Max(20.f, LandSpeed * LandSpeed / (2.f * Skid));
-			SkidDecel = FMath::Max(SkidDecel, LandSpeed / FMath::Max(0.05f, LandingSlideSeconds));
-			SlideSpeed = FMath::Sqrt(2.f * SkidDecel * Skid);
-			SkidTotal = Skid;
+			SkidDecel = Skid.Decel;
+			SlideSpeed = Skid.Speed;
+			SkidTotal = Skid.Distance;
 			SkidTravelled = 0.f;
 			SkidTime = 0.f;
 			bLandingSkid = true;
