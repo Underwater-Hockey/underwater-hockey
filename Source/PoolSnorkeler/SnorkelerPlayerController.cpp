@@ -312,6 +312,21 @@ void ASnorkelerPlayerController::RefreshEnabled()
 // ---------------------------------------------------------------------------
 // Safe area
 // ---------------------------------------------------------------------------
+namespace
+{
+	/** Bumped whenever the platform's safe-area insets change (see GetSafeAreaPadding). */
+	uint32 GSnorkelerSafeAreaRevision = 0;
+#if PLATFORM_ANDROID
+	/** How often Android re-reads the insets at an unchanged viewport size. */
+	constexpr double SnorkelerSafeAreaRequerySeconds = 0.5;
+#endif
+}
+
+uint32 ASnorkelerPlayerController::GetSafeAreaRevision()
+{
+	return GSnorkelerSafeAreaRevision;
+}
+
 // FDisplayMetrics::RebuildDisplayMetrics walks the monitor list, so the platform half of this is
 // cached against the viewport size rather than rebuilt for every HUD element every frame. The
 // padding it returns is in *display* pixels; on iOS with r.MobileContentScaleFactor below 1 the
@@ -321,13 +336,31 @@ FSnorkelerSafeArea ASnorkelerPlayerController::GetSafeAreaPadding(int32 Viewport
 	static int32 CachedViewportX = -1;
 	static int32 CachedViewportY = -1;
 	static FSnorkelerSafeArea CachedPlatformPad;
+#if PLATFORM_ANDROID
+	static double LastQuerySeconds = -1.0;
+#endif
 
 	FSnorkelerSafeArea Pad;
 
 	if (ViewportX > 0 && ViewportY > 0)
 	{
-		if (ViewportX != CachedViewportX || ViewportY != CachedViewportY)
+		// Android also has to be asked again while the viewport stays the same size. The build is
+		// SensorLandscape with bUseDisplayCutout, and a cutout inset is one-sided: turning the phone
+		// over keeps the viewport size but moves the cutout to the other edge. The insets also arrive
+		// from Java after the window is laid out, which can be after the first HUD frame, and a zero
+		// cached then was kept for good. So it is re-read twice a second. iOS landscape insets are
+		// symmetric, and desktop monitors report none, so both keep the one-off read.
+		bool bRequery = (ViewportX != CachedViewportX || ViewportY != CachedViewportY);
+#if PLATFORM_ANDROID
+		const double NowSeconds = FPlatformTime::Seconds();
+		bRequery = bRequery || LastQuerySeconds < 0.0 || (NowSeconds - LastQuerySeconds) > SnorkelerSafeAreaRequerySeconds;
+#endif
+		if (bRequery)
 		{
+#if PLATFORM_ANDROID
+			LastQuerySeconds = NowSeconds;
+#endif
+			const FSnorkelerSafeArea PreviousPad = CachedPlatformPad;
 			CachedViewportX = ViewportX;
 			CachedViewportY = ViewportY;
 			CachedPlatformPad = FSnorkelerSafeArea();
@@ -343,6 +376,14 @@ FSnorkelerSafeArea ASnorkelerPlayerController::GetSafeAreaPadding(int32 Viewport
 				CachedPlatformPad.Top = static_cast<float>(Metrics.TitleSafePaddingSize.Y) * ScaleY;
 				CachedPlatformPad.Right = static_cast<float>(Metrics.TitleSafePaddingSize.Z) * ScaleX;
 				CachedPlatformPad.Bottom = static_cast<float>(Metrics.TitleSafePaddingSize.W) * ScaleY;
+			}
+			// Anything laid out once from these insets (the touch cluster) watches this counter.
+			if (!FMath::IsNearlyEqual(PreviousPad.Left, CachedPlatformPad.Left, 0.5f)
+				|| !FMath::IsNearlyEqual(PreviousPad.Right, CachedPlatformPad.Right, 0.5f)
+				|| !FMath::IsNearlyEqual(PreviousPad.Top, CachedPlatformPad.Top, 0.5f)
+				|| !FMath::IsNearlyEqual(PreviousPad.Bottom, CachedPlatformPad.Bottom, 0.5f))
+			{
+				++GSnorkelerSafeAreaRevision;
 			}
 		}
 		Pad = CachedPlatformPad;
@@ -433,6 +474,7 @@ void ASnorkelerPlayerController::UpdateLayout()
 
 	LayoutViewportX = SizeX;
 	LayoutViewportY = SizeY;
+	LayoutSafeAreaRevision = GetSafeAreaRevision();
 
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	TouchState.UiScale = SnorkelerTouchUiScale(SizeX, SizeY);
@@ -3426,8 +3468,11 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		GetViewportSize(SizeX, SizeY);
 		// Relaid for a new viewport, and when the pawn under the controller changes kind (the CAMERA RIG
 		// swaps the swimmer's cluster for AUTO + ZOOM, EnterCameraRig / LeaveCameraRig swap it back).
+		// The safe area is read first so a changed inset (an Android phone turned over, insets that
+		// arrived late) bumps the revision this frame and the cluster moves off the cutout.
+		if (SizeX > 0 && SizeY > 0) { GetSafeAreaPadding(SizeX, SizeY, 0.f); }
 		if (SizeX != LayoutViewportX || SizeY != LayoutViewportY || (GetCameraRig() != nullptr) != bLayoutForCameraRig
-			|| IsCoachCameraActive() != bLayoutForCoach)
+			|| IsCoachCameraActive() != bLayoutForCoach || GetSafeAreaRevision() != LayoutSafeAreaRevision)
 		{
 			UpdateLayout();
 		}
