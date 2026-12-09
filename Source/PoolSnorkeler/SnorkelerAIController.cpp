@@ -3697,10 +3697,14 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 					*NameOf(Me), TeammatesDown, EffectiveDesiredDown);
 			}
 		}
-		else if (bBreathRecovering && TeammatesDown < EffectiveDesiredDown
+		else if (bBreathRecovering && TeammatesDown < FMath::Min(EffectiveDesiredDown, TeamSize - 1)
 			&& BreathFrac >= EarlyDiveBreathFraction)
 		{
-			// The bottom is short of bodies: cut the recovery short and go back down early.
+			// The bottom is short of bodies: cut the recovery short and go back down early. "Short"
+			// is measured against what the rest of the team can actually field: EffectiveDesiredDown
+			// never drops below DesiredDown (2), so a lone bot (1v1) has no teammate who could ever be
+			// down and used to count as short for ever, cutting every recovery at
+			// EarlyDiveBreathFraction instead of RecoverBreathFraction (docs/ai_tactics.md E).
 			bBreathRecovering = false;
 			bLoggedStayDown = false;
 		}

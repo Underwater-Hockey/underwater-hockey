@@ -179,13 +179,16 @@ so a 6-a-side team wants **3 down**, a 4-a-side team 2, and the old 1v1 / 2v1 ca
   `LowBreathFraction` (0.25) and the breath component's forced ascent beyond that.
 * **Return.** A recovering bot goes back down as soon as breath ≥ `RecoverBreathFraction` (0.9) and
   the bottom needs a body (or its breath is essentially full), **or early** — as soon as breath ≥
-  `EarlyDiveBreathFraction` (0.6) while fewer than `EffectiveDesiredDown` are down.
+  `EarlyDiveBreathFraction` (0.6) while fewer than `min(EffectiveDesiredDown, TeamSize - 1)` are
+  down (the target is capped at what the rest of the team can field, or a lone bot is short for ever).
 * **While up** it drifts toward the spot its role will come back down into (ahead of the puck for a
   forward, goal-side of it for a back) instead of hovering over the puck, so a recovering half-team
   does not stack up and then all dive onto the puck together.
 
-With only the human plus one bot on a team this still degenerates gracefully: `TeammatesDown` can
-never reach 2, so the bot never surfaces early and always returns at `RecoverBreathFraction`.
+Small teams degenerate gracefully: with the human plus one bot `TeammatesDown` can never reach 2, so
+the bot never surfaces early; it dives back early only while the human is not down, and otherwise
+returns at `RecoverBreathFraction`. A lone bot (1v1) never surfaces early and always returns at
+`RecoverBreathFraction`.
 
 ## F. Support positioning
 
