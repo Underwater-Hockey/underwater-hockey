@@ -3741,8 +3741,11 @@ void ASnorkelerAIController::Tick(float DeltaSeconds)
 			// A bot parked on its slot is still holding station while it hesitates. Events can keep
 			// re-arming the delay, so without this the watchdog could lift it off the tile mid-hold
 			// (see SwimToSupport). A bot that is away from its slot stays under the watchdog.
-			if (State == EUwhAiState::Position && bHasSlot
-				&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance))
+			// The same holds for a coach-mode Static side, which is parked in the Scripted state.
+			const bool bOnSlot = State == EUwhAiState::Position && bHasSlot
+				&& Dist2Df(MyLoc, CurrentSlot) <= FMath::Max(1.f, SlotHoldDistance);
+			const bool bStaticHold = State == EUwhAiState::Scripted && TeamMode == EUwhOpponentMode::Static;
+			if (bOnSlot || bStaticHold)
 			{
 				StuckTimer = 0.f;
 			}
