@@ -93,7 +93,14 @@ void FUwhRefDesk::Init()
 		}
 		else
 		{
-			UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not read %s: %s"), *TourneyPath, *ToF(Error));
+			// Set the unreadable file aside before anything saves over it: the desk starts on an empty
+			// tournament and Shutdown / SaveMatch write tournament.uwhref unconditionally, which used to
+			// wipe every team, fixture and result in it for good.
+			const FString AsidePath = TourneyPath + TEXT(".unreadable-") + FDateTime::UtcNow().ToString();
+			const bool bMoved = IFileManager::Get().Move(*AsidePath, *TourneyPath);
+			UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not read %s: %s - %s %s"), *TourneyPath, *ToF(Error),
+				bMoved ? TEXT("kept it as") : TEXT("could not move it to"), *AsidePath);
+			ShowBanner(TEXT("COULD NOT READ the tournament file - it was kept aside, starting a new one"), RefDeskWarnColor, 8.f, true);
 		}
 	}
 	else

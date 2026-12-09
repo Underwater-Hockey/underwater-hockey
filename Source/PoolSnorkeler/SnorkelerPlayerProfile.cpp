@@ -6,6 +6,7 @@
 #include "SnorkelerAIController.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerLocalization.h"
+#include "UwhPlaybookSubsystem.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -225,6 +226,12 @@ void USnorkelerPlayerProfile::ApplyGameSpeed(const UObject* WorldContextObject)
 
 	UWorld* const World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
 	if (!World || !World->IsGameWorld()) { return; }
+	// While a coach play is loaded the world runs at the play's own speed (the coach row's SPEED button);
+	// the saved GAME SPEED is still stored and LeaveCoachMode applies it when the session ends.
+	if (const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World))
+	{
+		if (Book->HasPlay(EUwhTeam::White) || Book->HasPlay(EUwhTeam::Black)) { return; }
+	}
 	// AWorldSettings::TimeDilation. Pause is separate (SetGamePaused), so the pause menu is unaffected
 	// and a speed chosen while paused takes hold on RESUME.
 	UGameplayStatics::SetGlobalTimeDilation(World, GetGameSpeed());
