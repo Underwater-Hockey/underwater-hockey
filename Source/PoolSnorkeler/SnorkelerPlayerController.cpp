@@ -230,6 +230,19 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey0));
 	MenuBinding(InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
 	MenuBinding(InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuMouseClick));
+	// Gamepad: without these a pad could open the menu (Start) but choose nothing in it, so a gamepad-only
+	// player could not even start a game. Each handler returns at once while the menu is closed, so A / B
+	// still reach the swimmer's dive / rise mappings in play.
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_DPad_Up, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadUp));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_DPad_Down, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadDown));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_DPad_Left, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadLeft));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_DPad_Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadRight));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_LeftStick_Up, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadUp));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_LeftStick_Down, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadDown));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_LeftStick_Left, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadLeft));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_LeftStick_Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadRight));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadAccept));
+	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadBack));
 
 	// The coach row on a keyboard (docs/coach_mode.md "In the app"). None of these letters is one the coach
 	// camera or the swimmer maps, and each handler returns at once unless the coach camera is up. P also works
@@ -1324,6 +1337,8 @@ void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
 			}
 			Possess(Swimmer);
 			SetViewTargetWithBlend(Swimmer, 0.f);
+			// The view is the swimmer's again, so are its ears (muted while parked, below).
+			Swimmer->SetAmbienceMuted(false);
 			UE_LOG(LogSnorkeler, Log, TEXT("[Coach] camera off - back on the swimmer%s."),
 				bPlayLoaded ? TEXT(" (still parked as a spectator while a play is loaded)") : TEXT(""));
 		}
@@ -1375,6 +1390,9 @@ void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
 			Swimmer->bSpectator = true;
 			Swimmer->SetActorHiddenInGame(true);
 			Swimmer->SetActorEnableCollision(false);
+			// And out of earshot: the parked swimmer's own water voice and beds follow ITS state (surface
+			// slosh, snorkel breathing) and would play over the overhead view, as the camera rig mutes them.
+			Swimmer->SetAmbienceMuted(true);
 		}
 	}
 
@@ -1477,7 +1495,13 @@ void ASnorkelerPlayerController::InjectCoachTouchInput(ACoachCameraPawn* Cam, fl
 		}
 
 		Point.Previous = Point.Current;
+		Point.bInjected = true;
 	}
+
+	// Same bookkeeping as the swimmer path: OnTouchEnd holds back a button finger that has not been
+	// injected yet (bReleasePending), and only this loop lets it go. This path never set bInjected, so
+	// EVERY tap on the coach row left a pending point behind for good and that button stayed lit.
+	Touches.RemoveAll([](const FSnorkelerTouchPoint& Point) { return Point.bReleasePending; });
 }
 
 // ---------------------------------------------------------------------------
@@ -2501,6 +2525,7 @@ void ASnorkelerPlayerController::UpdateMenuState()
 	{
 		UpdateMenuLayout(GM);
 	}
+	ResolveMenuFocus();
 }
 
 void ASnorkelerPlayerController::ResetMenuPage(float PointPx)
@@ -3050,6 +3075,11 @@ void ASnorkelerPlayerController::UpdatePlayerLayout(int32 SizeX, int32 SizeY)
 bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos, int32 PointerId)
 {
 	if (!MenuState.bOpen) { return false; }
+	// A finger or the mouse is in use: the gamepad focus ring goes away until the pad is touched again.
+	bMenuFocusActive = false;
+	MenuFocusAction = INDEX_NONE;
+	bMenuFocusOnSlider = false;
+	MenuState.FocusIndex = INDEX_NONE;
 	for (const FSnorkelerMenuItem& Item : MenuState.Items)
 	{
 		if (FMath::Abs(ScreenPos.X - Item.Centre.X) <= Item.HalfSize.X
@@ -3366,6 +3396,144 @@ void ASnorkelerPlayerController::OnMenuBack()
 	{
 		ChooseMenuItem(SnorkelerMenuAction_Back);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Gamepad menu navigation
+// ---------------------------------------------------------------------------
+namespace
+{
+	/** An item a gamepad can land on: anything that does something when chosen. */
+	bool SnorkelerMenuItemFocusable(const FSnorkelerMenuItem& Item)
+	{
+		return Item.Style == ESnorkelerMenuItemStyle::Slider || Item.Action >= 0
+			|| Item.Action == SnorkelerMenuAction_Resume;
+	}
+}
+
+void ASnorkelerPlayerController::ResolveMenuFocus()
+{
+	MenuState.FocusIndex = INDEX_NONE;
+	if (!MenuState.bOpen)
+	{
+		bMenuFocusActive = false;
+		MenuFocusAction = INDEX_NONE;
+		bMenuFocusOnSlider = false;
+		return;
+	}
+	if (!bMenuFocusActive) { return; }
+	for (int32 Index = 0; Index < MenuState.Items.Num(); ++Index)
+	{
+		const FSnorkelerMenuItem& Item = MenuState.Items[Index];
+		const bool bSlider = Item.Style == ESnorkelerMenuItemStyle::Slider;
+		if (bMenuFocusOnSlider ? bSlider : (!bSlider && Item.Action == MenuFocusAction))
+		{
+			MenuState.FocusIndex = Index;
+			return;
+		}
+	}
+	// The focused item is not on this page (a page change): start again on the first focusable item.
+	for (int32 Index = 0; Index < MenuState.Items.Num(); ++Index)
+	{
+		if (SnorkelerMenuItemFocusable(MenuState.Items[Index]))
+		{
+			MenuState.FocusIndex = Index;
+			bMenuFocusOnSlider = MenuState.Items[Index].Style == ESnorkelerMenuItemStyle::Slider;
+			MenuFocusAction = MenuState.Items[Index].Action;
+			return;
+		}
+	}
+	bMenuFocusActive = false;
+	MenuFocusAction = INDEX_NONE;
+	bMenuFocusOnSlider = false;
+}
+
+void ASnorkelerPlayerController::MoveMenuFocus(const FVector2D& Direction)
+{
+	if (!MenuState.bOpen) { return; }
+	const int32 From = MenuState.FocusIndex;
+	int32 Best = INDEX_NONE;
+	if (!MenuState.Items.IsValidIndex(From))
+	{
+		// First pad input on this menu: just show the ring on the first item.
+		for (int32 Index = 0; Index < MenuState.Items.Num() && Best == INDEX_NONE; ++Index)
+		{
+			if (SnorkelerMenuItemFocusable(MenuState.Items[Index])) { Best = Index; }
+		}
+	}
+	else
+	{
+		// Nearest item whose centre lies ahead in that direction; sideways distance counts double, so a
+		// press goes to the item in line before one diagonally closer.
+		const FVector2D Origin = MenuState.Items[From].Centre;
+		double BestScore = TNumericLimits<double>::Max();
+		for (int32 Index = 0; Index < MenuState.Items.Num(); ++Index)
+		{
+			if (Index == From || !SnorkelerMenuItemFocusable(MenuState.Items[Index])) { continue; }
+			const FVector2D Delta = MenuState.Items[Index].Centre - Origin;
+			const double Along = Delta.X * Direction.X + Delta.Y * Direction.Y;
+			if (Along <= 1.0) { continue; }
+			const double Across = FMath::Abs(Delta.X * Direction.Y - Delta.Y * Direction.X);
+			const double Score = Along + 2.0 * Across;
+			if (Score < BestScore)
+			{
+				BestScore = Score;
+				Best = Index;
+			}
+		}
+	}
+	if (Best == INDEX_NONE) { return; }
+	bMenuFocusActive = true;
+	MenuFocusAction = MenuState.Items[Best].Action;
+	bMenuFocusOnSlider = MenuState.Items[Best].Style == ESnorkelerMenuItemStyle::Slider;
+	MenuState.FocusIndex = Best;
+}
+
+void ASnorkelerPlayerController::OnMenuPadUp()    { MoveMenuFocus(FVector2D(0.0, -1.0)); }
+void ASnorkelerPlayerController::OnMenuPadDown()  { MoveMenuFocus(FVector2D(0.0, 1.0)); }
+
+void ASnorkelerPlayerController::OnMenuPadLeft()
+{
+	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex)) { StepGameSpeed(-1); return; }
+	MoveMenuFocus(FVector2D(-1.0, 0.0));
+}
+
+void ASnorkelerPlayerController::OnMenuPadRight()
+{
+	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex)) { StepGameSpeed(1); return; }
+	MoveMenuFocus(FVector2D(1.0, 0.0));
+}
+
+void ASnorkelerPlayerController::OnMenuPadAccept()
+{
+	if (!MenuState.bOpen) { return; }
+	if (!MenuState.Items.IsValidIndex(MenuState.FocusIndex))
+	{
+		// No ring showing yet: the first press shows it rather than choosing something unseen.
+		MoveMenuFocus(FVector2D(0.0, 1.0));
+		return;
+	}
+	const FSnorkelerMenuItem& Item = MenuState.Items[MenuState.FocusIndex];
+	if (Item.Style == ESnorkelerMenuItemStyle::Slider)
+	{
+		// Same as tapping the slider's label: back to normal speed.
+		USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+		UpdateMenuState();
+		return;
+	}
+	ChooseMenuItem(Item.Action);
+}
+
+void ASnorkelerPlayerController::OnMenuPadBack()
+{
+	if (!MenuState.bOpen) { return; }
+	if (MenuState.Page != ESnorkelerMenuPage::Main)
+	{
+		ChooseMenuItem(SnorkelerMenuAction_Back);
+		return;
+	}
+	// On the home page B resumes a paused game, like Start; the setup menu at level start stays up.
+	CloseMenu();
 }
 
 void ASnorkelerPlayerController::OnMenuMouseClick()

@@ -2106,7 +2106,17 @@ void ASnorkelerCharacter::BuildInputAssets()
 
 	// Mouse look (invert Y so pushing the mouse forward looks up).
 	{ FEnhancedActionKeyMapping& M = MappingContext->MapKey(LookAction, EKeys::Mouse2D); M.Modifiers.Add(MakeNegate(false, true, false)); }
-	{ MappingContext->MapKey(LookAction, EKeys::Gamepad_Right2D); }
+	// Right stick: the same sense as the mouse (stick up looks up, so Y is negated like Mouse2D), and a
+	// RATE rather than a per-frame delta. Unscaled it turned the view by one mouse-unit per FRAME, i.e.
+	// twice as fast at 120 Hz as at 60 Hz; ScaleByDeltaTime x 60 keeps the old 60 Hz speed at any rate.
+	{
+		FEnhancedActionKeyMapping& M = MappingContext->MapKey(LookAction, EKeys::Gamepad_Right2D);
+		M.Modifiers.Add(MakeNegate(false, true, false));
+		M.Modifiers.Add(NewObject<UInputModifierScaleByDeltaTime>(this));
+		UInputModifierScalar* PerSecond = NewObject<UInputModifierScalar>(this);
+		PerSecond->Scalar = FVector(60.0, 60.0, 1.0);
+		M.Modifiers.Add(PerSecond);
+	}
 
 	// Space = jump on the deck / hold to descend in the water; Left Ctrl = hold to rise.
 	MappingContext->MapKey(DescendAction, EKeys::SpaceBar);
@@ -2161,6 +2171,9 @@ void ASnorkelerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 		EIC->BindAction(AscendAction, ETriggerEvent::Completed, this, &ASnorkelerCharacter::Input_AscendCompleted);
 		EIC->BindAction(AscendAction, ETriggerEvent::Canceled, this, &ASnorkelerCharacter::Input_AscendCompleted);
 		EIC->BindAction(SprintAction, ETriggerEvent::Started, this, &ASnorkelerCharacter::Input_SprintStart);
+		// Also while held: SetAutoPilot clears bSprinting at the buzzer, and a Shift (or a touch stick at the
+		// rim) held across it never fires Started again. Same idea as the Descend / Ascend Triggered bindings.
+		EIC->BindAction(SprintAction, ETriggerEvent::Triggered, this, &ASnorkelerCharacter::Input_SprintStart);
 		EIC->BindAction(SprintAction, ETriggerEvent::Completed, this, &ASnorkelerCharacter::Input_SprintEnd);
 		EIC->BindAction(ToggleViewAction, ETriggerEvent::Started, this, &ASnorkelerCharacter::ToggleCameraView);
 		// Stick: Started arms the hold clock, Triggered keeps the flag alive, Completed/Canceled
@@ -2338,7 +2351,15 @@ void ASnorkelerCharacter::Input_StickTriggered()
 	// Started was ever missed (entering the water with the button already down). A press that has
 	// already been spent on a steal stays spent until it is released.
 	if (bAutoPilot || bStickPressConsumed) { return; }
-	bStickHeld = true;
+	if (!bStickHeld)
+	{
+		// The hold starts now. StickPressTime still holds the LAST press's stamp, so without this a
+		// button carried across the buzzer (or into the water) read as held for that whole gap and
+		// primed a full-power flick on the first frame.
+		bStickHeld = true;
+		bFlickPrimed = false;
+		StickPressTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	}
 }
 
 void ASnorkelerCharacter::Input_StickCompleted()

@@ -251,6 +251,9 @@ struct FSnorkelerMenuState
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D StatsSize = FVector2D::ZeroVector;
 	/** Viewport pixels per point (ASnorkelerPlayerController::GetPointScale). */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float PointScale = 1.f;
+	/** Gamepad focus: the index into Items the D-pad / left stick has selected, INDEX_NONE when the menu is
+	    being used by touch or mouse (the HUD then draws no focus ring). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 FocusIndex = INDEX_NONE;
 };
 
 /** Everything ASnorkelerHUD needs to draw the touch overlay. Rebuilt every PlayerTick, all in
@@ -714,6 +717,25 @@ protected:
 	/** BackSpace: SETTINGS -> home page. */
 	void OnMenuBack();
 	void OnMenuMouseClick();
+
+	/** Gamepad menu navigation: D-pad / left stick move a focus ring between items (nearest item in that
+	    direction), A chooses the focused item, B goes back. Left / right on the GAME SPEED slider step it. */
+	void OnMenuPadUp();
+	void OnMenuPadDown();
+	void OnMenuPadLeft();
+	void OnMenuPadRight();
+	void OnMenuPadAccept();
+	void OnMenuPadBack();
+	void MoveMenuFocus(const FVector2D& Direction);
+	/** Re-finds the focused item after a layout rebuild (by its action) and writes MenuState.FocusIndex. */
+	void ResolveMenuFocus();
+	/** A gamepad focus ring is showing (false while touch / mouse is in use). Kept apart from the action,
+	    because RESUME's action is -1 = INDEX_NONE. */
+	bool bMenuFocusActive = false;
+	/** The focused item's action (valid while bMenuFocusActive). */
+	int32 MenuFocusAction = INDEX_NONE;
+	/** The focused item's style, so the GAME SPEED slider (whose action is shared by nothing) is found again. */
+	bool bMenuFocusOnSlider = false;
 
 	/** The venue actor (weak: the world owns it). */
 	TWeakObjectPtr<class ASnorkelerVenue> VenueActor;
