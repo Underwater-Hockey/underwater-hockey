@@ -1562,6 +1562,9 @@ bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
 	auto Fail = [this](const FString& Why)
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[Coach] could not start the play: %s"), *Why);
+		// Every failure after the load has unloaded the play, which may have left the world at its play speed:
+		// hand the dilation back to GAME SPEED (a no-op while a play is still loaded).
+		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 		CoachMenuError = SnkText(ESnorkelerText::CoachPlayFailed);
 		// Stay on PLAYBOOK, with the reason in the header.
 		bMenuRequested = true;
