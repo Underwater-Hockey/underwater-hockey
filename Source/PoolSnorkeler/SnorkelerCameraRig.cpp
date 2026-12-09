@@ -140,6 +140,9 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 	RigZoomAction = NewObject<UInputAction>(this, TEXT("IA_RigZoom"));
 	RigZoomAction->ValueType = EInputActionValueType::Axis1D;
 
+	RigWheelZoomAction = NewObject<UInputAction>(this, TEXT("IA_RigWheelZoom"));
+	RigWheelZoomAction->ValueType = EInputActionValueType::Axis1D;
+
 	RigAutoAction = NewObject<UInputAction>(this, TEXT("IA_RigAuto"));
 	RigAutoAction->ValueType = EInputActionValueType::Boolean;
 
@@ -173,11 +176,12 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 		M.Modifiers.Add(MakeScale(60.f));
 	}
 
-	// Zoom rate: E / right trigger in, Q / left trigger out; the wheel is a per-notch delta (see
-	// WheelZoomScale). The triggers are analog keys, so half a pull is half the rate.
+	// Zoom rate: E / right trigger in, Q / left trigger out. The triggers are analog keys, so half a pull
+	// is half the rate.
 	{ RigMappingContext->MapKey(RigZoomAction, EKeys::E); }
 	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigZoomAction, EKeys::Q); M.Modifiers.Add(MakeNegate(true, true, true)); }
-	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigZoomAction, EKeys::MouseWheelAxis); M.Modifiers.Add(MakeScale(WheelZoomScale)); }
+	// The wheel is a per-notch step on its own action (WheelZoomPerNotch), not part of the rate.
+	{ RigMappingContext->MapKey(RigWheelZoomAction, EKeys::MouseWheelAxis); }
 	{ RigMappingContext->MapKey(RigZoomAction, EKeys::Gamepad_RightTrigger); }
 	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigZoomAction, EKeys::Gamepad_LeftTrigger); M.Modifiers.Add(MakeNegate(true, true, true)); }
 
@@ -214,6 +218,7 @@ void ASnorkelerCameraRigPawn::SetupPlayerInputComponent(UInputComponent* PlayerI
 		EIC->BindAction(RigMoveAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Move);
 		EIC->BindAction(RigLookAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Look);
 		EIC->BindAction(RigZoomAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Zoom);
+		EIC->BindAction(RigWheelZoomAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_WheelZoom);
 		EIC->BindAction(RigAutoAction, ETriggerEvent::Started, this, &ASnorkelerCameraRigPawn::Input_AutoStarted);
 	}
 	else
@@ -274,6 +279,16 @@ void ASnorkelerCameraRigPawn::Input_Zoom(const FInputActionValue& Value)
 	const float Axis = Value.Get<float>();
 	if (bAutoTracking && FMath::Abs(Axis) > AutoCancelZoomAxis) { SetAutoTracking(false); }
 	if (!bAutoTracking) { PendingZoomAxis = Axis; }
+}
+
+void ASnorkelerCameraRigPawn::Input_WheelZoom(const FInputActionValue& Value)
+{
+	// One notch = one fixed step on the commanded zoom, whatever the frame rate. Turning the wheel is a
+	// deliberate zoom, so it takes the lens back from AUTO like any other zoom input past its threshold.
+	const float Notches = Value.Get<float>();
+	if (FMath::IsNearlyZero(Notches)) { return; }
+	if (bAutoTracking && FMath::Abs(Notches) > AutoCancelZoomAxis) { SetAutoTracking(false); }
+	if (!bAutoTracking) { ZoomTarget = FMath::Clamp(ZoomTarget + Notches * WheelZoomPerNotch, 1.f, MaxZoom); }
 }
 
 void ASnorkelerCameraRigPawn::Input_AutoStarted(const FInputActionValue& /*Value*/)

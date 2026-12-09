@@ -1157,6 +1157,16 @@ void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
 	{
 		DrawMenuItem(Item);
 	}
+	// Gamepad focus: a chalk ring just outside the focused item (the yellow outline already means "current").
+	if (Menu.Items.IsValidIndex(Menu.FocusIndex))
+	{
+		const FSnorkelerMenuItem& Focus = Menu.Items[Menu.FocusIndex];
+		const FVector2D FocusCentre = Focus.Centre - CanvasOrigin;
+		const float RingW = static_cast<float>(Focus.HalfSize.X) * 2.f + Pt(8.f);
+		const float RingH = static_cast<float>(Focus.HalfSize.Y) * 2.f + Pt(8.f);
+		DrawPlateOutline(static_cast<float>(FocusCentre.X) - RingW * 0.5f, static_cast<float>(FocusCentre.Y) - RingH * 0.5f,
+			RingW, RingH, FMath::Min(Pt(14.f), RingH * 0.5f), Pt(3.f), UiTextColor);
+	}
 
 	// PLAYER page: this game's skills, one column per value.
 	if (Menu.Stats.Num() > 0 && Menu.StatsSize.X > 0.0 && Menu.StatsSize.Y > 0.0)
