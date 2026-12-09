@@ -3076,6 +3076,7 @@ bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos, int
 {
 	if (!MenuState.bOpen) { return false; }
 	// A finger or the mouse is in use: the gamepad focus ring goes away until the pad is touched again.
+	bMenuFocusActive = false;
 	MenuFocusAction = INDEX_NONE;
 	bMenuFocusOnSlider = false;
 	MenuState.FocusIndex = INDEX_NONE;
@@ -3405,7 +3406,8 @@ namespace
 	/** An item a gamepad can land on: anything that does something when chosen. */
 	bool SnorkelerMenuItemFocusable(const FSnorkelerMenuItem& Item)
 	{
-		return Item.Style == ESnorkelerMenuItemStyle::Slider || Item.Action >= 0;
+		return Item.Style == ESnorkelerMenuItemStyle::Slider || Item.Action >= 0
+			|| Item.Action == SnorkelerMenuAction_Resume;
 	}
 }
 
@@ -3414,11 +3416,12 @@ void ASnorkelerPlayerController::ResolveMenuFocus()
 	MenuState.FocusIndex = INDEX_NONE;
 	if (!MenuState.bOpen)
 	{
+		bMenuFocusActive = false;
 		MenuFocusAction = INDEX_NONE;
 		bMenuFocusOnSlider = false;
 		return;
 	}
-	if (MenuFocusAction == INDEX_NONE && !bMenuFocusOnSlider) { return; }
+	if (!bMenuFocusActive) { return; }
 	for (int32 Index = 0; Index < MenuState.Items.Num(); ++Index)
 	{
 		const FSnorkelerMenuItem& Item = MenuState.Items[Index];
@@ -3440,6 +3443,7 @@ void ASnorkelerPlayerController::ResolveMenuFocus()
 			return;
 		}
 	}
+	bMenuFocusActive = false;
 	MenuFocusAction = INDEX_NONE;
 	bMenuFocusOnSlider = false;
 }
@@ -3479,6 +3483,7 @@ void ASnorkelerPlayerController::MoveMenuFocus(const FVector2D& Direction)
 		}
 	}
 	if (Best == INDEX_NONE) { return; }
+	bMenuFocusActive = true;
 	MenuFocusAction = MenuState.Items[Best].Action;
 	bMenuFocusOnSlider = MenuState.Items[Best].Style == ESnorkelerMenuItemStyle::Slider;
 	MenuState.FocusIndex = Best;

@@ -729,7 +729,10 @@ protected:
 	void MoveMenuFocus(const FVector2D& Direction);
 	/** Re-finds the focused item after a layout rebuild (by its action) and writes MenuState.FocusIndex. */
 	void ResolveMenuFocus();
-	/** The focused item's action; INDEX_NONE = no gamepad focus (touch / mouse in use). */
+	/** A gamepad focus ring is showing (false while touch / mouse is in use). Kept apart from the action,
+	    because RESUME's action is -1 = INDEX_NONE. */
+	bool bMenuFocusActive = false;
+	/** The focused item's action (valid while bMenuFocusActive). */
 	int32 MenuFocusAction = INDEX_NONE;
 	/** The focused item's style, so the GAME SPEED slider (whose action is shared by nothing) is found again. */
 	bool bMenuFocusOnSlider = false;

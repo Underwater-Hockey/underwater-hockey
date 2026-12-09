@@ -224,6 +224,9 @@ protected:
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> RigMappingContext;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigMoveAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigLookAction;
+	/** Gamepad_Right2D only: a deflection (a rate), so the AUTO takeover test reads the stick itself and
+	    only the pan / tilt is scaled by the frame time (see Input_StickLook). */
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RigStickLookAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigZoomAction;
 	/** MouseWheelAxis only: a per-notch step, not a rate (see WheelZoomPerNotch). */
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigWheelZoomAction;
@@ -231,6 +234,9 @@ protected:
 	void BuildInputAssets();
 	void Input_Move(const FInputActionValue& Value);
 	void Input_Look(const FInputActionValue& Value);
+	void Input_StickLook(const FInputActionValue& Value);
+	/** Pan / tilt by look units (mouse counts, or stick deflection x 60 x frame time), divided by the zoom. */
+	void ApplyLook(const FVector2D& Units);
 	void Input_Zoom(const FInputActionValue& Value);
 	void Input_WheelZoom(const FInputActionValue& Value);
 	void Input_AutoStarted(const FInputActionValue& Value);

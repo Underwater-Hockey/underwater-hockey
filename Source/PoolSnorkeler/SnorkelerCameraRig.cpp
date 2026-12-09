@@ -137,6 +137,9 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 	RigLookAction = NewObject<UInputAction>(this, TEXT("IA_RigLook"));
 	RigLookAction->ValueType = EInputActionValueType::Axis2D;
 
+	RigStickLookAction = NewObject<UInputAction>(this, TEXT("IA_RigStickLook"));
+	RigStickLookAction->ValueType = EInputActionValueType::Axis2D;
+
 	RigZoomAction = NewObject<UInputAction>(this, TEXT("IA_RigZoom"));
 	RigZoomAction->ValueType = EInputActionValueType::Axis1D;
 
@@ -152,12 +155,6 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 		N->bX = bX; N->bY = bY; N->bZ = bZ;
 		return N;
 	};
-	auto MakeScale = [this](float Scale)
-	{
-		UInputModifierScalar* Sc = NewObject<UInputModifierScalar>(this);
-		Sc->Scalar = FVector(Scale, Scale, Scale);
-		return Sc;
-	};
 
 	// A / D -> X (the belt axis); the same keys and sign as the swimmer's strafe. Y is ignored.
 	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigMoveAction, EKeys::A); M.Modifiers.Add(MakeNegate(true, true, true)); }
@@ -167,14 +164,9 @@ void ASnorkelerCameraRigPawn::BuildInputAssets()
 	// Mouse look with the swimmer's inverted Y, so pushing the mouse forward tilts the camera up
 	// exactly as it makes the swimmer look up.
 	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigLookAction, EKeys::Mouse2D); M.Modifiers.Add(MakeNegate(false, true, false)); }
-	// Right stick: same sense as the mouse (stick up tilts up) and a rate, not a per-frame delta, so the
-	// pan speed no longer doubles at 120 Hz. x 60 keeps the old 60 Hz speed (the swimmer does the same).
-	{
-		FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigLookAction, EKeys::Gamepad_Right2D);
-		M.Modifiers.Add(MakeNegate(false, true, false));
-		M.Modifiers.Add(NewObject<UInputModifierScaleByDeltaTime>(this));
-		M.Modifiers.Add(MakeScale(60.f));
-	}
+	// Right stick: same sense as the mouse (stick up tilts up), on its own action because it is a RATE: it
+	// used to share RigLookAction as a per-frame delta, so the pan sped up with the frame rate.
+	{ FEnhancedActionKeyMapping& M = RigMappingContext->MapKey(RigStickLookAction, EKeys::Gamepad_Right2D); M.Modifiers.Add(MakeNegate(false, true, false)); }
 
 	// Zoom rate: E / right trigger in, Q / left trigger out. The triggers are analog keys, so half a pull
 	// is half the rate.
@@ -217,6 +209,7 @@ void ASnorkelerCameraRigPawn::SetupPlayerInputComponent(UInputComponent* PlayerI
 	{
 		EIC->BindAction(RigMoveAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Move);
 		EIC->BindAction(RigLookAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Look);
+		EIC->BindAction(RigStickLookAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_StickLook);
 		EIC->BindAction(RigZoomAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_Zoom);
 		EIC->BindAction(RigWheelZoomAction, ETriggerEvent::Triggered, this, &ASnorkelerCameraRigPawn::Input_WheelZoom);
 		EIC->BindAction(RigAutoAction, ETriggerEvent::Started, this, &ASnorkelerCameraRigPawn::Input_AutoStarted);
@@ -265,13 +258,30 @@ void ASnorkelerCameraRigPawn::Input_Look(const FInputActionValue& Value)
 	const FVector2D Axis = Value.Get<FVector2D>();
 	if (bAutoTracking && Axis.Size() > static_cast<double>(AutoCancelLookUnits)) { SetAutoTracking(false); }
 	if (bAutoTracking) { return; }
+	ApplyLook(Axis);
+}
+
+void ASnorkelerCameraRigPawn::Input_StickLook(const FInputActionValue& Value)
+{
+	// The takeover test reads the raw deflection, so it fires the same at any frame rate; only the motion
+	// is a rate (x 60 keeps the old 60 Hz speed, when the stick was one look unit per frame).
+	const FVector2D Axis = Value.Get<FVector2D>();
+	if (bAutoTracking && Axis.Size() > static_cast<double>(AutoCancelLookUnits)) { SetAutoTracking(false); }
+	if (bAutoTracking) { return; }
+	const UWorld* World = GetWorld();
+	const float Dt = World ? World->GetDeltaSeconds() : 0.f;
+	ApplyLook(Axis * (60.0 * Dt));
+}
+
+void ASnorkelerCameraRigPawn::ApplyLook(const FVector2D& Units)
+{
 	// 1 / Zoom: a zoomed-in picture covers fewer degrees, so the same mouse travel moves the frame by
 	// the same fraction of the picture. Signs are the swimmer's: X right = yaw right = pan +; the
 	// swimmer hands Y to AddControllerPitchInput, where a positive value pitches the view DOWN with
 	// the engine default, so a positive Y is a tilt down here too.
 	const float Scale = LookDegreesPerUnit / FMath::Max(Zoom, 1.f);
-	PanDegrees = FMath::Clamp(PanDegrees + static_cast<float>(Axis.X) * Scale, -PanLimitDegrees, PanLimitDegrees);
-	TiltDegrees = FMath::Clamp(TiltDegrees - static_cast<float>(Axis.Y) * Scale, TiltMinDegrees, TiltMaxDegrees);
+	PanDegrees = FMath::Clamp(PanDegrees + static_cast<float>(Units.X) * Scale, -PanLimitDegrees, PanLimitDegrees);
+	TiltDegrees = FMath::Clamp(TiltDegrees - static_cast<float>(Units.Y) * Scale, TiltMinDegrees, TiltMaxDegrees);
 }
 
 void ASnorkelerCameraRigPawn::Input_Zoom(const FInputActionValue& Value)
