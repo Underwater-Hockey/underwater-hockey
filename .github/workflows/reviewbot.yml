@@ -1,0 +1,36 @@
+# ReviewBot: automatic code review on every PR push.
+# Review rules: .claude/skills/reviewbot/SKILL.md. Repo-specific rules: .github/reviewbot.md.
+name: ReviewBot
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: reviewbot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false && !contains(github.event.pull_request.labels.*.name, 'no-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Pushes from the `fix` / `remember` chat commands come from the Claude app; review those too.
+          allowed_bots: "claude"
+          prompt: "/reviewbot ${{ github.repository }}#${{ github.event.pull_request.number }}"
+          claude_args: '--allowedTools "Bash(gh api:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(jq:*),Read,Grep,Glob,Write"'
