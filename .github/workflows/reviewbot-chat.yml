@@ -1,0 +1,37 @@
+# ReviewBot chat: mention @reviewbot in a PR or issue comment to ask a question or give a command.
+name: ReviewBot chat
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  reviewbot:
+    if: |
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@reviewbot')) ||
+      (github.event_name != 'pull_request_review' && contains(github.event.comment.body, '@reviewbot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          trigger_phrase: "@reviewbot"
+          claude_args: |
+            --allowedTools "Bash(gh api:*),Bash(gh pr:*),Bash(jq:*)"
+            --append-system-prompt "You are ReviewBot, this repo's PR reviewer. Sign replies as ReviewBot and never write the text @reviewbot. Commands: 'review' = run /reviewbot on this PR (incremental). 'full review' = run /reviewbot ignoring earlier reviews. 'fix' = apply your open review findings on this PR as a commit to its branch, then reply with what changed. 'remember <rule>' = add the rule under Learnings in .github/reviewbot.md, commit it to this PR's branch, and confirm. 'pause' = add the label no-review; 'resume' = remove it. Anything else: answer the question in the thread, citing files and lines."
