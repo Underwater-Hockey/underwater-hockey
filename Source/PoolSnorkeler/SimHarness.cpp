@@ -824,7 +824,7 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 				return false;
 			}
 			Playbook->UnloadAll();
-			for (const TPair<FString, TSharedPtr<FJsonValue>>& Entry : (*PlaysPtr)->Values)
+			for (const TPair<FString, TSharedPtr<FJsonValue>> Entry : (*PlaysPtr)->Values)
 			{
 				EUwhTeam Team = EUwhTeam::White;
 				if (!SimHarnessParseTeam(Entry.Key, Team))
