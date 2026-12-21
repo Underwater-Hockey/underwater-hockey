@@ -479,6 +479,19 @@ def mobile_switch(mat, x, y, desktop_expr, mobile_expr, what):
     return desktop_expr
 
 
+def use_full_precision(mat, label):
+    """Mobile compiles material maths in half precision by default (r.Mobile.FloatPrecisionMode=0),
+    and on a GPU that runs half as real fp16 (Android Vulkan with shaderFloat16) that tops out at
+    65504. These materials work in world-space centimetres: length() of a 3 m view ray squares
+    ~300^2 per axis, and anything past ~2.5 m overflows to inf. In PP_Underwater that makes the
+    path infinite and the whole view one flat fog colour. Full precision costs a little ALU on a
+    post-process pass and one translucent plane; it is not optional for maths in centimetres."""
+    try:
+        mat.set_editor_property("float_precision_mode", unreal.MaterialFloatPrecisionMode.MFPM_FULL)
+    except Exception as e:
+        warn("%s float_precision_mode: %r" % (label, e))
+
+
 def finish(mat, instanced=True):
     """instanced: mark the material usable on InstancedStaticMeshComponents. Everything the pool
     draws goes through the OlympicPoolActor's 25 ISMs, and a mobile build renders an un-flagged
@@ -805,6 +818,7 @@ def build_underwater_pp(tex):
     mat = new_material("PP_Underwater")
     mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
     set_blendable_location(mat, True)
+    use_full_precision(mat, "PP_Underwater")
 
     scene = node(mat, unreal.MaterialExpressionSceneTexture, -1400, -200,
                  scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
@@ -1067,6 +1081,7 @@ def build_water_material(tex):
     claude_dev_tools rebuild_level - it is ~9 s - or by hand in the material editor.
     """
     mat = new_material("M_Water")
+    use_full_precision(mat, "M_Water")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("two_sided", True)
     # Mobile: this plane never takes part in a lightmap bake (it is a runtime-lit translucent

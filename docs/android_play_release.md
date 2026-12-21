@@ -103,13 +103,15 @@ line-up you want players to start with before the first public release (same ope
 The build includes x86_64, so it runs in Android Studio's emulator without a phone.
 
 1. Android Studio → **More Actions → Virtual Device Manager → Create device**. Pick a phone
-   (e.g. Pixel 8), then a system image with **x86_64** ABI and API 34 or newer, and finish.
-2. In Device Manager, edit the device and set **Graphics** to *Software* (or start it with
-   `emulator -avd <name> -gpu swiftshader_indirect`). With the host GPU the emulator itself
-   crashes ("Failed to find ColorBuffer") at the game's first pipeline. OpenGL is no fallback
-   either: UE 5.8 needs ES 3.2 and the emulator stops at 3.1. The game runs on Vulkan, and the
-   `Android_Emulator` device profile in `Config/Android/AndroidDeviceProfiles.ini` turns off the
-   chunked PSO cache and the SkyLight real-time capture, which assert on the emulator's driver.
+   (e.g. Pixel 8), then an **x86_64** system image for **API 34 or 35** (Android 14/15), and finish.
+2. Leave **Graphics** on *Hardware* (the host GPU). Avoid the API 37 image: its guest Vulkan driver
+   crashes the emulator at the game's first frames. *Software* graphics (`-gpu swiftshader_indirect`)
+   runs but renders bright areas black and noisy. OpenGL is no fallback either: UE 5.8 needs ES 3.2
+   and the emulator stops at 3.1. The game runs on Vulkan, and the `Android_Emulator` device
+   profile in `Config/Android/AndroidDeviceProfiles.ini` turns off the chunked PSO cache and the
+   SkyLight real-time capture, which assert on the emulator's driver.
+   If the emulator won't open, a pending crash-report prompt from an earlier crash can block it:
+   delete the `.dmp` files in `%LOCALAPPDATA%\Temp\AndroidEmulator\emu-crash-*.db`.
 3. Rotate the emulator to landscape, then `.\Scripts\win_build_android.ps1 install`.
 
 Mouse clicks act as single touches, so the floating stick and one button work but not both at
@@ -148,7 +150,7 @@ once. A plugged-in controller works. Frame rate in the emulator says nothing abo
 
 | Symptom | Fix |
 | --- | --- |
-| Crash at start in the emulator | Use Software graphics for the device, and rebuild with `run` so the `Android_Emulator` profile is packaged |
+| Crash at start in the emulator | Use an API 34/35 image with Hardware graphics, and rebuild with `run` so the `Android_Emulator` profile is packaged |
 | `check` says the toolchain is missing | Re-run `SetupAndroid.bat`, then open a new terminal |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` on `install` | A build signed with another key (e.g. from Play) is on the phone: `adb uninstall com.underwaterhockey.poolsnorkeler` |
 | Play: "You need to use a different version code" | Raise `StoreVersion` and rebuild |

@@ -1229,7 +1229,7 @@ namespace
 		const TSharedPtr<FJsonObject>* SkillsObj = nullptr;
 		if (Obj->TryGetObjectField(TEXT("opponent_skills"), SkillsObj) && SkillsObj && SkillsObj->IsValid())
 		{
-			for (const TPair<FString, TSharedPtr<FJsonValue>>& PosPair : (*SkillsObj)->Values)
+			for (const TPair<FString, TSharedPtr<FJsonValue>> PosPair : (*SkillsObj)->Values)
 			{
 				const TSharedPtr<FJsonObject>* Fields = nullptr;
 				if (!PosPair.Value.IsValid() || !PosPair.Value->TryGetObject(Fields) || !Fields || !Fields->IsValid())
@@ -1239,7 +1239,7 @@ namespace
 					continue;
 				}
 				TMap<FString, double>& Values = Out.OpponentSkills.Add(PosPair.Key);
-				for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : (*Fields)->Values)
+				for (const TPair<FString, TSharedPtr<FJsonValue>> Field : (*Fields)->Values)
 				{
 					double Number = 0.0;
 					if (Field.Value.IsValid() && Field.Value->TryGetNumber(Number)) { Values.Add(Field.Key, Number); }
