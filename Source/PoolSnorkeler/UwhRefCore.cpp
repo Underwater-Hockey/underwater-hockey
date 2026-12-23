@@ -938,6 +938,8 @@ namespace UwhRef
 			{
 				const Side Team = S.TimeoutTeam;
 				S.TimeoutTeam = Side::None;
+				S.TimeoutEventId = 0;
+				S.TimeoutPrevStop = StopReason::None;
 				AddEvent(EventKind::TimeoutEnd, Team, 0, 0, 0, "");
 				Raise(AlertKind::TimeoutOver, AlertLevel::Critical,
 					std::string("TIME-OUT OVER - ") + SideName(Team) + " - restart play", Team);
@@ -1043,6 +1045,8 @@ namespace UwhRef
 		S.TimeoutsUsed[0] = 0;
 		S.TimeoutsUsed[1] = 0;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
+		S.TimeoutPrevStop = StopReason::None;
 		S.RefTimeout = false;
 		S.GoalRestartActive = false;
 		ResetPeriodFlags();
@@ -1074,6 +1078,8 @@ namespace UwhRef
 		S.Live = false;
 		S.Stop = StopReason::PeriodEnd;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
+		S.TimeoutPrevStop = StopReason::None;
 		S.RefTimeout = false;
 		S.GoalRestartActive = false;
 		AddEvent(EventKind::PeriodEnd, Side::None, 0, static_cast<int>(Ended), bManual ? 1 : 0, PeriodName(Ended));
@@ -1129,6 +1135,8 @@ namespace UwhRef
 		S.Live = false;
 		S.Stop = StopReason::PeriodEnd;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
+		S.TimeoutPrevStop = StopReason::None;
 		S.RefTimeout = false;
 		S.Shot = ShotState::None;
 		S.GoalRestartActive = false;
@@ -1271,6 +1279,8 @@ namespace UwhRef
 			{
 				AddEvent(EventKind::TimeoutEnd, S.TimeoutTeam, 0, 1, 0, "ended early");
 				S.TimeoutTeam = Side::None;
+				S.TimeoutEventId = 0;
+				S.TimeoutPrevStop = StopReason::None;
 			}
 			S.RefTimeout = false;
 			S.GoalRestartActive = false;
@@ -1398,12 +1408,14 @@ namespace UwhRef
 					: std::string(SideName(Cmd.Team)) + " has no time-out left this half";
 				return false;
 			}
+			const StopReason PrevStop = S.Live ? StopReason::Infringement : S.Stop;
 			StopPlayInternal(StopReason::TeamTimeout);
 			S.TimeoutTeam = Cmd.Team;
+			S.TimeoutPrevStop = PrevStop;
 			S.TimeoutElapsedMs = 0;
 			S.TimeoutWarned = R.TimeoutMs <= R.TimeoutWarningMs;
 			++S.TimeoutsUsed[TeamIdx];
-			AddEvent(EventKind::TeamTimeout, Cmd.Team, 0, static_cast<int>(S.Per), 0, "");
+			S.TimeoutEventId = AddEvent(EventKind::TeamTimeout, Cmd.Team, 0, static_cast<int>(S.Per), 0, "");
 			Raise(AlertKind::TimeoutStarted, AlertLevel::Major,
 				std::string("TIME-OUT ") + SideName(Cmd.Team) + " - " + FormatClock(R.TimeoutMs, false), Cmd.Team);
 			return true;
@@ -1560,10 +1572,15 @@ namespace UwhRef
 				}
 				break;
 			case EventKind::TeamTimeout:
-				if (S.TimeoutTeam == Target->Team)
+				if (S.TimeoutTeam == Target->Team && S.TimeoutEventId == Target->Id)
 				{
 					S.TimeoutTeam = Side::None;
-					if (S.Stop == StopReason::TeamTimeout) { S.Stop = StopReason::Infringement; }
+					S.TimeoutEventId = 0;
+					if (S.Stop == StopReason::TeamTimeout)
+					{
+						S.Stop = S.TimeoutPrevStop != StopReason::None ? S.TimeoutPrevStop : StopReason::Infringement;
+					}
+					S.TimeoutPrevStop = StopReason::None;
 				}
 				if (static_cast<Period>(Target->A) == S.Per && S.TimeoutsUsed[SideIndex(Target->Team)] > 0) { --S.TimeoutsUsed[SideIndex(Target->Team)]; }
 				break;

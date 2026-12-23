@@ -522,6 +522,34 @@ namespace
 		EXPECT_TRUE(E.M.ClockRunning());   // running-time half resumes counting after voiding the timeout
 		EXPECT_TRUE(E.Do(CommandKind::SwapEnds));
 		EXPECT_TRUE(!E.M.State().WhiteOnLeft);
+
+		// Voiding a timeout called during a goal stoppage preserves StopReason::Goal and keeps the clock stopped.
+		Rules GoalStopRules = CmasChampionshipRules();
+		GoalStopRules.GoalStopsClock = true;
+		Desk G(GoalStopRules);
+		G.Do(CommandKind::StartPlay);
+		G.Do(CommandKind::Goal, Side::White, 4);
+		EXPECT_EQ(static_cast<int>(G.M.State().Stop), static_cast<int>(StopReason::Goal));
+		EXPECT_TRUE(!G.M.ClockRunning());
+		G.Do(CommandKind::TeamTimeout, Side::Black);
+		const int GoalTimeoutEvent = G.M.Events().back().Id;
+		EXPECT_TRUE(G.Do(CommandKind::VoidEvent, Side::None, 0, GoalTimeoutEvent));
+		EXPECT_EQ(static_cast<int>(G.M.State().Stop), static_cast<int>(StopReason::Goal));
+		EXPECT_TRUE(!G.M.ClockRunning());
+
+		// Voiding an earlier half's timeout must not cancel a currently active timeout for the same team.
+		Desk H(CmasChampionshipRules());
+		H.Do(CommandKind::StartPlay);
+		H.Do(CommandKind::TeamTimeout, Side::White);
+		const int FirstHalfTimeout = H.M.Events().back().Id;
+		H.Do(CommandKind::StartPlay);
+		H.Do(CommandKind::EndPeriod);   // -> HalfTime
+		H.Do(CommandKind::StartPlay);   // -> SecondHalf
+		H.Do(CommandKind::TeamTimeout, Side::White);
+		EXPECT_TRUE(H.Do(CommandKind::VoidEvent, Side::None, 0, FirstHalfTimeout));
+		EXPECT_EQ(static_cast<int>(H.M.State().TimeoutTeam), static_cast<int>(Side::White));
+		EXPECT_EQ(static_cast<int>(H.M.State().Stop), static_cast<int>(StopReason::TeamTimeout));
+		EXPECT_TRUE(!H.M.ClockRunning());
 	}
 
 	void TestUndoReplayAndSaveFile()
