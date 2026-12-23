@@ -153,6 +153,7 @@ ASnorkelerCharacter::ASnorkelerCharacter(const FObjectInitializer& ObjectInitial
 
 	GearMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic")));
 	SkinMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_Skin.M_Skin")));
+	MaskGlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Pool/Materials/M_MaskGlass.M_MaskGlass")));
 
 	// Low-poly stand-ins for the engine primitives, generated at the same 100 cm size by
 	// Scripts/build_level.py. Soft paths with a graceful fallback, like every other asset the C++
@@ -1067,7 +1068,7 @@ void ASnorkelerCharacter::BuildBody()
 		return C;
 	};
 	// Mask + twin lens + strap, offsets relative to the skull centre. Fitted to the generated head
-	// (SnorkelerBodyMesh.cpp: 16.4 cm across, face at X ~9.3 at the eyes, nose tip at X ~10.9, Z -3.5):
+	// (SnorkelerHeadMesh.cpp). ResolveBodyShapes swaps the mask, strap, cap and snorkel bend for generated meshes:
 	// the frame comes down over the nose to the upper lip, and the strap is an ellipse that clears the
 	// cap all the way round and runs through the ear guards into the sides of the frame.
 	Gear(TEXT("Mask"),      Cube, FVector(9.5f, 0.f, 0.75f), FRotator::ZeroRotator, FVector(0.05f, 0.17f, 0.10f),   false);
@@ -1196,8 +1197,11 @@ void ASnorkelerCharacter::ResolveBodyShapes()
 	{
 		if (!Part) { continue; }
 		const FString N = Part->GetName();
-		if (N == TEXT("Mask"))          { UseGenerated(Part, SnorkelerGearMesh::GetMaskFrame()); }
-		else if (N == TEXT("MaskLens")) { UseGenerated(Part, SnorkelerGearMesh::GetMaskLens()); }
+		if (N == TEXT("Mask"))             { UseGenerated(Part, SnorkelerGearMesh::GetMaskFrame()); }
+		else if (N == TEXT("MaskLens"))    { UseGenerated(Part, SnorkelerGearMesh::GetMaskLens()); }
+		else if (N == TEXT("MaskStrap"))   { UseGenerated(Part, SnorkelerGearMesh::GetMaskStrap()); }
+		else if (N == TEXT("SnorkelBend")) { UseGenerated(Part, SnorkelerGearMesh::GetSnorkelBend()); }
+		else if (N == TEXT("Cap"))         { UseGenerated(Part, SnorkelerGearMesh::GetCap()); }
 	}
 
 	// Soft paths with a graceful fallback: Scripts/build_level.py generates these at the SAME 100 cm
@@ -1370,7 +1374,6 @@ namespace
 	void SnkUploadSections(UProceduralMeshComponent* Target, const FSnkBodyMesh& Source)
 	{
 		Target->ClearAllMeshSections();
-		const TArray<FVector2D> NoUVs;
 		TArray<FVector> SectionPositions;
 		TArray<FVector> SectionNormals;
 		TArray<FProcMeshTangent> SectionTangents;
@@ -1391,7 +1394,7 @@ namespace
 				if (TangentX.SizeSquared() < 1.e-4) { TangentX = FVector::CrossProduct(Normal, FVector::ForwardVector); }
 				SectionTangents.Add(FProcMeshTangent(TangentX.GetSafeNormal(), false));
 			}
-			Target->CreateMeshSection(SectionIndex, SectionPositions, Section.Indices, SectionNormals, NoUVs, Section.Colors, SectionTangents, false);
+			Target->CreateMeshSection(SectionIndex, SectionPositions, Section.Indices, SectionNormals, Section.Paint, Section.Colors, SectionTangents, false);
 		}
 	}
 }
@@ -1423,6 +1426,40 @@ ESnkBuild ASnorkelerCharacter::ResolveBuild() const
 	return (Roll < 2u) ? ESnkBuild::Athletic : ((Roll == 2u) ? ESnkBuild::Lean : ESnkBuild::Stocky);
 }
 
+int32 ASnorkelerCharacter::ResolveFace() const
+{
+	if (!bAiPawn && !bReferee) { return FMath::Clamp(FaceShape, 0, FSnkHeadOptions::NumFaces - 1); }
+	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#face")));
+	return static_cast<int32>(Hash % static_cast<uint32>(FSnkHeadOptions::NumFaces));
+}
+
+void ASnorkelerCharacter::ResolveFaceColors(FLinearColor& OutHair, FLinearColor& OutEyes) const
+{
+	OutHair = HairColor;
+	OutEyes = EyeColor;
+	if (!bAiPawn && !bReferee) { return; }
+	// Dark to light; only fair skin draws from the whole range, dark skin from the first two.
+	static const FLinearColor Hairs[] =
+	{
+		FLinearColor(0.008f, 0.006f, 0.005f),
+		FLinearColor(0.030f, 0.018f, 0.011f),
+		FLinearColor(0.10f, 0.055f, 0.025f),
+		FLinearColor(0.13f, 0.035f, 0.012f),
+		FLinearColor(0.26f, 0.16f, 0.07f),
+	};
+	static const FLinearColor Eyes[] =
+	{
+		FLinearColor(0.035f, 0.016f, 0.009f),
+		FLinearColor(0.10f, 0.045f, 0.018f),
+		FLinearColor(0.16f, 0.17f, 0.08f),
+		FLinearColor(0.14f, 0.24f, 0.34f),
+	};
+	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#hair")));
+	const bool bFair = ResolveSkinColor().R > 0.55f;
+	OutHair = Hairs[Hash % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Hairs)) : 2u)];
+	OutEyes = Eyes[(Hash >> 8) % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Eyes)) : 2u)];
+}
+
 float ASnorkelerCharacter::ResolveStubble() const
 {
 	if (BodyType == ESnorkelerBodyType::Female) { return 0.f; }
@@ -1441,7 +1478,10 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 	const bool bFemale = (BodyType == ESnorkelerBodyType::Female);
 	const int32 Build = static_cast<int32>(ResolveBuild());
 	const bool bFine = bCloseUpMesh && Tier == 0;
-	const int32 Variant = (bFemale ? 1 : 0) | (IsLeftHanded() ? 2 : 0) | (bFine ? 4 : 0) | (Build << 3);
+	// The officials at the referees' table (AI spectators) wear no cap or mask.
+	const bool bBare = bAiPawn && bSpectator;
+	const int32 Face = ResolveFace();
+	const int32 Variant = (bFemale ? 1 : 0) | (IsLeftHanded() ? 2 : 0) | (bFine ? 4 : 0) | (Build << 3) | (Face << 5) | (bBare ? 0x80 : 0);
 	if (SkinnedBodyMesh.IsValid() && SkinnedBodyTier == Tier && SkinnedBodyVariant == Variant) { return; }
 
 	FSnkBodyBuildOptions Options;
@@ -1453,7 +1493,18 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 	Options.bFine = bFine;
 	Options.Build = Build;
 	const TSharedPtr<const FSnkBodyMesh> BodyData = FSnorkelerBodyMeshBuilder::GetBody(Options);
-	const TSharedPtr<const FSnkBodyMesh> HeadData = FSnorkelerBodyMeshBuilder::GetHead(Tier, bFemale, bFine);
+	auto HeadAt = [bFemale, bBare, Face](int32 AtTier, bool bAtFine)
+	{
+		FSnkHeadOptions Head;
+		// A bare face is what one looks at, and the officials are pinned to tier 1: show it whole there.
+		Head.Tier = (bBare && AtTier == 1) ? 0 : AtTier;
+		Head.bFine = bAtFine;
+		Head.bFemale = bFemale;
+		Head.bBare = bBare;
+		Head.Face = Face;
+		return FSnorkelerBodyMeshBuilder::GetHead(Head);
+	};
+	const TSharedPtr<const FSnkBodyMesh> HeadData = HeadAt(Tier, bFine);
 	if (!BodyData.IsValid() || !HeadData.IsValid()) { return; }
 
 	if (!SkinnedBodyMesh.IsValid())
@@ -1466,7 +1517,7 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 			Other.Tier = OtherTier;
 			Other.bFine = (OtherTier == 0);
 			FSnorkelerBodyMeshBuilder::GetBody(Other);
-			FSnorkelerBodyMeshBuilder::GetHead(OtherTier, bFemale, Other.bFine);
+			HeadAt(OtherTier, Other.bFine);
 		}
 	}
 	SkinnedBodyMesh = BodyData;
@@ -1474,12 +1525,16 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 	SnkUploadSections(HeadSkin, *HeadData);
 	SkinnedBodyTier = Tier;
 	SkinnedBodyVariant = Variant;
-	// A body type switched mid-game keeps its material, so the beard shadow has to follow it here.
+	// The material can be older than the swimmer's name or body type, which these are picked by.
+	FLinearColor Hair, Eyes;
+	ResolveFaceColors(Hair, Eyes);
 	for (UProceduralMeshComponent* SkinPart : { SkinnedBody.Get(), HeadSkin.Get() })
 	{
 		if (UMaterialInstanceDynamic* const SkinMid = Cast<UMaterialInstanceDynamic>(SkinPart->GetMaterial(0)))
 		{
 			SkinMid->SetScalarParameterValue(TEXT("Stubble"), ResolveStubble());
+			SkinMid->SetVectorParameterValue(TEXT("HairColor"), Hair);
+			SkinMid->SetVectorParameterValue(TEXT("EyeColor"), Eyes);
 		}
 	}
 	bSkinPoseDirty = true;
@@ -1596,7 +1651,9 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		return M;
 	};
 	UMaterialInterface* Black  = MID(FLinearColor(0.02f, 0.02f, 0.025f), 0.5f);
-	UMaterialInterface* Lens   = MID(FLinearColor(0.025f, 0.04f, 0.05f), 0.04f);   // dark tempered glass: reads by its reflections
+	// Clear glass; without its asset, dark tempered glass that reads by its reflections.
+	UMaterialInterface* Lens = MaskGlassMaterial.LoadSynchronous();
+	if (!Lens) { Lens = MID(FLinearColor(0.025f, 0.04f, 0.05f), 0.04f); }
 	UMaterialInterface* FinCol = MID(FLinearColor(0.90f, 0.78f, 0.05f), 0.45f);   // high-visibility yellow blades
 	// CMAS caps are white or black by team; the AI opponent plays Black, so its cap, suit and glove
 	// are tinted from the Gear|Team colours and read as a different swimmer at a glance.
@@ -1610,6 +1667,10 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		M->SetVectorParameterValue(TEXT("Color"), ResolveSkinColor());
 		M->SetScalarParameterValue(TEXT("Roughness"), SkinRoughness);
 		M->SetScalarParameterValue(TEXT("Stubble"), ResolveStubble());
+		FLinearColor Hair, Eyes;
+		ResolveFaceColors(Hair, Eyes);
+		M->SetVectorParameterValue(TEXT("HairColor"), Hair);
+		M->SetVectorParameterValue(TEXT("EyeColor"), Eyes);
 		Skin = M;
 	}
 	if (!Skin) { Skin = MID(ResolveSkinColor(), SkinRoughness); }   // wet skin: smoother than the old 0.7

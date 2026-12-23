@@ -17,15 +17,18 @@ struct Bvh
 	struct T3 { F3 A, E1, E2; int Id; };
 	std::vector<Node> N;
 	std::vector<T3> T;
-	void Build(const Scene& S)
+	/** The scene's glass, or everything but. */
+	void Build(const Scene& S, bool bGlass)
 	{
 		for (size_t I = 0; I < S.T.size(); ++I)
 		{
+			if ((S.M[S.T[I].M].Kind == 3) != bGlass) { continue; }
 			const F3 A = ToF3(S.V[S.T[I].A].P), B = ToF3(S.V[S.T[I].B].P), C = ToF3(S.V[S.T[I].C].P);
 			T.push_back({ A, B - A, C - A, (int)I });
 		}
 		N.reserve(T.size() * 2 + 2);
 		N.push_back({});
+		if (T.empty()) { N[0] = { { 1e9f, 1e9f, 1e9f }, { 1e9f, 1e9f, 1e9f }, 0, 0 }; return; }
 		Split(0, 0, (int)T.size());
 	}
 	void Split(int Index, int From, int To)
@@ -61,6 +64,7 @@ struct Bvh
 			const float x0 = (Q.Lo.x - O.x) * Inv.x, x1 = (Q.Hi.x - O.x) * Inv.x, y0 = (Q.Lo.y - O.y) * Inv.y, y1 = (Q.Hi.y - O.y) * Inv.y, z0 = (Q.Lo.z - O.z) * Inv.z, z1 = (Q.Hi.z - O.z) * Inv.z;
 			const float Near = fmaxf(fmaxf(fminf(x0, x1), fminf(y0, y1)), fminf(z0, z1)), Far = fminf(fminf(fmaxf(x0, x1), fmaxf(y0, y1)), fmaxf(z0, z1));
 			if (Far < fmaxf(Near, 0.f) || Near > Best) { continue; }
+			if (T.empty()) { return false; }
 			if (Q.Count == 0) { Stack[Sp++] = Q.Left; Stack[Sp++] = Q.Left + 1; continue; }
 			for (int I = Q.Left; I < Q.Left + Q.Count; ++I)
 			{
@@ -83,7 +87,12 @@ struct Rng { uint32 S; float F() { S ^= S << 13; S ^= S >> 17; S ^= S << 5; retu
 
 static F3 GSun = { 0, 0, 1 };
 
-static F3 Shade(const Scene& S, const Bvh& B, F3 P, F3 N, F3 View, const Mat& M, const float* C, float Stubble, Rng& R)
+/** M_Skin's per-swimmer parameters. */
+struct FLook { float Stubble; F3 Hair, Iris; };
+
+static float Step01(float A, float B, float V) { const float T = FMath::Clamp((V - A) / (B - A), 0.f, 1.f); return T * T * (3 - 2 * T); }
+
+static F3 Shade(const Scene& S, const Bvh& B, F3 P, F3 N, F3 View, const Mat& M, const float* C, const float* Paint, const FLook& Look, Rng& R)
 {
 	const F3 SunDir = GSun;
 	F3 Base = ToF3(M.Color);
@@ -99,8 +108,18 @@ static F3 Shade(const Scene& S, const Bvh& B, F3 P, F3 N, F3 View, const Mat& M,
 		// M_Skin's vertex colours: flush (R), openness (G), stubble (B), shine (A).
 		Base = Base * Mix({ 1, 1, 1 }, { 1.06f, 0.70f, 0.66f }, C[0]);
 		Base = Base * Mix({ 0.62f, 0.46f, 0.42f }, { 1, 1, 1 }, C[1]);
-		Base = Mix(Base, Base * F3{ 0.50f, 0.52f, 0.58f }, C[2] * Stubble);
+		Base = Mix(Base, Base * F3{ 0.50f, 0.52f, 0.58f }, C[2] * Look.Stubble);
+		Base = Mix(Base, Look.Hair * (0.35f + 0.65f * C[1]), Step01(0.15f, 0.85f, Paint[0]));
 		Rough = FMath::Clamp(Rough + (0.5f - C[3]) * 0.4f, 0.15f, 1.f);
+		if (Paint[1] > 0.5f)
+		{
+			const float Off = (Paint[1] - 1) * 90;
+			F3 Eye = Mix(Look.Iris * 0.45f, Look.Iris * 1.35f, Step01(7, 19, Off));
+			Eye = Eye * Step01(8.f, 9.5f, Off) * (1 - 0.7f * Step01(18, 22, Off));
+			Eye = Mix(Eye, Mix({ .74f, .71f, .68f }, { .66f, .46f, .42f }, Step01(35, 65, Off)), Step01(20.5f, 23, Off));
+			Base = Eye * C[1];
+			Rough = 0.1f;
+		}
 	}
 	const F3 Org = P + N * 0.12f;   // clear of the flat facets under the smooth normal, as a shadow bias is
 	// Sun, one jittered shadow ray per sample.
@@ -152,7 +171,7 @@ static double Opt(int Argc, char** Argv, const char* Key, double Def)
 }
 
 /** Adds one posed swimmer in full kit, its body space placed in the world by Root. */
-static void AddSwimmer(Scene& S, const FSnkBodyBuildOptions& O, const std::string& PoseName, Xf Root, const FVector& Skin, bool bBlack, bool bKit, bool bFins, float SkinRough)
+static void AddSwimmer(Scene& S, const FSnkBodyBuildOptions& O, const std::string& PoseName, Xf Root, const FVector& Skin, bool bBlack, bool bKit, bool bFins, float SkinRough, int Face)
 {
 	Pose P = MakePose(PoseName);
 	P.Local[0] = Root;
@@ -160,7 +179,9 @@ static void AddSwimmer(Scene& S, const FSnkBodyBuildOptions& O, const std::strin
 #ifdef SNK_BASELINE
 	const TSharedPtr<const FSnkBodyMesh> Head = Builder::GetHead(O.Tier, O.bFemale);
 #else
-	const TSharedPtr<const FSnkBodyMesh> Head = Builder::GetHead(O.Tier, O.bFemale, O.bFine);
+	FSnkHeadOptions HeadO;
+	HeadO.Tier = O.Tier; HeadO.bFine = O.bFine; HeadO.bFemale = O.bFemale; HeadO.bBare = !bKit; HeadO.Face = Face;
+	const TSharedPtr<const FSnkBodyMesh> Head = Builder::GetHead(HeadO);
 #endif
 	const int M0 = (int)S.M.size();
 	const FVector Team = bBlack ? FVector(0.03, 0.03, 0.04) : FVector(0.86, 0.87, 0.89);
@@ -169,7 +190,7 @@ static void AddSwimmer(Scene& S, const FSnkBodyBuildOptions& O, const std::strin
 	S.M.push_back({ O.bReferee ? FVector(1, .35, .02) : (bBlack ? FVector(.85, .06, .06) : FVector(.05, .5, .95)), 0.55f, 0 });
 	S.M.push_back({ FVector(1, .35, .02), 0.6f, 0 });
 	S.M.push_back({ O.bReferee ? FVector(.8, .03, .03) : Team, 0.45f, 0 });
-	S.M.push_back({ FVector(.025, .04, .05), 0.12f, 0 });
+	S.M.push_back({ FVector(.80, .90, .92), 0.05f, 3 });
 	S.M.push_back({ FVector(.02, .02, .025), 0.5f, 0 });
 	S.M.push_back({ FVector(.9, .78, .05), 0.45f, 0 });
 	const int BodyMat[] = { M0, M0 + 1, M0 + 2, M0 + 3 };
@@ -182,15 +203,11 @@ static void AddSwimmer(Scene& S, const FSnkBodyBuildOptions& O, const std::strin
 	{
 		AddStatic(S, SnorkelerGearMesh::GetMaskFrame(), HeadX, M0 + 4);
 		AddStatic(S, SnorkelerGearMesh::GetMaskLens(), HeadX, M0 + 5);
-		AddPrimitive(S, false, HeadX, FVector(-1, 0, 4.5), Rot(0), FVector(.226, .19, .19), M0 + 4);
-		AddPrimitive(S, true, HeadX, FVector(-.3, 0, 3), Rot(0), FVector(.245, .20, .03), M0 + 4);
+		AddStatic(S, SnorkelerGearMesh::GetCap(), HeadX, M0 + 4);
+		AddStatic(S, SnorkelerGearMesh::GetMaskStrap(), HeadX, M0 + 4);
+		AddStatic(S, SnorkelerGearMesh::GetSnorkelBend(), HeadX, M0 + 4);
 		for (double Side : { -1., 1. }) { AddPrimitive(S, true, HeadX, FVector(-1, 9.2 * Side, .5), Rot(0, 0, 90), FVector(.09, .09, .035), M0 + 4); }
 		AddPrimitive(S, true, HeadX, FVector(4, -11.5, 13), Rot(0), FVector(.027, .027, .30), M0 + 4);
-		const FVector From(9.8, -.8, -7.4), To(4, -11.5, -1.5), D = To - From;
-		const FVector Z = D.GetSafeNormal(), X = FVector::CrossProduct(FVector(0, 1, 0), Z).GetSafeNormal(), Y = FVector::CrossProduct(Z, X);
-		Xf Bend; const FVector Ax[3] = { X, Y, Z };
-		for (int I = 0; I < 3; ++I) { Bend.M[I][0] = Ax[I].X; Bend.M[I][1] = Ax[I].Y; Bend.M[I][2] = Ax[I].Z; }
-		AddPrimitive(S, true, HeadX, (From + To) * .5, Bend, FVector(.027, .027, D.Size() / 100), M0 + 4);
 	}
 	if (bKit && !O.bReferee && (PoseName == "swim" || PoseName == "reach"))
 	{
@@ -225,14 +242,15 @@ static int RunRender(int Argc, char** Argv)
 	Xf Root;
 	// Prone: belly 25 cm off the tile, as on the pool floor. Pitch -90 lays body +Z along +X, face down.
 	if (bProne) { Root = Then(Rot(-90), Move(FVector(-90, 0, 38))); }
-	AddSwimmer(S, O, PoseName, Root, Skin, bBlack, bKit, Opt(Argc, Argv, "fins", bKit ? 1 : 0) > 0, (float)Opt(Argc, Argv, "rough", .45));
+	AddSwimmer(S, O, PoseName, Root, Skin, bBlack, bKit, Opt(Argc, Argv, "fins", bKit ? 1 : 0) > 0, (float)Opt(Argc, Argv, "rough", .45), (int)Opt(Argc, Argv, "face", 0));
 	const int Floor = (int)S.M.size();
 	S.M.push_back({ bProne ? FVector(.55, .62, .62) : FVector(.42, .44, .46), 0.7f, bProne ? 2 : 0 });
 	const double Fz = Opt(Argc, Argv, "floor", bProne ? 0 : -0.2), Big = 3000;
 	const int Base = (int)S.V.size();
 	for (int I = 0; I < 4; ++I) { S.V.push_back({ FVector(I & 1 ? Big : -Big, I & 2 ? Big : -Big, Fz), FVector(0, 0, 1), { 0, 1, 0, .5f } }); }
 	S.T.push_back({ Base, Base + 1, Base + 3, Floor }); S.T.push_back({ Base, Base + 3, Base + 2, Floor });
-	Bvh B; B.Build(S);
+	Bvh B; B.Build(S, false);
+	Bvh Glass; Glass.Build(S, true);
 
 	// view = azimuth,elevation,distance,targetX,targetY,targetZ,fov
 	double Cam[7] = { 0, 5, 400, 0, 0, 90, 30 };
@@ -247,7 +265,10 @@ static int RunRender(int Argc, char** Argv)
 	// Left-handed world (UE): the picture's right is Up x Forward.
 	const F3 Right = Norm(Cross({ 0, 0, 1 }, Fwd)), Up = Cross(Fwd, Right);
 	const int W = (int)Opt(Argc, Argv, "w", 700), H = (int)Opt(Argc, Argv, "h", 900), Spp = (int)Opt(Argc, Argv, "spp", 6);
-	const float Tn = tanf((float)Cam[6] * UE_PI / 360), Stubble = (float)Opt(Argc, Argv, "stubble", 0);
+	const float Tn = tanf((float)Cam[6] * UE_PI / 360);
+	static const F3 Hairs[] = { { .030f, .018f, .011f }, { .008f, .006f, .005f }, { .10f, .055f, .025f }, { .26f, .16f, .07f }, { .13f, .035f, .012f } };
+	static const F3 Irises[] = { { .10f, .045f, .018f }, { .14f, .24f, .34f }, { .16f, .17f, .08f }, { .035f, .016f, .009f } };
+	const FLook Look = { (float)Opt(Argc, Argv, "stubble", 0), Hairs[(int)Opt(Argc, Argv, "hair", 0) % 5], Irises[(int)Opt(Argc, Argv, "iris", 0) % 4] };
 	std::vector<uint8> Img(W * H * 3);
 	auto Work = [&](int Start, int Step)
 	{
@@ -269,10 +290,22 @@ static int RunRender(int Argc, char** Argv)
 						const Vtx &A = S.V[Tr.A], &Bv = S.V[Tr.B], &Cv = S.V[Tr.C];
 						F3 N = Norm(ToF3(A.N) * (1 - u - v) + ToF3(Bv.N) * u + ToF3(Cv.N) * v);
 						if (Dot(N, D) > 0 && S.M[Tr.M].Kind == 2) { N = N * -1.f; }
-						float VC[4];
+						float VC[4], Pt[2];
+						for (int I = 0; I < 2; ++I) { Pt[I] = A.Paint[I] * (1 - u - v) + Bv.Paint[I] * u + Cv.Paint[I] * v; }
 						for (int I = 0; I < 4; ++I) { VC[I] = A.C[I] * (1 - u - v) + Bv.C[I] * u + Cv.C[I] * v; }
-						C = Shade(S, B, Eye + D * T, N, D * -1.f, S.M[Tr.M], VC, Stubble, R);
+						C = Shade(S, B, Eye + D * T, N, D * -1.f, S.M[Tr.M], VC, Pt, Look, R);
 						if (Tr.M == Floor) { C = Mix(C, { 0.55f, 0.63f, 0.68f }, 1 - expf(-FMath::Max(T - (float)Cam[2], 0.f) / 900)); }
+					}
+					// The mask's glass: a light tint and the sky and sun in it (M_MaskGlass).
+					float Tg = T;
+					if (Glass.Hit(Eye, D, Tg, Id, u, v, false))
+					{
+						const Tri& Tr = S.T[Id];
+						const F3 N = Norm(ToF3(S.V[Tr.A].N) * (1 - u - v) + ToF3(S.V[Tr.B].N) * u + ToF3(S.V[Tr.C].N) * v);
+						const float Nv = FMath::Clamp(-Dot(N, D), 0.f, 1.f), Fr = 0.04f + 0.96f * powf(1 - Nv, 5.f);
+						const F3 Rf = D - N * (2 * Dot(N, D));
+						C = C * ToF3(S.M[Tr.M].Color) * (1 - Fr) + Mix({ 0.42f, 0.45f, 0.47f }, { 0.6f, 0.78f, 0.95f }, Rf.z * .5f + .5f) * Fr;
+						C = C + F3{ 1, .95f, .9f } * (6 * powf(FMath::Max(Dot(Rf, GSun), 0.f), 600));
 					}
 					Sum = Sum + C;
 				}

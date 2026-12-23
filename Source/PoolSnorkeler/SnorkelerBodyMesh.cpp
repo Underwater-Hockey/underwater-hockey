@@ -105,8 +105,6 @@ namespace
 		float VNeg = 0.f;
 		/** Superellipse exponent: 2 is an ellipse, higher is boxier (a torso is ~2.4). */
 		float Exponent = 2.f;
-		/** Extra push along +AxisV concentrated in a ~12 degree wedge: the nose. */
-		float NoseAmp = 0.f;
 		/** Extra push along +AxisV in two soft lobes SnkLobeAngle either side of the front centre line,
 		    with a shallow dip between them: the bust on the female torso. */
 		float LobeAmp = 0.f;
@@ -159,11 +157,8 @@ namespace
 		float ClothAmount = 0.55f;
 		/** Even flush over the whole part, 0..1. */
 		float Flush = 0.f;
-		bool bFace = false;
 		/** Torso: skin near a shoulder joint follows part of the arm's swing. */
 		bool bSoftShoulders = false;
-		/** Packs vertices toward the front of the loft (the face), 0 = even. */
-		float FrontBias = 0.f;
 	};
 
 	/** 0 outside [0, 1], smooth, 1 at 0. */
@@ -200,10 +195,9 @@ namespace
 	};
 
 	/** Angle of a ring's vertex: 0 is +AxisV (the front of a vertical part), 90 degrees is +AxisU. */
-	float SnkSideAngle(int32 Side, int32 NumSides, float FrontBias)
+	float SnkSideAngle(int32 Side, int32 NumSides)
 	{
-		const float Even = 2.f * UE_PI * static_cast<float>(Side) / static_cast<float>(NumSides);
-		return Even - FrontBias * FMath::Sin(Even);
+		return 2.f * UE_PI * static_cast<float>(Side) / static_cast<float>(NumSides);
 	}
 
 	FVector3f SnkRingPoint(const FSnkRing& Ring, float Theta)
@@ -213,10 +207,6 @@ namespace
 		const float CosT = FMath::Cos(Theta);
 		const float AlongU = FMath::Sign(SinT) * FMath::Pow(FMath::Abs(SinT), Shape) * (SinT >= 0.f ? Ring.UPos : Ring.UNeg);
 		float AlongV = FMath::Sign(CosT) * FMath::Pow(FMath::Abs(CosT), Shape) * (CosT >= 0.f ? Ring.VPos : Ring.VNeg);
-		if (Ring.NoseAmp > 0.f && CosT > 0.f)
-		{
-			AlongV += Ring.NoseAmp * FMath::Pow(CosT, 32.f);
-		}
 		if (Ring.LobeAmp > 0.f && CosT > 0.f)
 		{
 			// cos^10 of the distance from the nearer lobe centre: ~1 at the lobe, ~0.34 on the
@@ -443,7 +433,7 @@ namespace
 				}
 				for (int32 Side = 0; Side < NumSides; ++Side)
 				{
-					Pos.Add(Ring.Points.Num() == NumSides ? Ring.Points[Side] : SnkRingPoint(Ring, SnkSideAngle(Side, NumSides, Surface.FrontBias)));
+					Pos.Add(Ring.Points.Num() == NumSides ? Ring.Points[Side] : SnkRingPoint(Ring, SnkSideAngle(Side, NumSides)));
 					VertKey.Add(Ring.Key);
 					VertSection.Add(Ring.Section);
 				}
@@ -569,21 +559,12 @@ namespace
 			VertColor.Reserve(Pos.Num());
 			for (int32 Vert = 0; Vert < Pos.Num(); ++Vert)
 			{
-				const FVector3f At = ToPart(Pos[Vert], Surface);
 				const FVector3f Offset = Around[Vert] / FMath::Max(Count[Vert], 1.f) - Pos[Vert];
 				const float Depth = FVector3f::DotProduct(Offset, Nrm[Vert]) / FMath::Max(Offset.Size() + 0.25f, 0.01f);
 				const float Mottle = SnkMottle(Pos[Vert]);
-				float Stubble = 0.f;
-				float Shine = 0.5f + 0.10f * Mottle;
-				if (Surface.bFace)
-				{
-					// Beard line: jaw, chin, upper lip and the top of the throat, clear of the lips.
-					Stubble = SnkSmooth(-2.6f, -5.0f, At.Z) * SnkSmooth(-2.0f, 2.0f, At.X);
-					Stubble *= 1.f - FMath::Clamp(Flush[Vert] * 1.6f, 0.f, 1.f);
-					Shine += 0.12f * SnkSmooth(6.f, 9.f, At.X);
-				}
+				const float Shine = 0.5f + 0.10f * Mottle;
 				VertColor.Add(FColor(SnkByte(Flush[Vert] + 0.05f + 0.07f * Mottle),
-					SnkByte(1.f - 0.75f * FMath::Clamp(Depth, 0.f, 1.f)), SnkByte(Stubble), SnkByte(Shine)));
+					SnkByte(1.f - 0.75f * FMath::Clamp(Depth, 0.f, 1.f)), 0, SnkByte(Shine)));
 			}
 
 			// Skin round the shoulder joints follows part of the arm: the deltoid, pectoral and shoulder blade
@@ -811,7 +792,7 @@ namespace
 					const int32 NumSides = FMath::Max(Radial, 3);
 					for (int32 Vert = 0; Vert < NumSides; ++Vert)
 					{
-						const float Theta = SnkSideAngle(Vert, NumSides, Surface.FrontBias);
+						const float Theta = SnkSideAngle(Vert, NumSides);
 						Ring.Points.Add(SnkRingPoint(MakeRing(SnkSampleRow(Rows, Row.At + Follow * HemCurve.Shift(Theta)), Extra), Theta));
 					}
 				}
@@ -1074,32 +1055,6 @@ namespace
 			{  -2.2f, -2.6f,  12.6f,  -2.2f, -2.6f,  10.0f,  1.9f, -0.5f, 0.00f },
 			{  -0.2f,  3.1f,   9.0f,  -0.2f,  3.1f,   8.4f,  1.8f,  0.6f, 0.12f },   // ankle bones
 			{   0.4f, -3.1f,  10.0f,   0.4f, -3.1f,   9.4f,  1.8f,  0.6f, 0.12f },
-		};
-		return Brushes;
-	}
-
-	/** Head (HeadGear space). The mask covers the eyes and nose and the cap the ears, so the work is in what
-	    shows: the lips and the creases round them, chin, jaw, cheeks and the throat's edge. */
-	const TArray<FSnkBrush>& SnkHeadBrushes()
-	{
-		static const TArray<FSnkBrush> Brushes =
-		{
-			//  from                     to                       radius  amp    flush
-			{   9.2f,  0.0f,   2.6f,   9.8f,  0.0f,  -2.8f,  1.8f,  1.5f, 0.05f },   // bridge of the nose
-			{  10.0f,  0.0f,  -3.2f,  10.0f,  0.0f,  -3.3f,  1.9f,  1.0f, 0.30f },   // tip
-			{   8.9f,  1.3f,  -3.6f,   8.9f,  1.3f,  -3.7f,  1.3f,  0.5f, 0.25f },   // nostrils
-			{   8.4f,  3.4f,   1.8f,   8.4f,  3.6f,   1.8f,  2.8f, -1.2f, 0.10f },   // eye sockets
-			{   9.2f,  1.6f,   4.4f,   8.0f,  5.0f,   4.4f,  1.8f,  0.5f, 0.00f },   // brow
-			{   6.8f,  4.8f,  -1.6f,   4.6f,  6.6f,  -0.8f,  3.4f,  0.4f, 0.22f },   // cheekbone
-			{   6.0f,  5.6f,  -5.2f,   5.6f,  5.6f,  -6.6f,  3.0f, -0.05f, 0.08f },   // cheek
-			{   8.2f,  2.2f,  -4.2f,   7.4f,  3.7f,  -6.6f,  1.5f, -0.12f, 0.00f },   // crease from nose to mouth
-			{   8.6f,  0.0f,  -4.6f,   8.6f,  0.0f,  -5.8f,  0.8f, -0.2f, 0.00f },   // groove of the upper lip
-			{   8.6f,  0.0f,  -6.7f,   7.8f,  2.1f,  -6.9f,  1.0f,  0.55f, 0.80f },  // upper lip
-			{   8.4f,  0.0f,  -8.0f,   7.7f,  1.8f,  -7.8f,  1.1f,  0.70f, 0.80f },  // lower lip
-			{   9.0f,  0.0f,  -7.35f,  8.0f,  1.9f,  -7.3f,  0.8f, -0.26f, 0.35f },  // the line between them
-			{   7.6f,  0.0f,  -9.1f,   7.1f,  1.6f,  -9.0f,  1.0f, -0.4f, 0.00f },   // crease above the chin
-			{   7.2f,  0.0f, -10.2f,   7.0f,  0.9f, -10.2f,  2.0f,  0.7f, 0.05f },   // chin
-			{  -0.6f,  6.4f,  -6.6f,   4.6f,  4.8f,  -9.4f,  1.9f,  0.4f, 0.00f },   // jaw line
 		};
 		return Brushes;
 	}
@@ -1519,123 +1474,6 @@ namespace
 			Writer.WeldNormals(LegPart, LegPart + 1, Reach * 0.6f);
 		}
 	}
-
-	// ---------------------------------------------------------------------------------------------
-	// Head, in HeadGear space (origin at the skull centre, +X face, +Y right, +Z up), lofted chin ->
-	// crown. U = half-width, V+ = face, V- = back of the skull, OffV = centre X. Sized so the cap,
-	// ear guards, mask and strap in BuildBody fit over it (breadth 16.4, length ~19.5, height 24.6):
-	// the face comes out through the front of the cap's ellipsoid, the nose sits inside the mask,
-	// the mouth under it at the snorkel's mouthpiece.
-	// ---------------------------------------------------------------------------------------------
-	struct FSnkHeadRow { float Z; float HalfW; float Front; float Back; float CentreX; float Exp; float Nose; int32 MaxTier; };
-
-	/** The female head: ~6% narrower and ~4% shorter front to back, a narrower rounder jaw and chin, a
-	    smaller nose and a softer brow, with the same ring count. The face still reaches X ~9 at the eyes
-	    and the nose tip ~10, inside the mask frame (X 7..12), the cranium sits deeper inside the cap than
-	    the male one does, and the head's sides still meet the ear guards' inner faces (Y 7.45). */
-	const FSnkHeadRow SnkHeadRowsFemale[] =
-	{
-		//  z      half-W front back  cx    exp   nose  tier
-		{ -11.0f, 0.0f,  0.0f, 0.0f,  2.6f, 2.0f,  0.0f, 2 },   // under the chin
-		{ -10.1f, 3.2f,  4.1f, 2.8f,  3.0f, 2.0f,  0.0f, 2 },   // chin
-		{  -8.2f, 5.0f,  5.0f, 6.0f,  2.4f, 2.0f,  0.0f, 1 },   // jaw
-		{  -5.8f, 6.3f,  7.4f, 7.6f,  1.0f, 2.05f, 0.0f, 2 },   // mouth
-		{  -3.4f, 6.9f,  8.0f, 8.5f,  0.6f, 2.1f,  1.4f, 1 },   // nose tip
-		{  -0.9f, 7.25f, 8.4f, 9.2f,  0.3f, 2.15f, 1.2f, 2 },   // cheekbones
-		{   2.0f, 7.55f, 8.95f, 9.6f, 0.0f, 2.15f, 0.5f, 1 },   // eyes, bridge of the nose
-		{   5.0f, 7.7f,  9.05f, 9.75f, -0.1f, 2.1f, 0.0f, 2 },  // brow
-		{   8.0f, 7.35f, 8.6f, 9.3f, -0.3f, 2.05f, 0.0f, 1 },   // forehead
-		{  10.4f, 6.0f,  6.9f, 7.6f, -0.4f, 2.0f,  0.0f, 2 },
-		{  11.8f, 3.8f,  4.2f, 4.6f, -0.4f, 2.0f,  0.0f, 1 },
-		{  12.7f, 0.0f,  0.0f, 0.0f, -0.4f, 2.0f,  0.0f, 2 },   // crown
-	};
-
-	void SnkBuildHeadMesh(int32 Tier, bool bFemale, bool bFine, FSnkBodyMesh& Out)
-	{
-		static const FSnkHeadRow MaleRows[] =
-		{
-			//  z      half-W front back  cx    exp   nose  tier
-			{ -11.6f, 0.0f, 0.0f, 0.0f,  2.5f, 2.0f, 0.0f, 2 },   // under the chin
-			{ -10.6f, 3.8f, 4.5f, 3.0f,  3.0f, 2.0f, 0.0f, 2 },   // chin
-			{  -8.5f, 5.8f, 5.2f, 6.5f,  2.5f, 2.2f, 0.0f, 1 },   // jaw
-			{  -6.0f, 6.9f, 7.8f, 8.0f,  1.0f, 2.2f, 0.0f, 2 },   // mouth
-			{  -3.5f, 7.4f, 8.4f, 8.9f,  0.6f, 2.3f, 1.9f, 1 },   // nose tip
-			{  -1.0f, 7.7f, 8.8f, 9.6f,  0.3f, 2.3f, 1.6f, 2 },   // cheekbones
-			{   2.0f, 8.0f, 9.3f, 10.0f, 0.0f, 2.3f, 0.7f, 1 },   // eyes, bridge of the nose
-			{   5.0f, 8.2f, 9.5f, 10.1f, -0.1f, 2.2f, 0.0f, 2 },  // brow
-			{   8.0f, 7.8f, 8.9f, 9.6f, -0.3f, 2.1f, 0.0f, 1 },   // forehead
-			{  10.5f, 6.4f, 7.2f, 7.9f, -0.4f, 2.0f, 0.0f, 2 },
-			{  12.0f, 4.0f, 4.4f, 4.8f, -0.4f, 2.0f, 0.0f, 1 },
-			{  13.0f, 0.0f, 0.0f, 0.0f, -0.4f, 2.0f, 0.0f, 2 },   // crown
-		};
-		FSnkMeshWriter Writer(Out);
-		const uint16 HeadKey = Writer.Key(ESnkBodyBone::Head, 1.f);
-		TArray<FSnkRing> Rings;
-		const TArrayView<const FSnkHeadRow> Rows = bFemale
-			? TArrayView<const FSnkHeadRow>(SnkHeadRowsFemale, UE_ARRAY_COUNT(SnkHeadRowsFemale))
-			: TArrayView<const FSnkHeadRow>(MaleRows, UE_ARRAY_COUNT(MaleRows));
-		auto AddRing = [&Rings, HeadKey](const FSnkHeadRow& Row)
-		{
-			FSnkRing Ring;
-			Ring.Centre = FVector3f(Row.CentreX, 0.f, Row.Z);
-			Ring.AxisU = FVector3f(0.f, 1.f, 0.f);
-			Ring.AxisV = FVector3f(1.f, 0.f, 0.f);
-			Ring.UPos = Ring.UNeg = Row.HalfW;
-			Ring.VPos = Row.Front;
-			Ring.VNeg = Row.Back;
-			Ring.Exponent = Row.Exp;
-			Ring.NoseAmp = Row.Nose;
-			Ring.Key = HeadKey;
-			Ring.Section = SnkSkin;
-			Rings.Add(Ring);
-		};
-		if (Tier > 0)
-		{
-			for (const FSnkHeadRow& Row : Rows)
-			{
-				if (Row.MaxTier >= Tier) { AddRing(Row); }
-			}
-			Writer.Loft(Rings, (Tier == 1) ? 12 : 8);
-			return;
-		}
-
-		// Tier 0: resample the table like the body's (its rows carry the same fields under other names)
-		// and model the face with brushes; the nose is one of them, so the wedge in the rows is dropped.
-		TArray<FSnkRow> Table;
-		TArray<FSnkRow> Shape;
-		for (const FSnkHeadRow& Row : Rows)
-		{
-			Table.Add({ Row.Z, Row.HalfW, Row.Exp, Row.Front, Row.Back, Row.CentreX, ESnkBodyBone::Head, 1.f, 2 });
-		}
-		for (int32 Index = 0; Index + 1 < Table.Num(); ++Index)
-		{
-			const float From = Table[Index].At;
-			const float To = Table[Index + 1].At;
-			const bool bCap = (Index == 0 || Index + 2 == Table.Num());
-			// The mouth and chin are what a mask leaves showing, so that is where the rings go.
-			const float Step = (From < -2.f) ? (bFine ? 0.42f : 0.95f) : (bFine ? 1.0f : 2.2f);
-			const int32 Count = bCap ? 4 : FMath::Max(1, FMath::RoundToInt32((To - From) / Step));
-			for (int32 Sub = 0; Sub < Count; ++Sub)
-			{
-				float T = static_cast<float>(Sub) / static_cast<float>(Count);
-				if (bCap) { T = (Index == 0) ? T * T : 1.f - (1.f - T) * (1.f - T); }
-				Shape.Add(SnkSampleRow(Table, FMath::Lerp(From, To, T)));
-			}
-		}
-		Shape.Add(Table.Last());
-		for (const FSnkRow& Row : Shape)
-		{
-			const bool bPole = (Row.UPos <= 0.f);
-			AddRing({ Row.At, Row.UPos, bPole ? 0.f : Row.VPos, bPole ? 0.f : Row.VNeg, Row.OffV, 2.15f, 0.f, 0 });
-		}
-		FSnkSurface Surface;
-		Surface.Brushes = &SnkHeadBrushes();
-		Surface.Amount = bFemale ? 0.85f : 1.f;
-		Surface.Flush = 0.10f;
-		Surface.bFace = true;
-		Surface.FrontBias = 0.5f;
-		Writer.Loft(Rings, bFine ? 60 : 28, Surface);
-	}
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1728,21 +1566,6 @@ TSharedPtr<const FSnkBodyMesh> FSnorkelerBodyMeshBuilder::GetBody(const FSnkBody
 	Clamped.Build = Build;
 	Clamped.bFine = Options.bFine && Tier == 0;
 	SnkBuildBodyMesh(Clamped, Mesh.Get());
-	TSharedPtr<const FSnkBodyMesh> Shared = Mesh;
-	Cache.Add(CacheKey, Shared);
-	return Shared;
-}
-
-TSharedPtr<const FSnkBodyMesh> FSnorkelerBodyMeshBuilder::GetHead(int32 Tier, bool bFemale, bool bFine)
-{
-	static TMap<int32, TSharedPtr<const FSnkBodyMesh>> Cache;
-	const int32 Clamped = FMath::Clamp(Tier, 0, 2);
-	const bool bDense = bFine && Clamped == 0;
-	const int32 CacheKey = Clamped | (bFemale ? 0x10 : 0) | (bDense ? 0x20 : 0);
-	if (const TSharedPtr<const FSnkBodyMesh>* Found = Cache.Find(CacheKey)) { return *Found; }
-
-	TSharedRef<FSnkBodyMesh> Mesh = MakeShared<FSnkBodyMesh>();
-	SnkBuildHeadMesh(Clamped, bFemale, bDense, Mesh.Get());
 	TSharedPtr<const FSnkBodyMesh> Shared = Mesh;
 	Cache.Add(CacheKey, Shared);
 	return Shared;

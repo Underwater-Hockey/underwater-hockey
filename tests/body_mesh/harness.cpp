@@ -125,8 +125,8 @@ static Pose MakePose(const std::string& Name)
 	return P;
 }
 
-struct Vtx { FVector P, N; float C[4]; };
-struct Mat { FVector Color; float Rough; int Kind; };   // Kind 0 plain, 1 skin, 2 floor
+struct Vtx { FVector P, N; float C[4]; float Paint[2] = { 0, 0 }; };
+struct Mat { FVector Color; float Rough; int Kind; };   // Kind 0 plain, 1 skin, 2 floor, 3 glass
 struct Tri { int A, B, C, M; };
 struct Scene { std::vector<Vtx> V; std::vector<Tri> T; std::vector<Mat> M; };
 
@@ -166,6 +166,7 @@ static void AddMesh(Scene& S, const FSnkBodyMesh& Mesh, const std::vector<Xf>& P
 #ifndef SNK_BASELINE
 			const FColor& C = Src.Colors[I];
 			V.C[0] = C.R / 255.f; V.C[1] = C.G / 255.f; V.C[2] = C.B / 255.f; V.C[3] = C.A / 255.f;
+			if (Src.Paint.Num() > 0) { V.Paint[0] = (float)Src.Paint[I].X; V.Paint[1] = (float)Src.Paint[I].Y; }
 #endif
 			S.V.push_back(V);
 		}
@@ -175,7 +176,7 @@ static void AddMesh(Scene& S, const FSnkBodyMesh& Mesh, const std::vector<Xf>& P
 static void AddStatic(Scene& S, const UStaticMesh* Mesh, const Xf& X, int M)
 {
 	const int Base = (int)S.V.size();
-	for (size_t I = 0; I < Mesh->Mesh.P.size(); ++I) { S.V.push_back({ X.Point(Mesh->Mesh.P[I]), X.Dir(Mesh->Mesh.N[I]), { 0, 1, 0, .5f } }); }
+	for (size_t I = 0; I < Mesh->Mesh.P.size(); ++I) { S.V.push_back(Vtx{ X.Point(Mesh->Mesh.P[I]), X.Dir(Mesh->Mesh.N[I]), { 0, 1, 0, .5f } }); }
 	for (size_t I = 0; I + 2 < Mesh->Mesh.Idx.size(); I += 3) { S.T.push_back({ Base + Mesh->Mesh.Idx[I], Base + Mesh->Mesh.Idx[I + 1], Base + Mesh->Mesh.Idx[I + 2], M }); }
 }
 /** The engine sphere / cylinder at BuildBody's scale (a 100 cm primitive). */

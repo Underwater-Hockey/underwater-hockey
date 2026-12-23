@@ -329,6 +329,11 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Body") TObjectPtr<class UProceduralMeshComponent> HeadSkin;
 	/** Skin colour of the human player's swimmer (linear, into M_Plastic's Color). */
 	UPROPERTY(EditAnywhere, Category = "Body|Look") FLinearColor SkinColor = FLinearColor(0.70f, 0.46f, 0.34f);
+	/** The human player's own face: one of FSnkHeadOptions::NumFaces sets of proportions, hair (brows, and the
+	    scalp of a bare head) and eyes. Bots and referees get theirs by name (ResolveFace, ResolveFaceColors). */
+	UPROPERTY(EditAnywhere, Category = "Body|Look", meta = (ClampMin = "0", ClampMax = "3")) int32 FaceShape = 0;
+	UPROPERTY(EditAnywhere, Category = "Body|Look") FLinearColor HairColor = FLinearColor(0.030f, 0.018f, 0.011f);
+	UPROPERTY(EditAnywhere, Category = "Body|Look") FLinearColor EyeColor = FLinearColor(0.10f, 0.045f, 0.018f);
 	/** Bots and referees pick a skin tone from a small range, keyed off the actor name, instead of all
 		wearing SkinColor. */
 	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bVarySkinTone = true;
@@ -404,6 +409,9 @@ protected:
 	/** Skin (body + head): M_Skin from Scripts/build_level.py, a subsurface-scattering material with the same
 	    Color / Roughness parameters as GearMaterial, which it falls back to when missing. */
 	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> SkinMaterial;
+	/** The mask's lenses: M_MaskGlass from Scripts/build_level.py, clear enough to see the eyes through.
+	    Opaque dark glass on GearMaterial when missing. */
+	UPROPERTY(EditAnywhere, Category = "Assets") TSoftObjectPtr<UMaterialInterface> MaskGlassMaterial;
 	bool bHasSkeletalBody = false;
 	void BuildBody();
 	void ApplyGearMaterials();
@@ -430,13 +438,17 @@ protected:
 	FLinearColor ResolveSkinColor() const;
 	/** Physique of the generated body, picked by name for bots and referees. */
 	ESnkBuild ResolveBuild() const;
+	/** Face proportions, picked by name for bots and referees. */
+	int32 ResolveFace() const;
+	/** Hair and eye colour that go with this pawn's skin tone. */
+	void ResolveFaceColors(FLinearColor& OutHair, FLinearColor& OutEyes) const;
 	/** Beard shadow for M_Skin's Stubble parameter: 0 on a female body. */
 	float ResolveStubble() const;
 	/** Bind-pose mesh the SkinnedBody sections were created from (shared between pawns). */
 	TSharedPtr<const struct FSnkBodyMesh> SkinnedBodyMesh;
 	int32 SkinnedBodyTier = INDEX_NONE;
 	/** Body type and stick hand the uploaded sections were built for (bit 0 female, bit 1 left,
-	    bit 2 close-up mesh, bits 3-4 build). */
+	    bit 2 close-up mesh, bits 3-4 build, bits 5-6 face, bit 7 bare head). */
 	int32 SkinnedBodyVariant = INDEX_NONE;
 	/** Set when the sections were just (re)created, so the next UpdateSkinnedBody skins regardless. */
 	bool bSkinPoseDirty = true;

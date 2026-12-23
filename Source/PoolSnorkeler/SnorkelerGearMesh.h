@@ -1,5 +1,5 @@
 // Underwater Hockey - worn kit generated at runtime (no .uasset): the freediving fin (foot pocket + blade)
-// and the twin-lens mask (frame + lenses). Built once per process like the pusher (SnorkelerStickMesh)
+// the twin-lens mask (frame, lenses, strap), the cap and the snorkel's bend. Built once per process like the pusher (SnorkelerStickMesh)
 // and shared by every swimmer; ASnorkelerCharacter::ResolveBodyShapes swaps them onto the placeholder
 // primitives BuildBody makes in the constructor.
 #pragma once
@@ -25,6 +25,17 @@ namespace SnorkelerGearMesh
 	    covers the nose in a pocket. One slot ("Frame"). */
 	UStaticMesh* GetMaskFrame();
 
-	/** The two lens panes, a hair in front of the frame's bezel. One slot ("Lens"). */
+	/** The two lens panes, a hair inside the frame's openings. One slot ("Lens"); clear glass, so the eyes
+	    show. */
 	UStaticMesh* GetMaskLens();
+
+	/** Swim cap in the skull frame: follows the skull, open over the face. One slot ("Cap"). */
+	UStaticMesh* GetCap();
+
+	/** The mask's strap, over the cap from one side of the frame round the back to the other ("Strap"). */
+	UStaticMesh* GetMaskStrap();
+
+	/** Lower half of the snorkel: mouthpiece in the lips and the J round the left cheek, ending inside the
+	    straight tube at X 4, Y -11.5 ("Snorkel"). */
+	UStaticMesh* GetSnorkelBend();
 }

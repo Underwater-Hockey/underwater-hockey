@@ -1,5 +1,5 @@
 """Builds and runs the swimmer body checks (tests/body_mesh/checks.inl) against the real mesh code in
-Source/PoolSnorkeler/Snorkeler{Body,Gear,Stick}Mesh.cpp, compiled over a small stand-in for the engine
+Source/PoolSnorkeler/Snorkeler{Body,Head,Gear,Stick}Mesh.cpp, compiled over a small stand-in for the engine
 types it uses (tests/body_mesh/UEStub.h).
 
     python3 tests/test_body_mesh.py           (from the project root; no Unreal needed)
@@ -40,7 +40,7 @@ def build(out_dir, source_dir=SRC):
         with open(path, 'w') as f:
             f.write('#pragma once\n#include "UEStub.h"\n')
     exe = os.path.join(out_dir, 'body_mesh')
-    sources = [os.path.join(source_dir, 'Snorkeler%sMesh.cpp' % part) for part in ('Body', 'Gear', 'Stick')]
+    sources = [os.path.join(source_dir, 'Snorkeler%sMesh.cpp' % part) for part in ('Body', 'Head', 'Gear', 'Stick')]
     cmd = [cxx, '-std=c++20', '-O2', '-w', '-I', source_dir, '-I', stub, '-I', BODY] + sources
     cmd += [os.path.join(BODY, 'harness.cpp'), '-o', exe, '-lpthread']
     result = subprocess.run(cmd, capture_output=True, text=True)

@@ -56,6 +56,10 @@ struct FSnkMeshSection
 	    knuckles, elbows, knees). G: openness, 255 on open skin and darker in a crease. B: where stubble
 	    grows. A: shine, 128 = the material's own roughness, higher = wetter. */
 	TArray<FColor> Colors;
+	/** Head only (empty on the body, which M_Skin reads as zeros). X: hair, 0 skin to 1 brow or scalp hair.
+	    Y: 0 on skin; on an eyeball 1 + the angle off the gaze axis over 90 degrees, from which M_Skin
+	    draws pupil, iris and white per pixel. */
+	TArray<FVector2D> Paint;
 	TArray<int32> Indices;
 };
 
@@ -103,6 +107,22 @@ enum class ESnkBuild : uint8
 	Count
 };
 
+/** Which head to build. Every head fits the same cap, mask and snorkel. */
+struct FSnkHeadOptions
+{
+	/** 0 = the whole face, 1 and 2 = coarse heads with the same proportions and painted features. */
+	int32 Tier = 0;
+	/** Tier 0 only: the close-up head, sampled every ~2 mm round the eyes, nose and mouth. */
+	bool bFine = false;
+	bool bFemale = false;
+	/** No cap on this one (the officials at the referees' table): adds ears and a head of hair. */
+	bool bBare = false;
+	/** One of NumFaces sets of proportions: nose, jaw, lips, brow and eyes. */
+	int32 Face = 0;
+
+	static constexpr int32 NumFaces = 4;
+};
+
 struct FSnorkelerBodyMeshBuilder
 {
 	/** Parent bone index, -1 for Root. */
@@ -114,9 +134,9 @@ struct FSnorkelerBodyMeshBuilder
 
 	/** The body mesh for these options, generated once per option set and shared by every pawn. */
 	static TSharedPtr<const FSnkBodyMesh> GetBody(const FSnkBodyBuildOptions& Options);
-	/** The head for a detail tier, in HeadGear space (never skinned: it rides the skull joint). The
-	    female head is a little smaller and softer, and still fits the same cap, mask and snorkel. */
-	static TSharedPtr<const FSnkBodyMesh> GetHead(int32 Tier, bool bFemale = false, bool bFine = false);
+	/** The head in HeadGear space (never skinned: it rides the skull joint), generated once per option
+	    set and shared. Defined in SnorkelerHeadMesh.cpp. */
+	static TSharedPtr<const FSnkBodyMesh> GetHead(const FSnkHeadOptions& Options);
 
 	/** Blend of the way into Bone's local Rotation, for a palette entry (FSnkSkinKey). The shoulders take
 	    the forward way round past 120 degrees: the skin round them follows part of the arm's swing, and an
