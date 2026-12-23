@@ -456,6 +456,41 @@ static void TestErrors()
 	CheckParseFails("threat # 2", 7);               // a character the grammar has no use for
 	CheckParseFails("not", 3);
 	CheckParseFails("()", 1);
+
+	// Nesting depth and source length limits return clean parse errors.
+	{
+		std::string DeepNot;
+		for (int i = 0; i < 100; ++i) { DeepNot += "not "; }
+		DeepNot += "puck.loose";
+		CheckParseFails(DeepNot);
+
+		std::string DeepParen(100, '(');
+		DeepParen += "puck.loose";
+		DeepParen.append(100, ')');
+		CheckParseFails(DeepParen);
+
+		std::string DeepMinus(100, '-');
+		DeepMinus += "1";
+		CheckParseFails(DeepMinus);
+
+		std::string DeepCall;
+		for (int i = 0; i < 100; ++i) { DeepCall += "f("; }
+		DeepCall += "1";
+		DeepCall.append(100, ')');
+		CheckParseFails(DeepCall);
+
+		std::string HugeNot;
+		HugeNot.reserve(400010);
+		for (int i = 0; i < 100000; ++i) { HugeNot += "not "; }
+		HugeNot += "puck.loose";
+		CheckParseFails(HugeNot);
+
+		// Reasonable nesting still parses and evaluates.
+		std::string OkParen(16, '(');
+		OkParen += "me.carrying";
+		OkParen.append(16, ')');
+		CheckBool(S, OkParen.c_str(), true);
+	}
 }
 
 static void TestParseRef()
