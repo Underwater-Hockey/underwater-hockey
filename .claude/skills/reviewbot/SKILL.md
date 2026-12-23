@@ -64,6 +64,14 @@ a race between two subsystems) go in **Architecture review**, not inline.
 
 ## 4. Post
 
+Only `gh api`, `git log/diff/show` and `jq` commands may run in CI. A command that mixes in anything else is denied
+whole, and then nothing gets posted. So:
+
+- Write each body or payload with the Write tool, to a file in the working directory. Never with `cat`, a heredoc or `>`.
+- Run each `gh api` call as its own command, with literal values: no `cd`, no variables, no `&&`, `;` or `$(...)`.
+  Send the file with `--input payload.json`, or `-F body=@body.md`.
+- If a command is denied, split it this way and run the parts. Don't end the review without posting.
+
 ### 4a. Walkthrough comment (one per PR, edited in place)
 
 Look for an issue comment containing `<!-- reviewbot-walkthrough -->` (or the legacy `<!-- claude-walkthrough -->`). Edit it with
