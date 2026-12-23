@@ -54,7 +54,6 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      id-token: write
       actions: read
     steps:
       - uses: actions/checkout@v6
@@ -66,6 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
           trigger_phrase: "@reviewbot"
           claude_args: |
             --allowedTools "Bash(gh api repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/compare/*),Bash(gh api -X GET search/issues*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api -X PATCH repos/Underwater-Hockey/underwater-hockey/issues/comments/*),Bash(gh pr:*),Bash(jq:*)"
