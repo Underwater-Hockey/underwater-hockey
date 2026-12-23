@@ -459,37 +459,64 @@ static void TestErrors()
 
 	// Nesting depth and source length limits return clean parse errors.
 	{
+		// Exact depth boundaries (64 succeeds, 65 fails at the 65th nesting token).
+		std::string OkNot;
+		for (int i = 0; i < 64; ++i) { OkNot += "not "; }
+		OkNot += "me.carrying";
+		CheckBool(S, OkNot.c_str(), true);
+
 		std::string DeepNot;
-		for (int i = 0; i < 100; ++i) { DeepNot += "not "; }
+		for (int i = 0; i < 65; ++i) { DeepNot += "not "; }
 		DeepNot += "puck.loose";
-		CheckParseFails(DeepNot);
+		CheckParseFails(DeepNot, 64 * 4);
 
-		std::string DeepParen(100, '(');
+		std::string OkParen(64, '(');
+		OkParen += "me.carrying";
+		OkParen.append(64, ')');
+		CheckBool(S, OkParen.c_str(), true);
+
+		std::string DeepParen(65, '(');
 		DeepParen += "puck.loose";
-		DeepParen.append(100, ')');
-		CheckParseFails(DeepParen);
+		DeepParen.append(65, ')');
+		CheckParseFails(DeepParen, 64);
 
-		std::string DeepMinus(100, '-');
+		std::string OkMinus(64, '-');
+		OkMinus += "1 == 1";
+		CheckBool(S, OkMinus.c_str(), true);
+
+		std::string DeepMinus(65, '-');
 		DeepMinus += "1";
-		CheckParseFails(DeepMinus);
+		CheckParseFails(DeepMinus, 64);
+
+		std::string OkCall;
+		for (int i = 0; i < 64; ++i) { OkCall += "f("; }
+		OkCall += "1";
+		OkCall.append(64, ')');
+		Expr ParsedOkCall;
+		std::string OkCallErr;
+		size_t OkCallPos = 0;
+		Check(Expr::Parse(OkCall, ParsedOkCall, OkCallErr, OkCallPos), "64-deep call parses");
 
 		std::string DeepCall;
-		for (int i = 0; i < 100; ++i) { DeepCall += "f("; }
+		for (int i = 0; i < 65; ++i) { DeepCall += "f("; }
 		DeepCall += "1";
-		DeepCall.append(100, ')');
-		CheckParseFails(DeepCall);
+		DeepCall.append(65, ')');
+		CheckParseFails(DeepCall, 64 * 2 + 1);
+
+		// Source length boundaries (4096 bytes succeeds, 4097 bytes fails at 4096).
+		std::string OkLen(4096 - 11, ' ');
+		OkLen += "me.carrying";
+		CheckBool(S, OkLen.c_str(), true);
+
+		std::string TooLong(4097 - 10, ' ');
+		TooLong += "puck.loose";
+		CheckParseFails(TooLong, 4096);
 
 		std::string HugeNot;
 		HugeNot.reserve(400010);
 		for (int i = 0; i < 100000; ++i) { HugeNot += "not "; }
 		HugeNot += "puck.loose";
-		CheckParseFails(HugeNot);
-
-		// Reasonable nesting still parses and evaluates.
-		std::string OkParen(16, '(');
-		OkParen += "me.carrying";
-		OkParen.append(16, ')');
-		CheckBool(S, OkParen.c_str(), true);
+		CheckParseFails(HugeNot, 4096);
 	}
 }
 
@@ -516,6 +543,8 @@ static void TestParseRef()
 	Check(!ParseRef("opponent(", Path, Args), "ParseRef: unbalanced");
 	Check(!ParseRef("and", Path, Args), "ParseRef: a keyword is not a ref");
 	Check(!ParseRef("puck.", Path, Args), "ParseRef: dangling dot");
+	Check(ParseRef(std::string(4096, 'a'), Path, Args), "ParseRef: 4096-byte ref accepted");
+	Check(!ParseRef(std::string(4097, 'a'), Path, Args), "ParseRef: 4097-byte ref rejected");
 }
 
 // ---------------------------------------------------------------------------
