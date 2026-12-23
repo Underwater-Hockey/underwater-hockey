@@ -9,11 +9,71 @@ on:
   pull_request_review:
     types: [submitted]
 
+permissions: {}
+
 jobs:
-  reviewbot:
+  context:
     if: |
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@reviewbot')) ||
       (github.event_name != 'pull_request_review' && contains(github.event.comment.body, '@reviewbot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      same_repo_pr: ${{ steps.check.outputs.same_repo_pr }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          IS_ISSUE_PR: ${{ github.event.issue.pull_request != null }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          same_repo="false"
+          if [ "$EVENT_NAME" = "pull_request_review" ] || [ "$EVENT_NAME" = "pull_request_review_comment" ]; then
+            if [ -n "$PR_HEAD_REPO" ] && [ "$PR_HEAD_REPO" = "$REPO" ]; then
+              same_repo="true"
+            fi
+          elif [ "$EVENT_NAME" = "issue_comment" ] && [ "$IS_ISSUE_PR" = "true" ]; then
+            head_repo=$(gh api "repos/${REPO}/pulls/${ISSUE_NUMBER}" --jq '.head.repo.full_name // ""')
+            if [ -n "$head_repo" ] && [ "$head_repo" = "$REPO" ]; then
+              same_repo="true"
+            fi
+          fi
+          echo "same_repo_pr=${same_repo}" >> "$GITHUB_OUTPUT"
+
+  reviewbot-readonly:
+    needs: context
+    if: needs.context.outputs.same_repo_pr != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          trigger_phrase: "@reviewbot"
+          claude_args: |
+            --allowedTools "Bash(gh api repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/compare/*),Bash(gh api -X GET search/issues*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api -X PATCH repos/Underwater-Hockey/underwater-hockey/issues/comments/*),Bash(gh pr:*),Bash(jq:*)"
+            --append-system-prompt "You are ReviewBot, this repo's PR reviewer. Sign replies as ReviewBot and never write the text @reviewbot. Commands: 'review' = run /reviewbot on this PR (incremental). 'full review' = run /reviewbot ignoring earlier reviews. 'pause' = add the label no-review; 'resume' = remove it. 'fix' and 'remember' are only available on same-repo PR branches; reply to note that if asked here. Anything else: answer the question in the thread, citing files and lines."
+
+  reviewbot-same-repo:
+    needs: context
+    if: needs.context.outputs.same_repo_pr == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -33,5 +93,5 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           trigger_phrase: "@reviewbot"
           claude_args: |
-            --allowedTools "Bash(gh api:*),Bash(gh pr:*),Bash(jq:*)"
+            --allowedTools "Bash(gh api repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api repos/Underwater-Hockey/underwater-hockey/compare/*),Bash(gh api -X GET search/issues*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/pulls/*),Bash(gh api -X POST repos/Underwater-Hockey/underwater-hockey/issues/*),Bash(gh api -X PATCH repos/Underwater-Hockey/underwater-hockey/issues/comments/*),Bash(gh pr:*),Bash(jq:*)"
             --append-system-prompt "You are ReviewBot, this repo's PR reviewer. Sign replies as ReviewBot and never write the text @reviewbot. Commands: 'review' = run /reviewbot on this PR (incremental). 'full review' = run /reviewbot ignoring earlier reviews. 'fix' = apply your open review findings on this PR as a commit to its branch, then reply with what changed. 'remember <rule>' = add the rule under Learnings in .github/reviewbot.md, commit it to this PR's branch, and confirm. 'pause' = add the label no-review; 'resume' = remove it. Anything else: answer the question in the thread, citing files and lines."
