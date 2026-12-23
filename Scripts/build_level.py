@@ -605,6 +605,14 @@ def build_simple(name, color, roughness, metallic=0.0, specular=0.5):
     return mat
 
 
+_SKIN_COLOR_HLSL = """
+float3 C = Base * lerp(float3(1, 1, 1), float3(1.06, 0.70, 0.66), Paint.r);
+C *= lerp(float3(0.62, 0.46, 0.42), float3(1, 1, 1), Paint.g);
+return lerp(C, Base * float3(0.50, 0.52, 0.58), Paint.b * Stubble);
+"""
+_SKIN_ROUGHNESS_HLSL = "return clamp(Rough + (0.5 - Parameters.VertexColor.a) * 0.4, 0.15, 1.0);"
+
+
 def build_skin_material():
     """M_Skin: the swimmers' skin (skinned body + head), subsurface-scattering instead of M_Plastic.
 
@@ -622,15 +630,30 @@ def build_skin_material():
     set_props(mat, [("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)], "M_Skin")
     col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
                default_value=unreal.LinearColor(0.60, 0.37, 0.25, 1))
-    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
     r = node(mat, unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Roughness", default_value=0.5)
-    connect_prop(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # What the mesh generator paints into the vertex colours (FSnkMeshSection::Colors in SnorkelerBodyMesh.h):
+    # R flushed skin (lips, knuckles, knees), G openness (1 on open skin, less in folds), B where a beard
+    # grows, A shine (0.5 neutral). A mesh without colours reads as all ones, i.e. flushed all over, so
+    # M_Skin belongs on the swimmers' body and head only. The VertexColor node is wired in so the
+    # translator interpolates the colours; the roughness reads A from Parameters itself, since that
+    # node's first output is RGB only.
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1200, 40)
+    stubble = node(mat, unreal.MaterialExpressionScalarParameter, -1200, 260, parameter_name="Stubble", default_value=0.0)
+    skin = custom_node(mat, -800, 0, _SKIN_COLOR_HLSL, ["Base", "Paint", "Stubble"], desc="SkinColour")
+    connect(col, "", skin, "Base")
+    connect(vc, "", skin, "Paint")
+    connect(stubble, "", skin, "Stubble")
+    connect_prop(skin, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = custom_node(mat, -800, 200, _SKIN_ROUGHNESS_HLSL, ["Rough", "Paint"], out_type="CMOT_FLOAT1", desc="SkinRoughness")
+    connect(r, "", rough, "Rough")
+    connect(vc, "", rough, "Paint")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     s = node(mat, unreal.MaterialExpressionConstant, -600, 300, r=0.4)
     connect_prop(s, "", unreal.MaterialProperty.MP_SPECULAR)
     tint = node(mat, unreal.MaterialExpressionVectorParameter, -600, 420, parameter_name="SubsurfaceTint",
                 default_value=unreal.LinearColor(1.0, 0.42, 0.28, 1))
     sss = node(mat, unreal.MaterialExpressionMultiply, -400, 420)
-    connect(col, "", sss, "A")
+    connect(skin, "", sss, "A")
     connect(tint, "", sss, "B")
     sss_gain = node(mat, unreal.MaterialExpressionMultiply, -250, 420, const_b=1.0)
     connect(sss, "", sss_gain, "A")

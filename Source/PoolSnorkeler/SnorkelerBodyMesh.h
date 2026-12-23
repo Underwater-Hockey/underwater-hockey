@@ -52,6 +52,10 @@ struct FSnkMeshSection
 	TArray<FVector3f> Positions;
 	TArray<FVector3f> Normals;
 	TArray<uint16> KeyIndex;
+	/** What M_Skin reads per vertex (docs/ios_rendering.md 0.6). R: flush, blood near the surface (lips,
+	    knuckles, elbows, knees). G: openness, 255 on open skin and darker in a crease. B: where stubble
+	    grows. A: shine, 128 = the material's own roughness, higher = wetter. */
+	TArray<FColor> Colors;
 	TArray<int32> Indices;
 };
 
@@ -69,7 +73,7 @@ struct FSnkBodyMesh
 
 struct FSnkBodyBuildOptions
 {
-	/** 0 = full (fingers, 18/12-sided rings), 1 = mitten hands and coarser rings, 2 = coarsest. */
+	/** 0 = full (fingers, sculpted muscles), 1 = mitten hands and coarser rings, 2 = coarsest. */
 	int32 Tier = 0;
 	/** Referee kit: open right hand, gloved left hand, a shirt on the torso. */
 	bool bReferee = false;
@@ -82,6 +86,21 @@ struct FSnkBodyBuildOptions
 	/** The stick hand (fist, glove, padding) on the left instead of the right. On a referee: the
 	    open signalling hand. */
 	bool bLeftHanded = false;
+	/** Tier 0 only: the close-up mesh, with rings every ~1.5 cm so muscles, tendons and the face are
+	    modelled rather than hinted at. The shape is the same surface, only sampled more densely. */
+	bool bFine = false;
+	/** Physique (ESnkBuild): how much muscle and how much padding goes over the same joints. */
+	int32 Build = 0;
+};
+
+/** Physiques. All three share the joint tree and leave the hands, feet and skull alone, so the glove,
+    fins, mask and cap fit every one and they all play identically. */
+enum class ESnkBuild : uint8
+{
+	Athletic,
+	Lean,
+	Stocky,
+	Count
 };
 
 struct FSnorkelerBodyMeshBuilder
@@ -97,5 +116,10 @@ struct FSnorkelerBodyMeshBuilder
 	static TSharedPtr<const FSnkBodyMesh> GetBody(const FSnkBodyBuildOptions& Options);
 	/** The head for a detail tier, in HeadGear space (never skinned: it rides the skull joint). The
 	    female head is a little smaller and softer, and still fits the same cap, mask and snorkel. */
-	static TSharedPtr<const FSnkBodyMesh> GetHead(int32 Tier, bool bFemale = false);
+	static TSharedPtr<const FSnkBodyMesh> GetHead(int32 Tier, bool bFemale = false, bool bFine = false);
+
+	/** Blend of the way into Bone's local Rotation, for a palette entry (FSnkSkinKey). The shoulders take
+	    the forward way round past 120 degrees: the skin round them follows part of the arm's swing, and an
+	    arm reaching past straight overhead must not flip that part to the backward side. */
+	static FQuat PartialRotation(int32 Bone, const FQuat& Rotation, float Blend);
 };

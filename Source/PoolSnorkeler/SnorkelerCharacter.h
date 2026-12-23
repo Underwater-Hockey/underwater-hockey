@@ -333,6 +333,10 @@ protected:
 		wearing SkinColor. */
 	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bVarySkinTone = true;
 	UPROPERTY(EditAnywhere, Category = "Body|Look") float SkinRoughness = 0.45f;
+	/** Bots and referees get a lean, athletic or stocky figure by name (looks only). The human is athletic. */
+	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bVaryBuild = true;
+	/** Beard shadow on the human's own swimmer, 0..1 (male body only). Bots get theirs by name. */
+	UPROPERTY(EditAnywhere, Category = "Body|Look", meta = (ClampMin = "0", ClampMax = "1")) float StubbleAmount = 0.35f;
 	/** Players wear jammers and a bare torso (false), or a sleeveless suit top in the suit colour
 		(true). Read when the mesh is built at BeginPlay. Referees always wear their shirt. */
 	UPROPERTY(EditAnywhere, Category = "Body|Look") bool bSuitCoversTorso = false;
@@ -424,10 +428,15 @@ protected:
 	void UpdateSkinnedBody(float DeltaSeconds);
 	/** Linear skin colour for this pawn: SkinColor, or a tone picked by name for bots and referees. */
 	FLinearColor ResolveSkinColor() const;
+	/** Physique of the generated body, picked by name for bots and referees. */
+	ESnkBuild ResolveBuild() const;
+	/** Beard shadow for M_Skin's Stubble parameter: 0 on a female body. */
+	float ResolveStubble() const;
 	/** Bind-pose mesh the SkinnedBody sections were created from (shared between pawns). */
 	TSharedPtr<const struct FSnkBodyMesh> SkinnedBodyMesh;
 	int32 SkinnedBodyTier = INDEX_NONE;
-	/** Body type and stick hand the uploaded sections were built for (bit 0 female, bit 1 left). */
+	/** Body type and stick hand the uploaded sections were built for (bit 0 female, bit 1 left,
+	    bit 2 close-up mesh, bits 3-4 build). */
 	int32 SkinnedBodyVariant = INDEX_NONE;
 	/** Set when the sections were just (re)created, so the next UpdateSkinnedBody skins regardless. */
 	bool bSkinPoseDirty = true;
@@ -794,6 +803,12 @@ protected:
 	/** Dead band (cm) a pawn must come back INSIDE before a tier is dropped again, so a swimmer
 	    hovering on a threshold does not flicker parts in and out every quarter second. */
 	UPROPERTY(EditAnywhere, Category = "Render|LOD") float DetailTierHysteresis = 120.f;
+	/** Closer than this (cm) a tier-0 swimmer's skin uses the dense close-up mesh (about three times the
+	    triangles, same draws). It covers the follow camera's own swimmer and whoever they are tackling. */
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float CloseUpMeshDistance = 330.f;
+	UPROPERTY(EditAnywhere, Category = "Render|LOD") float CloseUpMeshHysteresis = 60.f;
+	/** True while the close-up mesh is the one wanted. Only ever changed by UpdateDetailLod. */
+	bool bCloseUpMesh = false;
 	/** Hidden from tier 1 up: the stick's grooves / guard / blades 1-3, the mask lens and strap, all
 	    three snorkel pieces and the two cap ear guards. 13 parts per player pawn. Filled in by
 	    BuildBody. (Fingers, thumbs and glove padding are no longer parts: the skinned body drops them

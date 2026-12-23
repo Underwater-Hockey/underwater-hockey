@@ -1075,7 +1075,8 @@ void ASnorkelerCharacter::BuildBody()
 	Gear(TEXT("MaskStrap"), Cyl,  FVector(-0.3f, 0.f, 3.f),  FRotator::ZeroRotator, FVector(0.245f, 0.20f, 0.03f),  true);
 	// Short wide-bore snorkel down the left side of the head.
 	{
-		const FVector BendStart(9.f, -6.f, -5.5f), BendEnd(4.f, -11.5f, -1.5f);
+		// The bend starts at the lips (SnorkelerBodyMesh SnkHeadBrushes) and clears the cheek.
+		const FVector BendStart(9.8f, -0.8f, -7.4f), BendEnd(4.f, -11.5f, -1.5f);
 		const FVector Dir = (BendEnd - BendStart);
 		Gear(TEXT("SnorkelBend"), Cyl, (BendStart + BendEnd) * 0.5f,
 			FRotationMatrix::MakeFromZ(Dir.GetSafeNormal()).Rotator(), FVector(0.027f, 0.027f, Dir.Size() / 100.f), true);
@@ -1313,9 +1314,16 @@ void ASnorkelerCharacter::UpdateDetailLod(float DeltaSeconds)
 	if (DetailLodTimer > 0.f) { return; }
 	DetailLodTimer = FMath::Max(DetailLodInterval, 0.05f);
 
+	auto SetCloseUp = [this](bool bWant)
+	{
+		if (bWant == bCloseUpMesh) { return; }
+		bCloseUpMesh = bWant;
+		RebuildSkinnedBody();   // a no-op when the tier or the variant already matches
+	};
+
 	// snorkeler.PawnDetail pins every pawn to a tier so a `stat rhi` reading can be attributed.
 	const int32 Forced = CVarSnorkelerPawnDetail.GetValueOnGameThread();
-	if (Forced >= 0) { SetDetailTier(Forced); return; }
+	if (Forced >= 0) { SetCloseUp(false); SetDetailTier(Forced); return; }
 
 	// The viewer is the first local player's camera manager, which in PIE is the PIE viewport's
 	// camera - the right reference for every pawn, AI ones included, since they are all drawn into
@@ -1338,16 +1346,22 @@ void ASnorkelerCharacter::UpdateDetailLod(float DeltaSeconds)
 	const float Distance = static_cast<float>(FVector::Dist(CamMgr->GetCameraLocation(), GetActorLocation()));
 	const int32 Tier = (Distance > T2) ? 2 : ((Distance > T1) ? 1 : 0);
 	SetDetailTier(Tier);
+
+	// Very near the lens the skin itself gets the denser mesh. In the mask view the camera sits inside
+	// this pawn's own head, and what it shows is the arms and hands, so that counts as near too.
+	const float CloseUp = CloseUpMeshDistance + (bCloseUpMesh ? CloseUpMeshHysteresis : 0.f);
+	SetCloseUp((Tier == 0) && Distance < CloseUp);
 }
 
 // ---------------------------------------------------------------------------
 // Skinned body (SnorkelerBodyMesh.*)
 //
-// The bind-pose mesh is generated once per (tier, referee, suit style) and shared by every pawn;
+// The bind-pose mesh is generated once per (tier, referee, suit style, build) and shared by every pawn;
 // each pawn owns only its skinned positions and normals. A vertex's palette entry is a joint plus how
 // much of that joint's rotation it takes, so one pass is: compose the 18 joints' relative transforms
-// down the tree into body space, make one matrix per palette entry (~40), then one matrix times each
-// vertex (~1,900 at tier 0). No bone ever needs a bind-pose inverse beyond a translation, because
+// down the tree into body space, make one matrix per palette entry (~50 to ~200), then one matrix times each
+// vertex (~3,600 at tier 0, ~12,100 for the close-up mesh). No bone ever needs a bind-pose inverse
+// beyond a translation, because
 // every joint of the rig rests at identity rotation.
 // ---------------------------------------------------------------------------
 namespace
@@ -1357,7 +1371,6 @@ namespace
 	{
 		Target->ClearAllMeshSections();
 		const TArray<FVector2D> NoUVs;
-		const TArray<FColor> NoColors;
 		TArray<FVector> SectionPositions;
 		TArray<FVector> SectionNormals;
 		TArray<FProcMeshTangent> SectionTangents;
@@ -1378,7 +1391,7 @@ namespace
 				if (TangentX.SizeSquared() < 1.e-4) { TangentX = FVector::CrossProduct(Normal, FVector::ForwardVector); }
 				SectionTangents.Add(FProcMeshTangent(TangentX.GetSafeNormal(), false));
 			}
-			Target->CreateMeshSection(SectionIndex, SectionPositions, Section.Indices, SectionNormals, NoUVs, NoColors, SectionTangents, false);
+			Target->CreateMeshSection(SectionIndex, SectionPositions, Section.Indices, SectionNormals, NoUVs, Section.Colors, SectionTangents, false);
 		}
 	}
 }
@@ -1401,6 +1414,23 @@ FLinearColor ASnorkelerCharacter::ResolveSkinColor() const
 	return Tones[Pick];
 }
 
+ESnkBuild ASnorkelerCharacter::ResolveBuild() const
+{
+	if (!bVaryBuild || (!bAiPawn && !bReferee)) { return ESnkBuild::Athletic; }
+	// Half the swimmers are athletic, a quarter lean and a quarter stocky, by a salted name hash like the
+	// body type's. Looks only: nothing in the movement or the skills reads it.
+	const uint32 Roll = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#build"))) % 4u;
+	return (Roll < 2u) ? ESnkBuild::Athletic : ((Roll == 2u) ? ESnkBuild::Lean : ESnkBuild::Stocky);
+}
+
+float ASnorkelerCharacter::ResolveStubble() const
+{
+	if (BodyType == ESnorkelerBodyType::Female) { return 0.f; }
+	if (!bAiPawn && !bReferee) { return StubbleAmount; }
+	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#stubble")));
+	return static_cast<float>(Hash % 1000u) / 1000.f;
+}
+
 void ASnorkelerCharacter::RebuildSkinnedBody()
 {
 	if (!SkinnedBody || !HeadSkin || bHasSkeletalBody) { return; }
@@ -1409,7 +1439,9 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 	if (IsRunningDedicatedServer() || !FApp::CanEverRender()) { return; }
 	const int32 Tier = FMath::Clamp(CurrentDetailTier, 0, 2);
 	const bool bFemale = (BodyType == ESnorkelerBodyType::Female);
-	const int32 Variant = (bFemale ? 1 : 0) | (IsLeftHanded() ? 2 : 0);
+	const int32 Build = static_cast<int32>(ResolveBuild());
+	const bool bFine = bCloseUpMesh && Tier == 0;
+	const int32 Variant = (bFemale ? 1 : 0) | (IsLeftHanded() ? 2 : 0) | (bFine ? 4 : 0) | (Build << 3);
 	if (SkinnedBodyMesh.IsValid() && SkinnedBodyTier == Tier && SkinnedBodyVariant == Variant) { return; }
 
 	FSnkBodyBuildOptions Options;
@@ -1418,18 +1450,41 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 	Options.bSuitCoversTorso = bSuitCoversTorso;
 	Options.bFemale = bFemale;
 	Options.bLeftHanded = IsLeftHanded();
+	Options.bFine = bFine;
+	Options.Build = Build;
 	const TSharedPtr<const FSnkBodyMesh> BodyData = FSnorkelerBodyMeshBuilder::GetBody(Options);
-	const TSharedPtr<const FSnkBodyMesh> HeadData = FSnorkelerBodyMeshBuilder::GetHead(Tier, bFemale);
+	const TSharedPtr<const FSnkBodyMesh> HeadData = FSnorkelerBodyMeshBuilder::GetHead(Tier, bFemale, bFine);
 	if (!BodyData.IsValid() || !HeadData.IsValid()) { return; }
 
+	if (!SkinnedBodyMesh.IsValid())
+	{
+		// First build, at BeginPlay: fill the shared cache with this swimmer's other levels of detail now.
+		// The close-up mesh takes tens of milliseconds to sculpt, which must not land mid-game.
+		FSnkBodyBuildOptions Other = Options;
+		for (int32 OtherTier = 0; OtherTier < 3; ++OtherTier)
+		{
+			Other.Tier = OtherTier;
+			Other.bFine = (OtherTier == 0);
+			FSnorkelerBodyMeshBuilder::GetBody(Other);
+			FSnorkelerBodyMeshBuilder::GetHead(OtherTier, bFemale, Other.bFine);
+		}
+	}
 	SkinnedBodyMesh = BodyData;
 	SnkUploadSections(SkinnedBody, *BodyData);
 	SnkUploadSections(HeadSkin, *HeadData);
 	SkinnedBodyTier = Tier;
 	SkinnedBodyVariant = Variant;
+	// A body type switched mid-game keeps its material, so the beard shadow has to follow it here.
+	for (UProceduralMeshComponent* SkinPart : { SkinnedBody.Get(), HeadSkin.Get() })
+	{
+		if (UMaterialInstanceDynamic* const SkinMid = Cast<UMaterialInstanceDynamic>(SkinPart->GetMaterial(0)))
+		{
+			SkinMid->SetScalarParameterValue(TEXT("Stubble"), ResolveStubble());
+		}
+	}
 	bSkinPoseDirty = true;
-	UE_LOG(LogSnorkeler, Verbose, TEXT("%s: skinned body tier %d - body %d tris / %d verts / %d sections, head %d tris."),
-		*GetName(), Tier, BodyData->NumTriangles(), BodyData->NumVertices(), BodyData->NumDrawnSections(), HeadData->NumTriangles());
+	UE_LOG(LogSnorkeler, Verbose, TEXT("%s: skinned body tier %d%s - body %d tris / %d verts / %d sections, head %d tris."),
+		*GetName(), Tier, bFine ? TEXT(" close-up") : TEXT(""), BodyData->NumTriangles(), BodyData->NumVertices(), BodyData->NumDrawnSections(), HeadData->NumTriangles());
 }
 
 void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
@@ -1484,7 +1539,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			// the stick-reach shrug), on top of the parent's full transform: a bent knee stays round.
 			const FVector BindOffset(FSnorkelerBodyMeshBuilder::GetBindOffset(Bone));
 			const FTransform Partial(
-				FQuat::Slerp(FQuat::Identity, BoneLocal[Bone].GetRotation(), SkinKey.Blend),
+				FSnorkelerBodyMeshBuilder::PartialRotation(Bone, BoneLocal[Bone].GetRotation(), SkinKey.Blend),
 				FMath::Lerp(BindOffset, BoneLocal[Bone].GetLocation(), static_cast<double>(SkinKey.Blend)));
 			Posed = Partial * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(Bone)];
 		}
@@ -1555,6 +1610,7 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(SkinBase, this);
 		M->SetVectorParameterValue(TEXT("Color"), ResolveSkinColor());
 		M->SetScalarParameterValue(TEXT("Roughness"), SkinRoughness);
+		M->SetScalarParameterValue(TEXT("Stubble"), ResolveStubble());
 		Skin = M;
 	}
 	if (!Skin) { Skin = MID(ResolveSkinColor(), SkinRoughness); }   // wet skin: smoother than the old 0.7
@@ -1814,8 +1870,8 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	// swings with the right leg.
 	const float StickArmSwing = bLeftHand ? WR : WL;
 	const float FreeArmSwing = bLeftHand ? WL : WR;
-	const FRotator WalkStickShoulder(WalkArmAmplitude * StickArmSwing * WalkWeight, 0.f, 5.f);
-	const FRotator WalkFreeShoulder(WalkArmAmplitude * FreeArmSwing * WalkWeight, 0.f, -5.f);
+	const FRotator WalkStickShoulder(WalkArmAmplitude * StickArmSwing * WalkWeight, 0.f, -7.f);
+	const FRotator WalkFreeShoulder(WalkArmAmplitude * FreeArmSwing * WalkWeight, 0.f, 7.f);
 	const FRotator WalkStickElbow(12.f * WalkWeight, 0.f, 0.f);
 	const FRotator WalkFreeElbow(12.f * WalkWeight, 0.f, 0.f);
 
