@@ -515,8 +515,11 @@ namespace
 		E.Do(CommandKind::StartPlay);
 		E.Do(CommandKind::TeamTimeout, Side::White);
 		const int TimeoutEvent = E.M.Events().back().Id;
+		EXPECT_TRUE(!E.M.ClockRunning());
 		EXPECT_TRUE(E.Do(CommandKind::VoidEvent, Side::None, 0, TimeoutEvent));
 		EXPECT_EQ(E.M.TimeoutsLeft(Side::White), 1);   // refunded
+		EXPECT_EQ(static_cast<int>(E.M.State().Stop), static_cast<int>(StopReason::Infringement));
+		EXPECT_TRUE(E.M.ClockRunning());   // running-time half resumes counting after voiding the timeout
 		EXPECT_TRUE(E.Do(CommandKind::SwapEnds));
 		EXPECT_TRUE(!E.M.State().WhiteOnLeft);
 	}

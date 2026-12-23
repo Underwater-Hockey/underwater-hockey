@@ -1560,7 +1560,11 @@ namespace UwhRef
 				}
 				break;
 			case EventKind::TeamTimeout:
-				if (S.TimeoutTeam == Target->Team) { S.TimeoutTeam = Side::None; }
+				if (S.TimeoutTeam == Target->Team)
+				{
+					S.TimeoutTeam = Side::None;
+					if (S.Stop == StopReason::TeamTimeout) { S.Stop = StopReason::Infringement; }
+				}
 				if (static_cast<Period>(Target->A) == S.Per && S.TimeoutsUsed[SideIndex(Target->Team)] > 0) { --S.TimeoutsUsed[SideIndex(Target->Team)]; }
 				break;
 			case EventKind::PenaltyShotAwarded:
