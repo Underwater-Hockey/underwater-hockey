@@ -828,6 +828,11 @@ namespace
 			EXPECT_STR(Loaded.GetSetup().Id, Setup.Id);
 			EXPECT_STR(Loaded.GetSetup().FixtureId, Setup.FixtureId);
 		}
+
+		// Length boundaries for IsValidId (1..64 characters).
+		EXPECT_TRUE(!IsValidId(""));
+		EXPECT_TRUE(IsValidId(std::string(64, 'a')));
+		EXPECT_TRUE(!IsValidId(std::string(65, 'a')));
 	}
 }
 
