@@ -1549,7 +1549,6 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	}
 
 	const TArray<FVector2D> NoUVs;
-	const TArray<FColor> NoColors;
 	const TArray<FProcMeshTangent> NoTangents;
 	for (int32 SectionIndex = 0; SectionIndex < BindData.Sections.Num(); ++SectionIndex)
 	{
@@ -1575,7 +1574,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		}
 		// Same vertex count as the section was created with, so this is an in-place buffer update
 		// (no proxy rebuild), plus a bounds refresh.
-		SkinnedBody->UpdateMeshSection(SectionIndex, SkinScratchPositions, SkinScratchNormals, NoUVs, NoColors, NoTangents);
+		SkinnedBody->UpdateMeshSection(SectionIndex, SkinScratchPositions, SkinScratchNormals, NoUVs, Section.Colors, NoTangents);
 	}
 }
 
