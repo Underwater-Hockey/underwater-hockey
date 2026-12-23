@@ -553,4 +553,6 @@ namespace UwhRef
 	std::string FormatUtc(Ms UtcMs);
 	/** "2 MIN", "1:30", "EJECTION", "CAUTION". */
 	std::string PenaltyLabel(PenaltyType Type, Ms DurationMs);
+	/** True when Id is non-empty, <= 64 chars, and contains only ASCII letters, digits, '_' or '-'. */
+	bool IsValidId(const std::string& Id);
 }

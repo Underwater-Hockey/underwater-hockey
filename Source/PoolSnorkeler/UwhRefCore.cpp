@@ -1917,6 +1917,16 @@ namespace UwhRef
 				KV.Get("label", Loaded.Label);
 				KV.Get("tournament", Loaded.TournamentName);
 				KV.Get("fixture", Loaded.FixtureId);
+				if (!Loaded.Id.empty() && !IsValidId(Loaded.Id))
+				{
+					if (OutError) { *OutError = "invalid match id"; }
+					return false;
+				}
+				if (!Loaded.FixtureId.empty() && !IsValidId(Loaded.FixtureId))
+				{
+					if (OutError) { *OutError = "invalid fixture id"; }
+					return false;
+				}
 				KV.Get("white", Loaded.WhiteName);
 				KV.Get("black", Loaded.BlackName);
 				KV.Get("knockout", Loaded.NeedsWinner);
@@ -2134,6 +2144,11 @@ namespace UwhRef
 				KV.Get("haptics", Loaded.HapticsEnabled);
 				KV.Get("flash", Loaded.FlashEnabled);
 				KV.Get("current", Loaded.CurrentMatchId);
+				if (!Loaded.CurrentMatchId.empty() && !IsValidId(Loaded.CurrentMatchId))
+				{
+					if (OutError) { *OutError = "invalid current match id"; }
+					return false;
+				}
 			}
 			else if (Tokens[0] == "rules")
 			{
@@ -2177,6 +2192,16 @@ namespace UwhRef
 				KV.Get("result", Result);
 				KV.Get("winner", Winner);
 				KV.Get("match", Game.MatchId);
+				if (!Game.Id.empty() && !IsValidId(Game.Id))
+				{
+					if (OutError) { *OutError = "invalid fixture id"; }
+					return false;
+				}
+				if (!Game.MatchId.empty() && !IsValidId(Game.MatchId))
+				{
+					if (OutError) { *OutError = "invalid match id"; }
+					return false;
+				}
 				Game.Status = static_cast<FixtureStatus>(std::max(0, std::min(2, Status)));
 				Game.Result = static_cast<ResultKind>(std::max(0, std::min(6, Result)));
 				Game.Winner = static_cast<Side>(std::max(0, std::min(2, Winner)));
@@ -2184,6 +2209,21 @@ namespace UwhRef
 			}
 		}
 		Out = Loaded;
+		return true;
+	}
+
+	bool IsValidId(const std::string& Id)
+	{
+		if (Id.empty() || Id.size() > 64) { return false; }
+		for (const char Ch : Id)
+		{
+			const unsigned char U = static_cast<unsigned char>(Ch);
+			const bool bOk = (U >= 'A' && U <= 'Z')
+				|| (U >= 'a' && U <= 'z')
+				|| (U >= '0' && U <= '9')
+				|| U == '_' || U == '-';
+			if (!bOk) { return false; }
+		}
 		return true;
 	}
 }
