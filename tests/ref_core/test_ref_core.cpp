@@ -550,6 +550,19 @@ namespace
 		EXPECT_EQ(static_cast<int>(H.M.State().TimeoutTeam), static_cast<int>(Side::White));
 		EXPECT_EQ(static_cast<int>(H.M.State().Stop), static_cast<int>(StopReason::TeamTimeout));
 		EXPECT_TRUE(!H.M.ClockRunning());
+
+		// Back-to-back team timeouts without resuming play: voiding both still clears StopReason::TeamTimeout.
+		Desk J(CmasChampionshipRules());
+		J.Do(CommandKind::StartPlay);
+		J.Do(CommandKind::TeamTimeout, Side::White);
+		const int FirstTo = J.M.Events().back().Id;
+		J.Wait(MinutesMs(1) + SecondsMs(1));   // first timeout expires while play stays stopped
+		J.Do(CommandKind::TeamTimeout, Side::Black);
+		const int SecondTo = J.M.Events().back().Id;
+		EXPECT_TRUE(J.Do(CommandKind::VoidEvent, Side::None, 0, FirstTo));
+		EXPECT_TRUE(J.Do(CommandKind::VoidEvent, Side::None, 0, SecondTo));
+		EXPECT_EQ(static_cast<int>(J.M.State().Stop), static_cast<int>(StopReason::Infringement));
+		EXPECT_TRUE(J.M.ClockRunning());
 	}
 
 	void TestUndoReplayAndSaveFile()
