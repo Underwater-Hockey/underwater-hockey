@@ -1,4 +1,5 @@
 # ReviewBot: automatic code review on every PR push.
+# The check goes red when a review should have been posted and was not.
 # Review rules: .claude/skills/reviewbot/SKILL.md. Repo-specific rules: .github/reviewbot.md.
 name: ReviewBot
 
@@ -12,7 +13,11 @@ concurrency:
 
 jobs:
   review:
-    if: github.event.pull_request.draft == false && !contains(github.event.pull_request.labels.*.name, 'no-review')
+    # Pull requests from forks are not reviewed.
+    if: >-
+      github.event.pull_request.draft == false &&
+      !contains(github.event.pull_request.labels.*.name, 'no-review') &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -30,7 +35,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Pushes from the `fix` / `remember` chat commands come from the Claude app; review those too.
-          allowed_bots: "claude"
+          # Review pull requests and pushes from bots too. This repo is public, so
+          # they are listed by name: "*" would let any GitHub App start a run. Add new bots here.
+          allowed_bots: "claude,devin-ai-integration,dependabot"
           prompt: "/reviewbot ${{ github.repository }}#${{ github.event.pull_request.number }}"
           claude_args: '--allowedTools "Bash(gh api:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(jq:*),Read,Grep,Glob,Write"'
+        id: review
+      - name: Check that a review was posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: |
+          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
+          # The same skips as section 0 of the skill.
+          skip=$(jq -r '
+            if .state != "open" then "the pull request is closed or merged"
+            elif .draft then "the pull request is a draft"
+            elif (.title | test("\\bWIP\\b|\\[skip review\\]|\\[no review\\]"; "i")) then "the title asks for no review"
+            elif any(.labels[]; .name == "no-review") then "it has the no-review label"
+            else "" end' <<<"$pr")
+          if [ -n "$skip" ]; then
+            echo "::notice::No review needed: $skip."
+            exit 0
+          fi
+
+          # A push during the review can move the head, so either commit counts.
+          head=$(jq -r '.head.sha' <<<"$pr")
+          marker="<!-- (reviewbot|claude-pr-review) sha=($head|$EVENT_SHA) -->"
+          for attempt in 1 2 3; do
+            bodies=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/reviews?per_page=100" --jq '.[].body'
+                     gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" --jq '.[].body')
+            if grep -qE "$marker" <<<"$bodies"; then
+              echo "Review found for ${EVENT_SHA:0:7}."
+              exit 0
+            fi
+            sleep 5
+          done
+
+          if [ -s "$EXECUTION_FILE" ]; then
+            echo "::error title=ReviewBot posted no review::ReviewBot ran but posted no review for ${EVENT_SHA:0:7}. Its last message and any denied tool calls are in this step's log."
+            jq -r '.[] | select(.type == "result")
+              | "Last message: \(.result // "none")",
+                (.permission_denials[]? | "Denied: \(.tool_name) \(.tool_input | tostring | .[0:300])")' "$EXECUTION_FILE" || true
+          else
+            echo "::error title=ReviewBot posted no review::ReviewBot did not start. The usual cause is that this pull request changes reviewbot.yml, which the action only accepts once it is on the default branch."
+          fi
+          exit 1
