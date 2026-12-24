@@ -332,7 +332,9 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 
 	// The game being played, as a caption under the plate, plus the game speed whenever it is not normal
 	// ("3 v 3   SLOW MOTION x0.50"), so a slowed match never looks like a stutter.
-	const float GameSpeed = USnorkelerPlayerProfile::GetGameSpeed();
+	// The speed the world is actually running at (the saved GAME SPEED, or a coach play's own speed while one
+	// owns the dilation), so the caption can never disagree with the picture.
+	const float GameSpeed = UGameplayStatics::GetGlobalTimeDilation(this);
 	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f) && !bPhotoSession;
 	if (GM.HasChosenSetup() || bOffSpeed)
 	{
