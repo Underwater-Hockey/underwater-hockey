@@ -134,7 +134,7 @@ struct FLinearColor { float R = 0, G = 0, B = 0, A = 0; FLinearColor() {} FLinea
 
 extern long long GFakeUtcMs; extern double GFakeSeconds; extern std::wstring GSavedDir;
 struct FTimespan { double Ms = 0; double GetTotalMilliseconds() const { return Ms; } double GetTotalSeconds() const { return Ms / 1000.0; } };
-struct FDateTime { long long Ms = 0; FDateTime() {} FDateTime(int32, int32, int32) {} static FDateTime UtcNow() { FDateTime D; D.Ms = GFakeUtcMs; return D; } friend FTimespan operator-(const FDateTime& A, const FDateTime& B) { FTimespan T; T.Ms = (double)(A.Ms - B.Ms); return T; } };
+struct FDateTime { long long Ms = 0; FDateTime() {} FDateTime(int32, int32, int32) {} static FDateTime UtcNow() { FDateTime D; D.Ms = GFakeUtcMs; return D; } FString ToString() const { return FString(TEXT("2026.01.01-00.00.00")); } friend FTimespan operator-(const FDateTime& A, const FDateTime& B) { FTimespan T; T.Ms = (double)(A.Ms - B.Ms); return T; } };
 struct FPlatformTime { static double Seconds() { return GFakeSeconds; } };
 struct FPaths { static FString ProjectSavedDir() { return FString(GSavedDir); } };
 struct FFileHelper
@@ -143,7 +143,7 @@ struct FFileHelper
 	static bool SaveStringToFile(const FString& S, const TCHAR* Path, EEncodingOptions E = EEncodingOptions::AutoDetect);
 	static bool LoadFileToString(FString& Out, const TCHAR* Path);
 };
-struct IFileManager { static IFileManager& Get(); bool MakeDirectory(const TCHAR* P, bool Tree = false); FDateTime GetTimeStamp(const TCHAR*) { return FDateTime(); } };
+struct IFileManager { static IFileManager& Get(); bool MakeDirectory(const TCHAR* P, bool Tree = false); FDateTime GetTimeStamp(const TCHAR*) { return FDateTime(); } bool Move(const TCHAR* D, const TCHAR* S, bool R = true, bool E = false, bool A = false, bool N = false) { (void)D; (void)S; (void)R; (void)E; (void)A; (void)N; return true; } };
 struct FGenericPlatformApplicationMisc { enum EScreenSaverAction { Disable, Enable }; };
 struct FPlatformApplicationMisc : FGenericPlatformApplicationMisc { static bool ControlScreensaver(EScreenSaverAction A) { (void)A; return true; } static void ClipboardCopy(const TCHAR* S) { (void)S; } };
 enum class EMobileHapticsType : uint8 { FeedbackSuccess, FeedbackWarning, FeedbackError, SelectionChanged, ImpactLight, ImpactMedium, ImpactHeavy };
