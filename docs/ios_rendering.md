@@ -49,24 +49,28 @@ Alternatives considered and rejected:
 | Build a `USkeletalMesh` at runtime and drive a `UPoseableMeshComponent` (GPU skinning) | The best end state for cost, but it means hand-filling `FSkeletalMeshLODRenderData`, skin weight buffers and a reference skeleton through engine internals that change between versions, with no way to look at the result here. Recorded as the upgrade path. |
 | `UDynamicMeshComponent` (GeometryFramework) | Heavier runtime (full `FDynamicMesh3`) for no visual gain over PMC. |
 
-### 0.2 Per-pawn counts (computed from the ring tables; low-poly kit shapes)
+### 0.2 Per-pawn counts (printed by `tests/test_body_mesh.py`; low-poly kit shapes)
 
 | Pawn, in the water | Components | Draws tier 0 | tier 1 | tier 2 | Tris tier 0 | tier 1 | tier 2 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Before**, player (primitives) | 72 | 72 | 37 | 33 | 3,792 | - | - |
 | **Before**, referee | 91 built | 68 | 39 | 35 | - | - | - |
-| **After**, player | **26** | **28** | **15** | **15** | **5,260** | **2,788** | **1,388** |
-| **After**, referee | 26 (9 pusher parts hidden) | **20** | **13** | **13** | 4,900 | 2,596 | 1,196 |
+| Skinned, first version | 26 | 28 | 15 | 15 | 5,260 | 2,788 | 1,388 |
+| **Now**, player | **26** | **28** | **15** | **15** | **13,268** | **4,724** | **3,252** |
+| **Now**, player within 3.3 m (close-up mesh) | 26 | 28 | - | - | 41,248 | - | - |
 
-Breakdown of the player's tier 0: body mesh 3,672 tris / 1,932 vertices in 3 sections (skin 2,522,
-suit 510, glove 640 tris), head 400 tris / 202 vertices, kit 1,188 tris in 24 static meshes (9 gear,
-6 fin, 9 pusher). Tier 1: body 2,008 / 1,058 verts (radial 12 / 8, mitten hands, no fingers or glove
-padding), head 240, visible kit 540. Tier 2: body 768 / 424 verts (radial 8 / 6, coarsest rings),
-head 80, kit 540. On the deck the stick and fins are hidden: 13 draws at tier 0.
+Breakdown of the player's tier 0: body mesh 7,000 tris / 3,620 vertices in 3 sections, head
+2,640 tris / 1,326 vertices, kit 3,628 tris (mask 896, cap 476, strap 184, snorkel 492, ear guards 120, fins
+1,080, pusher 380). Close-up: body 23,844 / 12,108 verts, head 13,776 / 6,894. (The rows above "Now" count
+the kit as primitives, before the fins, mask and pusher became generated meshes, so they read low.)
+Tier 1: body 2,032 / 1,070 verts (radial 12 / 8, mitten hands, no fingers or glove
+padding), head 288, visible kit 2,404 (mask frame, cap, fins). Tier 2: body 768 / 424 verts (radial 8 / 6, coarsest rings),
+head 80, kit 2,404. On the deck the stick and fins are hidden: 13 draws at tier 0.
 
-Triangles go up ~40 % at tier 0 (3,792 -> 5,260) to buy a continuous body with fingers; draw calls,
-the binding constraint, go down 61 % (72 -> 28). 16 pawns all at tier 0 is ~83,000 triangles against
-Epic's 500k.
+Draw calls, the binding constraint, are what they were for the first skinned version. Triangles buy the
+anatomy: 16 pawns all at tier 0 with four of them inside close-up range is ~325,000 triangles against
+Epic's 500k. The game's own follow camera (165-210 cm boom) always has the player's swimmer in close-up
+range, so the normal case is one close-up mesh plus whoever they are tackling.
 
 ### 0.3 Draw budget, recomputed (base pass, same assumptions as section 4)
 
@@ -82,17 +86,19 @@ primitive rig never did.
 
 ### 0.4 CPU cost
 
-Per skinned pass: 18 joint transforms, ~40 palette matrices, then one 3x4 transform per vertex for
-position and normal (1,932 vertices at tier 0), then `UpdateMeshSection` per section, which copies
+Per skinned pass: 18 joint transforms, ~130 palette matrices (~200 close-up), then one 3x4 transform per vertex for
+position and normal (3,620 vertices at tier 0, 12,108 close-up), then `UpdateMeshSection` per section, which copies
 the vertices into the component's buffer and into a render-thread update (in-place buffer write,
 no proxy rebuild; bounds refreshed). Throttles: every tick at tier 0, at most 30 Hz at tier 1 and
 15 Hz at tier 2, 4 Hz while the body has not been rendered for 0.25 s (`BoundsScale` 1.25 absorbs
 the lag), and nothing at all under `-nullrhi` (`RebuildSkinnedBody` never builds a mesh there). The
-bind meshes are generated once per (tier, referee, suit style) and shared by every pawn; a tier
+bind meshes are generated once per (tier, close-up, referee, suit style, body type, stick hand, build),
+up to ~15 ms each on a desktop core for the close-up ones, at the pawn's BeginPlay, and shared by every pawn; a tier
 change re-creates that pawn's sections from the cache. **Not measured on device.** Estimate for a
-16-pawn scrum all at tier 0: ~31,000 vertices a frame, a few milliseconds of game + render thread
-at worst; a normal spread is a fraction of that. Measure with `stat ProceduralMesh`
-(`STAT_ProcMesh_UpdateSectionGT` / `..RT`) next to `stat unit`.
+16-pawn scrum all at tier 0: ~58,000 vertices a frame, plus ~8,500 more for each pawn in close-up range, which is about
+twice the first version's cost and several milliseconds of game + render thread at worst; a normal spread is a fraction of that. Measure with `stat ProceduralMesh`
+(`STAT_ProcMesh_UpdateSectionGT` / `..RT`) next to `stat unit`. If a phone
+cannot afford it, set `CloseUpMeshDistance` 0 first and then bring `DetailTier1Distance` in.
 
 If it ever shows up, the next step is the GPU-skinned route from 0.1, not a cruder body.
 
@@ -107,6 +113,51 @@ If it ever shows up, the next step is the GPU-skinned route from 0.1, not a crud
 * Skin tones vary across bots; the human uses `SkinColor`.
 
 ---
+
+### 0.6 Anatomy: how the close-up look is made
+
+The ring tables only give a limb its girth. Everything finer is added when the bind mesh is generated:
+
+* **Resampling.** Tier 0 and the close-up mesh sample the same tables through a monotone cubic at their
+  own spacing, so one table describes every level. Tiers 1 and 2 use the rows as they are.
+* **Brushes** (`SnkTorsoBrushes`, `SnkArmBrushes`, `SnkLegBrushes`): capsule strokes
+  that push the surface along its normal: muscles, collarbones, spine, kneecaps. Cloth shows
+  them weaker than skin, a female or stocky body softer.
+* **Welded normals.** Where two lofts intersect (thigh and pelvis, arm and chest, finger and palm) the
+  normals near the join are turned toward each other, so it shades as one skin.
+* **Soft shoulders.** Torso skin within 15 cm of a shoulder takes up to 30 % of the arm's rotation
+  (`PartialRotation`, which also keeps an overhead arm turning the forward way round).
+* **Hems** carry a 1.6 mm cloth step and can follow a curve (neckline, leg line).
+* **Vertex colours** for `M_Skin`: R flush (lips, knuckles, elbows, knees), G openness (darker in folds),
+  B where a beard grows (scaled by the `Stubble` parameter), A shine (128 neutral). The `M_Skin` asset
+  has to be rebuilt with `Scripts/build_level.py` for these to show; an older asset ignores them.
+* **Builds** (`ESnkBuild`): athletic, lean or stocky by name for bots and referees (`bVaryBuild`).
+  Joints, hands and feet never change, so kit, reach and play are identical.
+
+`python3 tests/body_mesh/render.py` draws all of this without Unreal.
+
+### 0.7 The face
+
+`SnorkelerHeadMesh.cpp` does not loft the head. It describes it as a solid, a smooth blend of ellipsoids and
+capsules with sockets, nostrils and creases taken out, and casts one ray per grid point onto it from around
+the head's centre. What makes that hold a face on a phone's budget:
+
+* **The grid is packed** toward the front, and there toward the eyes and mouth (`SnkSpread`): ~2 mm steps
+  close up, ~5 mm at tier 0, centimetres at the back of the skull.
+* **Edges are snapped.** A grid point next to the edge of an eyelid, or to the line between the lips, is
+  moved onto it, so those edges are clean at any density. Points inside the opening sink behind the eyeball.
+* **Eyeballs** are small spheres with their pole at the pupil. Each vertex stores its angle off the gaze axis
+  in UV0.y and `M_Skin` draws pupil, iris and white from it per pixel, so 10 to 24 sides are enough.
+* **Hair** (brows, lashes, scalp) is UV0.x, coloured by `HairColor`. The skinned body has no UVs and reads 0.
+* **Four faces per sex** (`SnkGetFace`) by name; the kit fits all of them (`tests/body_mesh/checks.inl`, which
+  also checks that nothing on the head or kit stands between the lens and the pupil).
+* **Cost**: still one draw, never skinned, so only the triangles count. Up to ~17 ms each on a desktop core to
+  generate, at BeginPlay, cached per (tier, close-up, sex, bare, face): up to eight faces in a match.
+* **The lenses are translucent now** (`M_MaskGlass`), two small quads of overdraw per tier 0 pawn. **Not
+  measured on device.** If it matters, clear `MaskGlassMaterial` for the old opaque glass.
+
+`M_Skin` and `M_MaskGlass` have to be built with `Scripts/build_level.py` (`setup.bat` does). With an older
+`M_Skin` the eyes and brows come out skin-coloured.
 
 ## 1. The starting point
 

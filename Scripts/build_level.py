@@ -605,6 +605,32 @@ def build_simple(name, color, roughness, metallic=0.0, specular=0.5):
     return mat
 
 
+_SKIN_COLOR_HLSL = """
+float3 C = Base * lerp(float3(1, 1, 1), float3(1.06, 0.70, 0.66), Paint.r);
+C *= lerp(float3(0.62, 0.46, 0.42), float3(1, 1, 1), Paint.g);
+C = lerp(C, Base * float3(0.50, 0.52, 0.58), Paint.b * Stubble);
+C = lerp(C, HairColor * (0.35 + 0.65 * Paint.g), smoothstep(0.15, 0.85, Face.x));
+if (Face.y > 0.5)
+{
+    // An eyeball: Face.y - 1 is the angle off the gaze axis over 90 degrees.
+    float Off = (Face.y - 1.0) * 90.0;
+    float3 Eye = EyeColor * lerp(0.45, 1.35, smoothstep(7.0, 19.0, Off));
+    Eye *= smoothstep(8.0, 9.5, Off) * (1.0 - 0.7 * smoothstep(18.0, 22.0, Off));
+    float3 White = lerp(float3(0.74, 0.71, 0.68), float3(0.66, 0.46, 0.42), smoothstep(35.0, 65.0, Off));
+    C = lerp(Eye, White, smoothstep(20.5, 23.0, Off)) * Paint.g;
+}
+return C;
+"""
+_SKIN_ROUGHNESS_HLSL = """
+float R = clamp(Rough + (0.5 - Parameters.VertexColor.a) * 0.4, 0.15, 1.0);
+return (Face.y > 0.5) ? 0.1 : R;
+"""
+_GLASS_FRESNEL_HLSL = """
+float C = saturate(dot(Parameters.WorldNormal, Parameters.CameraVector));
+return pow(1.0 - C, 5.0);
+"""
+
+
 def build_skin_material():
     """M_Skin: the swimmers' skin (skinned body + head), subsurface-scattering instead of M_Plastic.
 
@@ -622,21 +648,79 @@ def build_skin_material():
     set_props(mat, [("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)], "M_Skin")
     col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
                default_value=unreal.LinearColor(0.60, 0.37, 0.25, 1))
-    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
     r = node(mat, unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Roughness", default_value=0.5)
-    connect_prop(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # What the mesh generator paints into the vertex colours (FSnkMeshSection::Colors in SnorkelerBodyMesh.h):
+    # R flushed skin (lips, knuckles, knees), G openness (1 on open skin, less in folds), B where a beard
+    # grows, A shine (0.5 neutral). A mesh without colours reads as all ones, i.e. flushed all over, so
+    # M_Skin belongs on the swimmers' body and head only. The VertexColor node is wired in so the
+    # translator interpolates the colours; the roughness reads A from Parameters itself, since that
+    # node's first output is RGB only.
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1200, 40)
+    stubble = node(mat, unreal.MaterialExpressionScalarParameter, -1200, 260, parameter_name="Stubble", default_value=0.0)
+    # FSnkMeshSection::Paint: X hair (brows, scalp, lashes), Y the angle across an eyeball. The body has no
+    # UVs, which reads as zeros, i.e. plain skin.
+    face = node(mat, unreal.MaterialExpressionTextureCoordinate, -1200, 360)
+    hair = node(mat, unreal.MaterialExpressionVectorParameter, -1200, 480, parameter_name="HairColor",
+                default_value=unreal.LinearColor(0.030, 0.018, 0.011, 1))
+    eye = node(mat, unreal.MaterialExpressionVectorParameter, -1200, 680, parameter_name="EyeColor",
+               default_value=unreal.LinearColor(0.10, 0.045, 0.018, 1))
+    skin = custom_node(mat, -800, 0, _SKIN_COLOR_HLSL, ["Base", "Paint", "Stubble", "Face", "HairColor", "EyeColor"], desc="SkinColour")
+    connect(face, "", skin, "Face")
+    connect(hair, "", skin, "HairColor")
+    connect(eye, "", skin, "EyeColor")
+    connect(col, "", skin, "Base")
+    connect(vc, "", skin, "Paint")
+    connect(stubble, "", skin, "Stubble")
+    connect_prop(skin, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = custom_node(mat, -800, 200, _SKIN_ROUGHNESS_HLSL, ["Rough", "Paint", "Face"], out_type="CMOT_FLOAT1", desc="SkinRoughness")
+    connect(r, "", rough, "Rough")
+    connect(vc, "", rough, "Paint")
+    connect(face, "", rough, "Face")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     s = node(mat, unreal.MaterialExpressionConstant, -600, 300, r=0.4)
     connect_prop(s, "", unreal.MaterialProperty.MP_SPECULAR)
     tint = node(mat, unreal.MaterialExpressionVectorParameter, -600, 420, parameter_name="SubsurfaceTint",
                 default_value=unreal.LinearColor(1.0, 0.42, 0.28, 1))
     sss = node(mat, unreal.MaterialExpressionMultiply, -400, 420)
-    connect(col, "", sss, "A")
+    connect(skin, "", sss, "A")
     connect(tint, "", sss, "B")
     sss_gain = node(mat, unreal.MaterialExpressionMultiply, -250, 420, const_b=1.0)
     connect(sss, "", sss_gain, "A")
     connect_prop(sss_gain, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     amount = node(mat, unreal.MaterialExpressionScalarParameter, -600, 560, parameter_name="Subsurface", default_value=0.3)
     connect_prop(amount, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat, instanced=False)
+    return mat
+
+
+def build_mask_glass_material():
+    """M_MaskGlass: the diving mask's lenses. Nearly clear, so the eyes show, with a faint tint, the sun's
+    highlight from the lit translucent shading, and a Fresnel sheen toward the edges. The sheen is an
+    emissive colour because translucency gets no dependable reflections (see build_water_material).
+    ASnorkelerCharacter::ApplyGearMaterials falls back to opaque dark glass when this asset is missing."""
+    mat = new_material("M_MaskGlass")
+    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT),
+                    ("translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING),
+                    ("used_with_static_lighting", False)], "M_MaskGlass")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.02, 0.05, 0.06, 1))
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = node(mat, unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Roughness", default_value=0.05)
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    edge = custom_node(mat, -600, 320, _GLASS_FRESNEL_HLSL, [], out_type="CMOT_FLOAT1", desc="GlassFresnel")
+    sheen = node(mat, unreal.MaterialExpressionVectorParameter, -600, 440, parameter_name="SheenColor",
+                 default_value=unreal.LinearColor(0.30, 0.45, 0.52, 1))
+    glow = node(mat, unreal.MaterialExpressionMultiply, -300, 380)
+    connect(edge, "", glow, "A")
+    connect(sheen, "", glow, "B")
+    connect_prop(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    clear = node(mat, unreal.MaterialExpressionScalarParameter, -600, 640, parameter_name="Opacity", default_value=0.12)
+    dense = node(mat, unreal.MaterialExpressionScalarParameter, -600, 720, parameter_name="EdgeOpacity", default_value=0.75)
+    opacity = node(mat, unreal.MaterialExpressionLinearInterpolate, -300, 640)
+    connect(clear, "", opacity, "A")
+    connect(dense, "", opacity, "B")
+    connect(edge, "", opacity, "Alpha")
+    connect_prop(opacity, "", unreal.MaterialProperty.MP_OPACITY)
     finish(mat, instanced=False)
     return mat
 
@@ -1533,6 +1617,7 @@ def build_materials(tex):
                      ("goal", lambda: build_simple("M_Goal", (0.05, 0.05, 0.06, 1), 0.35, metallic=0.6)),
                      ("grate", build_grate_material),
                      ("skin", build_skin_material),
+                     ("mask_glass", build_mask_glass_material),
                      ("pp", lambda: build_underwater_pp(tex)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex)),
                      ("water", lambda: build_water_material(tex)),

@@ -52,6 +52,14 @@ struct FSnkMeshSection
 	TArray<FVector3f> Positions;
 	TArray<FVector3f> Normals;
 	TArray<uint16> KeyIndex;
+	/** What M_Skin reads per vertex (docs/ios_rendering.md 0.6). R: flush, blood near the surface (lips,
+	    knuckles, elbows, knees). G: openness, 255 on open skin and darker in a crease. B: where stubble
+	    grows. A: shine, 128 = the material's own roughness, higher = wetter. */
+	TArray<FColor> Colors;
+	/** Head only (empty on the body, which M_Skin reads as zeros). X: hair, 0 skin to 1 brow or scalp hair.
+	    Y: 0 on skin; on an eyeball 1 + the angle off the gaze axis over 90 degrees, from which M_Skin
+	    draws pupil, iris and white per pixel. */
+	TArray<FVector2D> Paint;
 	TArray<int32> Indices;
 };
 
@@ -69,7 +77,7 @@ struct FSnkBodyMesh
 
 struct FSnkBodyBuildOptions
 {
-	/** 0 = full (fingers, 18/12-sided rings), 1 = mitten hands and coarser rings, 2 = coarsest. */
+	/** 0 = full (fingers, sculpted muscles), 1 = mitten hands and coarser rings, 2 = coarsest. */
 	int32 Tier = 0;
 	/** Referee kit: open right hand, gloved left hand, a shirt on the torso. */
 	bool bReferee = false;
@@ -82,6 +90,37 @@ struct FSnkBodyBuildOptions
 	/** The stick hand (fist, glove, padding) on the left instead of the right. On a referee: the
 	    open signalling hand. */
 	bool bLeftHanded = false;
+	/** Tier 0 only: the close-up mesh, with rings every ~1.5 cm so muscles, tendons and the face are
+	    modelled rather than hinted at. The shape is the same surface, only sampled more densely. */
+	bool bFine = false;
+	/** Physique (ESnkBuild): how much muscle and how much padding goes over the same joints. */
+	int32 Build = 0;
+};
+
+/** Physiques. All three share the joint tree and leave the hands, feet and skull alone, so the glove,
+    fins, mask and cap fit every one and they all play identically. */
+enum class ESnkBuild : uint8
+{
+	Athletic,
+	Lean,
+	Stocky,
+	Count
+};
+
+/** Which head to build. Every head fits the same cap, mask and snorkel. */
+struct FSnkHeadOptions
+{
+	/** 0 = the whole face, 1 and 2 = coarse heads with the same proportions and painted features. */
+	int32 Tier = 0;
+	/** Tier 0 only: the close-up head, sampled every ~2 mm round the eyes, nose and mouth. */
+	bool bFine = false;
+	bool bFemale = false;
+	/** No cap on this one (the officials at the referees' table): adds ears and a head of hair. */
+	bool bBare = false;
+	/** One of NumFaces sets of proportions: nose, jaw, lips, brow and eyes. */
+	int32 Face = 0;
+
+	static constexpr int32 NumFaces = 4;
 };
 
 struct FSnorkelerBodyMeshBuilder
@@ -95,7 +134,12 @@ struct FSnorkelerBodyMeshBuilder
 
 	/** The body mesh for these options, generated once per option set and shared by every pawn. */
 	static TSharedPtr<const FSnkBodyMesh> GetBody(const FSnkBodyBuildOptions& Options);
-	/** The head for a detail tier, in HeadGear space (never skinned: it rides the skull joint). The
-	    female head is a little smaller and softer, and still fits the same cap, mask and snorkel. */
-	static TSharedPtr<const FSnkBodyMesh> GetHead(int32 Tier, bool bFemale = false);
+	/** The head in HeadGear space (never skinned: it rides the skull joint), generated once per option
+	    set and shared. Defined in SnorkelerHeadMesh.cpp. */
+	static TSharedPtr<const FSnkBodyMesh> GetHead(const FSnkHeadOptions& Options);
+
+	/** Blend of the way into Bone's local Rotation, for a palette entry (FSnkSkinKey). The shoulders take
+	    the forward way round past 120 degrees: the skin round them follows part of the arm's swing, and an
+	    arm reaching past straight overhead must not flip that part to the backward side. */
+	static FQuat PartialRotation(int32 Bone, const FQuat& Rotation, float Blend);
 };
