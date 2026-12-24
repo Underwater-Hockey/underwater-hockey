@@ -506,6 +506,9 @@ public:
 	    margin on a desktop monitor, which reports no safe zone at all. Static and cached, so the HUD
 	    can call it for the scoreboard without going through a controller cast. */
 	static FSnorkelerSafeArea GetSafeAreaPadding(int32 ViewportX, int32 ViewportY, float FallbackFraction);
+	/** Changes whenever GetSafeAreaPadding sees the platform insets change at runtime (Android re-reads
+	    them twice a second: a cutout moves to the other edge when the phone is turned over). */
+	static uint32 GetSafeAreaRevision();
 
 	/** Viewport pixels per point. On iOS it is measured from the game view's frame (which is in points),
 	    so 11 pt text is 11 pt on every iPhone whatever r.MobileContentScaleFactor renders at; elsewhere
@@ -756,6 +759,8 @@ protected:
 	/** Viewport size the current layout was built for. */
 	int32 LayoutViewportX = 0;
 	int32 LayoutViewportY = 0;
+	/** GetSafeAreaRevision() the current layout was built for. */
+	uint32 LayoutSafeAreaRevision = 0;
 	/** The layout was built for the camera rig (AUTO + ZOOM) rather than the swimmer's cluster; the pawn
 	    class changing under the controller (EnterCameraRig / LeaveCameraRig) forces a relayout. */
 	bool bLayoutForCameraRig = false;
