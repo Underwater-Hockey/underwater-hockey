@@ -796,6 +796,8 @@ protected:
 	bool bHeldDescend = false;
 	bool bHeldAscend = false;
 	bool bHasHeldSteer = false;
+	/** TickSteal's last decision was the close press hold (no input). The reaction gate reads it. */
+	bool bPressHolding = false;
 	/** Wander phases for the steering noise. */
 	float NoisePhaseA = 0.f;
 	float NoisePhaseB = 0.f;
