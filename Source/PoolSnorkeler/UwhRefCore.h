@@ -323,6 +323,7 @@ namespace UwhRef
 
 		int TimeoutsUsed[2] = { 0, 0 };
 		Side TimeoutTeam = Side::None;
+		int TimeoutEventId = 0;
 		Ms TimeoutElapsedMs = 0;
 		bool TimeoutWarned = false;
 
