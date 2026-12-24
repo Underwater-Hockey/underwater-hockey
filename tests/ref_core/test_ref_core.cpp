@@ -805,6 +805,79 @@ namespace
 		EXPECT_EQ(A.Count(AlertKind::CountdownTick), B.Count(AlertKind::CountdownTick));
 		EXPECT_EQ(A.M.DisplayMs(), MinutesMs(2));   // stopped at 2:13 left, then stopped by the window at 2:00
 	}
+
+	void TestIdValidation()
+	{
+		std::string Error;
+		for (const char* Bad : { "../x", "a/b", "a\\b", "C:x", "..", "a.b", "m 1" })
+		{
+			{
+				Tournament T;
+				T.CurrentMatchId = Bad;
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				Tournament T;
+				Fixture F;
+				F.Id = Bad;
+				T.Fixtures.push_back(F);
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				Tournament T;
+				Fixture F;
+				F.Id = "F1";
+				F.MatchId = Bad;
+				T.Fixtures.push_back(F);
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				MatchSetup Setup;
+				Setup.Id = Bad;
+				const Match Game(Setup);
+				Match Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Match::Deserialize(Game.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				MatchSetup Setup;
+				Setup.Id = "M1";
+				Setup.FixtureId = Bad;
+				const Match Game(Setup);
+				Match Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Match::Deserialize(Game.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+		}
+
+		// Standard generated and alphanumeric IDs still round-trip cleanly.
+		{
+			MatchSetup Setup;
+			Setup.Id = "M170000000000001";
+			Setup.FixtureId = "F170000000000002";
+			const Match Game(Setup);
+			Match Loaded;
+			EXPECT_TRUE(Match::Deserialize(Game.Serialize(), Loaded, &Error));
+			EXPECT_STR(Loaded.GetSetup().Id, Setup.Id);
+			EXPECT_STR(Loaded.GetSetup().FixtureId, Setup.FixtureId);
+		}
+
+		// Length boundaries for IsValidId (1..64 characters).
+		EXPECT_TRUE(!IsValidId(""));
+		EXPECT_TRUE(IsValidId(std::string(64, 'a')));
+		EXPECT_TRUE(!IsValidId(std::string(65, 'a')));
+	}
 }
 
 int main()
@@ -827,6 +900,7 @@ int main()
 	Run("tournament", TestTournament);
 	Run("rules round trip", TestRulesRoundTrip);
 	Run("step independence", TestStepIndependence);
+	Run("id validation", TestIdValidation);
 	std::printf("\n%d checks, %d failures\n", GChecks, GFailures);
 	return GFailures == 0 ? 0 : 1;
 }

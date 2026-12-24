@@ -162,11 +162,13 @@ void FUwhRefDesk::Tick()
 
 FString FUwhRefDesk::MatchFilePath(const FString& MatchId) const
 {
+	if (!UwhRef::IsValidId(ToStd(MatchId))) { return FString(); }
 	return SaveDir / TEXT("matches") / (MatchId + TEXT(".uwhref"));
 }
 
 FString FUwhRefDesk::ReportFilePath(const FString& MatchId, const TCHAR* Extension) const
 {
+	if (!UwhRef::IsValidId(ToStd(MatchId))) { return FString(); }
 	return SaveDir / TEXT("reports") / (MatchId + Extension);
 }
 
@@ -183,7 +185,7 @@ void FUwhRefDesk::SaveMatch()
 {
 	if (!bHasMatch) { return; }
 	const FString Path = MatchFilePath(ToF(Game.GetSetup().Id));
-	if (!FFileHelper::SaveStringToFile(ToF(Game.Serialize()), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	if (Path.IsEmpty() || !FFileHelper::SaveStringToFile(ToF(Game.Serialize()), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[RefDesk] could not write %s"), *Path);
 		ShowBanner(TEXT("COULD NOT SAVE the match file - keep a paper sheet"), RefDeskEndColor, 6.f, true);
@@ -195,7 +197,8 @@ void FUwhRefDesk::SaveMatch()
 bool FUwhRefDesk::LoadMatchFile(const FString& MatchId, UwhRef::Match& Out) const
 {
 	FString Text;
-	if (MatchId.IsEmpty() || !FFileHelper::LoadFileToString(Text, *MatchFilePath(MatchId))) { return false; }
+	const FString Path = MatchFilePath(MatchId);
+	if (Path.IsEmpty() || !FFileHelper::LoadFileToString(Text, *Path)) { return false; }
 	std::string Error;
 	if (!UwhRef::Match::Deserialize(ToStd(Text), Out, &Error))
 	{
@@ -210,8 +213,16 @@ void FUwhRefDesk::FileFinishedMatch()
 	bMatchFiled = true;
 	SaveMatch();
 	const FString Id = ToF(Game.GetSetup().Id);
-	FFileHelper::SaveStringToFile(ToF(Game.ReportText()), *ReportFilePath(Id, TEXT(".txt")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	FFileHelper::SaveStringToFile(ToF(Game.ReportCsv()), *ReportFilePath(Id, TEXT(".csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	const FString TxtPath = ReportFilePath(Id, TEXT(".txt"));
+	const FString CsvPath = ReportFilePath(Id, TEXT(".csv"));
+	if (!TxtPath.IsEmpty())
+	{
+		FFileHelper::SaveStringToFile(ToF(Game.ReportText()), *TxtPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
+	if (!CsvPath.IsEmpty())
+	{
+		FFileHelper::SaveStringToFile(ToF(Game.ReportCsv()), *CsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
 	UE_LOG(LogSnorkeler, Log, TEXT("[RefDesk] match %s final: %s"), *Id, *ToF(Game.StatusLine()));
 }
 
@@ -914,8 +925,10 @@ void FUwhRefDesk::SaveReportFiles()
 {
 	if (!bHasMatch) { return; }
 	const FString Id = ToF(Game.GetSetup().Id);
-	const bool bText = FFileHelper::SaveStringToFile(ToF(Game.ReportText()), *ReportFilePath(Id, TEXT(".txt")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	const bool bCsv = FFileHelper::SaveStringToFile(ToF(Game.ReportCsv()), *ReportFilePath(Id, TEXT(".csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	const FString TxtPath = ReportFilePath(Id, TEXT(".txt"));
+	const FString CsvPath = ReportFilePath(Id, TEXT(".csv"));
+	const bool bText = !TxtPath.IsEmpty() && FFileHelper::SaveStringToFile(ToF(Game.ReportText()), *TxtPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	const bool bCsv = !CsvPath.IsEmpty() && FFileHelper::SaveStringToFile(ToF(Game.ReportCsv()), *CsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 	ShowBanner(bText && bCsv ? FString::Printf(TEXT("Saved RefDesk/reports/%s.txt and .csv"), *Id) : FString(TEXT("COULD NOT SAVE the report")),
 		bText && bCsv ? RefDeskInfoColor : RefDeskEndColor, 5.f);
 }
