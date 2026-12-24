@@ -1865,7 +1865,9 @@ def build_level(mats):
         dmc.set_mobility(unreal.ComponentMobility.MOVABLE)
         dmc.set_static_mesh(unreal.load_asset("/Engine/BasicShapes/Sphere"))
         dmc.set_material(0, mats["sky"])
-        dmc.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+        # The profile, not set_collision_enabled: that alone is not saved with the level, and the sphere's
+        # solid default collision then encloses the pool and pins every swimmer in place.
+        dmc.set_collision_profile_name("NoCollision")
         set_props(dmc, [("cast_shadow", False), ("affect_distance_field_lighting", False)], "SkySphere")
         dome.set_actor_scale3d(unreal.Vector(1000.0, 1000.0, 1000.0))
     sky = spawn(unreal.SkyLight, (0, 0, 500), label="SkyLight")
