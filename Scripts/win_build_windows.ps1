@@ -182,7 +182,8 @@ function Cmd-Test {
     elseif ($running[0].MainWindowHandle -eq 0) { $problem = "The game was running but had no window." }
     else { Info "running, window '$($running[0].MainWindowTitle)'" }
     $running | Stop-Process -Force
-    Start-Sleep -Seconds 3
+    # A stopped game can take several seconds to exit, and the uninstaller cannot delete files still in use.
+    for ($i = 0; $i -lt 60 -and (Get-Process -Name "PoolSnorkeler*" -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\*" }); $i++) { Start-Sleep -Seconds 1 }
 
     Say "Uninstalling"
     $un = Find-Uninstaller
