@@ -8,6 +8,7 @@ come from Store/captions.json, and the store screenshots are composed from real 
 in Store/raw/. Plan and shot list: docs/app_store_assets.md.
 
     python3 Scripts/gen_store_assets.py icon        # 1024 master (+ dark, tinted), launcher sizes, contact sheet
+    python3 Scripts/gen_store_assets.py winicon     # Build/Windows/Application.ico (the .exe and its installer)
     python3 Scripts/gen_store_assets.py launch      # Build/IOS/Resources/Graphics/LaunchScreenIOS.png
     python3 Scripts/gen_store_assets.py shots [--lang en] [--layout bleed|framed] [--take a]
     python3 Scripts/gen_store_assets.py preview Store/raw/preview.mov [--start 0] [--duration 25] [--poster 5]
@@ -37,6 +38,7 @@ ROOT = os.path.abspath(os.path.join(HERE, ".."))
 IOS_RES = os.path.join(ROOT, "Build", "IOS", "Resources")
 ICONSET = os.path.join(IOS_RES, "Assets.xcassets", "AppIcon.appiconset")
 GRAPHICS = os.path.join(IOS_RES, "Graphics")
+WINDOWS_ICON = os.path.join(ROOT, "Build", "Windows", "Application.ico")
 STORE = os.path.join(ROOT, "Store")
 RAW = os.path.join(STORE, "raw")
 OUT = os.path.join(STORE, "out")
@@ -396,6 +398,16 @@ def cmd_icon(args):
     write_iconset_contents()
     contact_sheet(light, dark, os.path.join(OUT, "icon_contact.png"))
     say("icon: wrote", ICONSET, "and", GRAPHICS, "- contact sheet Store/out/icon_contact.png")
+
+
+def cmd_winicon(args):
+    """The same mark on a rounded tile: Windows does not round icons itself, as iOS does."""
+    size = 1024
+    img = draw_mark(size, bg=water_background(size, WATER_TOP, WATER_BOTTOM)).convert("RGBA")
+    img.putalpha(rounded_mask(size, 0.18))
+    os.makedirs(os.path.dirname(WINDOWS_ICON), exist_ok=True)
+    img.save(WINDOWS_ICON, sizes=[(px, px) for px in (16, 24, 32, 48, 64, 128, 256)])
+    say("winicon: wrote", WINDOWS_ICON)
 
 
 def write_iconset_contents():
@@ -767,6 +779,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("icon").set_defaults(fn=cmd_icon)
+    sub.add_parser("winicon").set_defaults(fn=cmd_winicon)
     sub.add_parser("launch").set_defaults(fn=cmd_launch)
     s = sub.add_parser("shots")
     s.add_argument("--lang", default=None, help="one language code (default: every language in captions.json)")

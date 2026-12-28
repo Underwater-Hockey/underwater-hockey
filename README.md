@@ -101,6 +101,9 @@ has to come up for air on exactly the same terms you do.
 
 Manual route: open `PoolSnorkeler.uproject`, accept the rebuild prompt, then Output Log ▸ Python ▸ `py "<project>/Scripts/build_level.py"`, open `/Game/Pool/Maps/PoolLevel`, Play.
 
+## Windows installer
+Double-click `Scripts/win_build_windows.bat` on a PC with UE 5.8 and Inno Setup. It packages the game and builds `Underwater-Hockey-Setup-<version>.exe`. Details: `docs/windows_release.md`.
+
 ## Regenerating source assets
 `python Scripts/gen_assets.py` (needs numpy + Pillow) rewrites `RawAssets/`; re-run `build_level.py` afterwards.
 
