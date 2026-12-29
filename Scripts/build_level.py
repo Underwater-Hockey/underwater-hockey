@@ -1187,6 +1187,24 @@ float fade = exp(-dist / 750.0) * smoothstep(0.0, 45.0, h);
 return Scene * chroma * (Mask * Dispersion * fade);
 """
 
+_UW_MOBILE_CAUSTIC_HLSL = r"""
+// ES3.1 screen-space caustics: two rotated prime-ratio FFT T_Caustics layers projected along the
+// refracted sun ray (so walls get diagonal caustic waves instead of vertical stripes), combined
+// additively + multiplicatively so the thin FFT filaments stay a connected luminous web.
+float pz = CamZ + V.z;
+float h = max(WaterZ - pz, 0.0);
+float3 S = normalize(SunDirWater);
+float2 q = CamXY + V.xy + S.xy * (h / max(S.z, 0.25));
+float2 uv1 = q / CausticScale + Time * float2(0.032, 0.019);
+float2 qr = float2(q.x * 0.7986 - q.y * 0.6018, q.x * 0.6018 + q.y * 0.7986);
+float2 uv2 = qr / (CausticScale * 0.73) + Time * float2(-0.023, 0.028);
+float c1 = Tex.SampleBias(TexSampler, uv1, 0.35).r;
+float c2 = Tex.SampleBias(TexSampler, uv2, 0.35).r;
+float web = 0.52 * c1 + 0.48 * c2 + 0.85 * (c1 * c2);
+float pat = pow(saturate(web), 0.85);
+return Scene * (pat * CausticStrength * Mask);
+"""
+
 
 def custom_node(mat, x, y, code, inputs, out_type="CMOT_FLOAT3", desc="Custom"):
     """A MaterialExpressionCustom with named inputs; returns the node. `inputs` is a list of names,
@@ -1265,30 +1283,9 @@ def build_underwater_pp(tex):
     tint = node(mat, unreal.MaterialExpressionVectorParameter, -1250, -350, parameter_name="Tint",
                 default_value=unreal.LinearColor(0.93, 0.98, 1.0, 1.0))
 
-    # --- caustics: two panned samples of the caustic texture on world XY, masked to up-facing pixels below the water
-    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1250, 700, r=True, g=True, b=False, a=False)
-    connect(wpos, "", wxy, "Input")
-    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1100, 660, const_b=1.0 / 260.0)
-    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1100, 800, const_b=1.0 / 190.0)
-    connect(wxy, "", uv1, "A")
-    connect(wxy, "", uv2, "A")
-    pan1 = node(mat, unreal.MaterialExpressionPanner, -950, 660, speed_x=0.035, speed_y=0.02)
-    pan2 = node(mat, unreal.MaterialExpressionPanner, -950, 800, speed_x=-0.025, speed_y=0.03)
-    connect(uv1, "", pan1, "Coordinate")
-    connect(uv2, "", pan2, "Coordinate")
-    c1 = node(mat, unreal.MaterialExpressionTextureSample, -800, 660, texture=tex["caustics"])
-    c2 = node(mat, unreal.MaterialExpressionTextureSample, -800, 800, texture=tex["caustics"])
-    for c in (c1, c2):
-        c.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
-    connect(pan1, "", c1, "UVs")
-    connect(pan2, "", c2, "UVs")
-    cmul = node(mat, unreal.MaterialExpressionMultiply, -650, 720)
-    connect(c1, "R", cmul, "A")
-    connect(c2, "R", cmul, "B")
-    strength = node(mat, unreal.MaterialExpressionScalarParameter, -650, 860, parameter_name="CausticStrength", default_value=1.1)
-    cstr = node(mat, unreal.MaterialExpressionMultiply, -500, 720)
-    connect(cmul, "", cstr, "A")
-    connect(strength, "", cstr, "B")
+    # --- caustics mask (shared: desktop disp uses up-facing * below-water; ES3.1 uses below-water)
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -650, 860, parameter_name="CausticStrength", default_value=0.80)
+    cscale = node(mat, unreal.MaterialExpressionScalarParameter, -650, 780, parameter_name="CausticScale", default_value=240.0)
 
     # up-facing mask from the GBuffer normal.
     #
@@ -1319,13 +1316,7 @@ def build_underwater_pp(tex):
     mask = node(mat, unreal.MaterialExpressionMultiply, -650, 950)
     connect(nzs, "", mask, "A")
     connect(below, "", mask, "B")
-    caus = node(mat, unreal.MaterialExpressionMultiply, -350, 800)
-    connect(cstr, "", caus, "A")
-    connect(mask, "", caus, "B")
-    # caustic light is modulated by the scene colour so it looks like light on the surface, not paint
-    caus_col = node(mat, unreal.MaterialExpressionMultiply, -200, 700)
-    connect(caus, "", caus_col, "A")
-    connect(scene_rgb, "", caus_col, "B")
+
 
     # --- the sun under water: SunDir of M_Water (pitch -48, yaw 35: 48 deg elevation) refracted by
     # Snell (sin 42 / 1.333 -> 30 deg off vertical), pointing TOWARD the sun.
@@ -1391,6 +1382,15 @@ def build_underwater_pp(tex):
                        (sundir3, "SunDirWater"), (caus_tex, "Tex"), (ttime, "Time"),
                        (mask, "Mask"), (disp_str, "Dispersion")]:
         connect(src_n, "", disp, pin)
+    caus_col = custom_node(mat, -200, 720, _UW_MOBILE_CAUSTIC_HLSL,
+                           ["Scene", "V", "CamZ", "CamXY", "WaterZ", "SunDirWater",
+                            "Tex", "Time", "CausticScale", "CausticStrength", "Mask"],
+                           "CMOT_FLOAT3", "MobileCaustics")
+    for src_n, pin in [(scene_rgb, "Scene"), (vray, "V"), (camz, "CamZ"), (camxy, "CamXY"),
+                       (waterz, "WaterZ"), (sundir3, "SunDirWater"), (caus_tex, "Tex"),
+                       (ttime, "Time"), (cscale, "CausticScale"), (strength, "CausticStrength"),
+                       (mask, "Mask")]:
+        connect(src_n, "", caus_col, pin)
     caus_sw = mobile_switch(mat, -50, 650, disp, caus_col, "PP_Underwater caustics")
     for src, pin in [(scene_rgb, "Scene"), (tint3, "Tint"), (caus_sw, "Caustic"), (vray, "V"), (path, "Path"),
                      (sundir3, "SunDirWater"), (shafts_sw, "Shafts")]:
