@@ -100,6 +100,82 @@ namespace UwhSignalSynth
 		}
 	}
 
+	void AddPuckStickHit(TArray<float>& Out, float Velocity, int32 NoiseSeed)
+	{
+		const int32 Len = FMath::RoundToInt(0.14f * SampleRate);
+		if (Out.Num() < Len) { Out.SetNumZeroed(Len); }
+		FRandomStream Rng(NoiseSeed);
+		const double Gain = FMath::Clamp(Velocity, 0.15f, 1.0f);
+		double Lp = 0.0;
+		const double Alpha = 1.0 - FMath::Exp(-2.0 * UE_DOUBLE_PI * 720.0 / SampleRate);
+		for (int32 N = 0; N < Len; ++N)
+		{
+			const double T = static_cast<double>(N) / SampleRate;
+			const double Attack = FMath::Min(1.0, T / 0.0018);
+			// PVC-coated lead puck thock: heavy low body + muffled plastic click.
+			double Raw = 0.55 * FMath::Exp(-T * 38.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 195.0 * T)
+				+ 0.35 * FMath::Exp(-T * 62.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 355.0 * T)
+				+ 0.22 * FMath::Exp(-T * 95.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 610.0 * T);
+			const double ClickEnv = FMath::Exp(-T * 180.0);
+			Raw += 0.75 * ClickEnv * (Rng.FRand() * 2.0 - 1.0);
+			Lp += Alpha * (Raw - Lp);
+			Out[N] += static_cast<float>(Lp * Attack * Gain);
+		}
+	}
+
+	void RenderPuckTileSlideLoop(TArray<float>& Out, float DurationSeconds, int32 NoiseSeed)
+	{
+		const int32 Len = FMath::Max(1, FMath::RoundToInt(DurationSeconds * SampleRate));
+		Out.SetNumZeroed(Len);
+		FRandomStream Rng(NoiseSeed);
+		double Lp1 = 0.0, Lp2 = 0.0, Hp = 0.0;
+		const double A_Lo = 1.0 - FMath::Exp(-2.0 * UE_DOUBLE_PI * 480.0 / SampleRate);
+		const double A_Hi = 1.0 - FMath::Exp(-2.0 * UE_DOUBLE_PI * 130.0 / SampleRate);
+		for (int32 N = 0; N < Len; ++N)
+		{
+			const double T = static_cast<double>(N) / SampleRate;
+			const double White = Rng.FRand() * 2.0 - 1.0;
+			// Two-pole underwater low-pass + high-pass -> muffled ceramic scrape band (130..480 Hz).
+			Lp1 += A_Lo * (White - Lp1);
+			Lp2 += A_Lo * (Lp1 - Lp2);
+			Hp += A_Hi * (Lp2 - Hp);
+			const double Band = Lp2 - Hp;
+			// Subtle periodic grout-seam modulation (~7.5 Hz tile crossings).
+			const double Grout = 0.78 + 0.22 * FMath::Sin(2.0 * UE_DOUBLE_PI * 7.5 * T);
+			Out[N] = static_cast<float>(Band * Grout);
+		}
+		// Seamless loop crossfade over last 40 ms.
+		const int32 Fade = FMath::Min(Len / 4, FMath::RoundToInt(0.04f * SampleRate));
+		for (int32 i = 0; i < Fade; ++i)
+		{
+			const float W = static_cast<float>(i) / Fade;
+			Out[i] = Out[i] * W + Out[Len - Fade + i] * (1.f - W);
+		}
+		Out.SetNum(Len - Fade);
+	}
+
+	void AddPuckGoalLanding(TArray<float>& Out, int32 NoiseSeed)
+	{
+		const int32 Len = FMath::RoundToInt(0.36f * SampleRate);
+		if (Out.Num() < Len) { Out.SetNumZeroed(Len); }
+		FRandomStream Rng(NoiseSeed);
+		double Lp = 0.0;
+		const double Alpha = 1.0 - FMath::Exp(-2.0 * UE_DOUBLE_PI * 640.0 / SampleRate);
+		for (int32 N = 0; N < Len; ++N)
+		{
+			const double T = static_cast<double>(N) / SampleRate;
+			const double Attack = FMath::Min(1.0, T / 0.0025);
+			// Heavy lead puck dropping into submerged 316L stainless goal trough.
+			double Raw = 0.65 * FMath::Exp(-T * 11.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 118.0 * T)
+				+ 0.42 * FMath::Exp(-T * 16.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 226.0 * T)
+				+ 0.28 * FMath::Exp(-T * 24.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 388.0 * T)
+				+ 0.16 * FMath::Exp(-T * 36.0) * FMath::Sin(2.0 * UE_DOUBLE_PI * 590.0 * T);
+			Raw += 0.60 * FMath::Exp(-T * 110.0) * (Rng.FRand() * 2.0 - 1.0);
+			Lp += Alpha * (Raw - Lp);
+			Out[N] += static_cast<float>(Lp * Attack);
+		}
+	}
+
 	void ToPcm16(const TArray<float>& In, float TargetPeak, TArray<uint8>& OutBytes)
 	{
 		float Peak = 0.f;

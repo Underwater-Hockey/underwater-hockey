@@ -1218,15 +1218,37 @@ void ASnorkelerVenue::BuildOutdoor()
 	{
 		const FSnorkelerVenueTree& T = Trees[Index];
 		const FVector Base(T.X, T.Y, G);
-		AddRod(Trunk, Base, Base + FVector(0.0, 0.0, T.Height + T.Crown * 0.3), 16.0);
-		if (!Leaves) { continue; }
-		const double Turn = Index * 1.7;
-		for (int32 C = 0; C < 3; ++C)
+		const double Turn = Index * 1.73;
+		const FVector Lean(FMath::Cos(Turn) * 26.0, FMath::Sin(Turn) * 26.0, 0.0);
+		const FVector Fork = Base + Lean * 0.6 + FVector(0.0, 0.0, T.Height * 0.72);
+		// Tapered two-stage trunk + 3 spreading primary boughs
+		AddRod(Trunk, Base, Base + Lean * 0.35 + FVector(0.0, 0.0, T.Height * 0.48), 22.0);
+		AddRod(Trunk, Base + Lean * 0.32 + FVector(0.0, 0.0, T.Height * 0.44), Fork + FVector(0.0, 0.0, T.Height * 0.34), 14.0);
+		for (int32 B = 0; B < 3; ++B)
 		{
-			const double A = Turn + C * UE_TWO_PI / 3.0;
-			const FVector Offset(FMath::Cos(A) * T.Crown * 0.45, FMath::Sin(A) * T.Crown * 0.45, T.Crown * (0.15 + 0.2 * C));
-			const double R = T.Crown * (1.0 - 0.12 * C);
-			AddChecked(Leaves, FTransform(FQuat::Identity, Base + FVector(0.0, 0.0, T.Height) + Offset, FVector(R / 50.0, R / 50.0, R * 0.85 / 50.0)));
+			const double BA = Turn + B * (UE_TWO_PI / 3.0) + 0.4;
+			const FVector BEnd = Fork + FVector(FMath::Cos(BA) * T.Crown * 0.58, FMath::Sin(BA) * T.Crown * 0.58, T.Crown * 0.45);
+			AddRod(Trunk, Fork, BEnd, 8.5);
+		}
+		if (!Leaves) { continue; }
+		// 14 overlapping irregular leaf-cluster boughs (lower skirt, mid ring, sunlit upper crown)
+		const FVector CrownBase = Base + Lean + FVector(0.0, 0.0, T.Height);
+		for (int32 C = 0; C < 14; ++C)
+		{
+			const double Layer = (C < 6) ? 0.0 : ((C < 11) ? 1.0 : 2.0);
+			const double CountInLayer = (C < 6) ? 6.0 : ((C < 11) ? 5.0 : 3.0);
+			const double LocalIdx = (C < 6) ? double(C) : ((C < 11) ? double(C - 6) : double(C - 11));
+			const double A = Turn + Layer * 0.78 + LocalIdx * (UE_TWO_PI / CountInLayer) + 0.25 * FMath::Sin(double(Index * 7 + C * 3));
+			const double RadialFrac = (Layer == 0.0) ? 0.62 : ((Layer == 1.0) ? 0.42 : 0.18);
+			const double Jitter = 0.85 + 0.30 * (0.5 + 0.5 * FMath::Sin(double(Index * 11 + C * 5)));
+			const FVector Offset(
+				FMath::Cos(A) * T.Crown * RadialFrac * Jitter,
+				FMath::Sin(A) * T.Crown * RadialFrac * Jitter,
+				T.Crown * (0.04 + Layer * 0.28) + 18.0 * FMath::Cos(double(C * 2.3 + Index)));
+			const double R = T.Crown * ((Layer == 0.0) ? 0.54 : ((Layer == 1.0) ? 0.50 : 0.44)) * (0.86 + 0.24 * (0.5 + 0.5 * FMath::Cos(double(C * 3.7 + Index))));
+			const FRotator ClustRot(12.0 * FMath::Sin(double(C * 1.9 + Index)), FMath::RadiansToDegrees(A), 10.0 * FMath::Cos(double(C * 2.1)));
+			AddChecked(Leaves, FTransform(ClustRot.Quaternion(), CrownBase + Offset,
+				FVector(R * 1.12 / 50.0, R * 0.96 / 50.0, R * 0.72 / 50.0)));
 		}
 	}
 

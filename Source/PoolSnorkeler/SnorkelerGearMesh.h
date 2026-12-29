@@ -20,6 +20,13 @@ namespace SnorkelerGearMesh
 	    One slot ("Blade"). */
 	UStaticMesh* GetFinBlade();
 
+	/** Two-segment flexing blade: proximal (toe-box hinge -> mid-blade) and distal (mid-blade -> tip),
+	    each authored around its own flex hinge so UpdateBodyAnimation can bend the fin through the kick. */
+	UStaticMesh* GetFinBladeProximal();
+	UStaticMesh* GetFinBladeDistal();
+	FVector GetFinBladeProximalHinge();
+	FVector GetFinBladeDistalHinge();
+
 	/** Low-volume twin-lens mask frame (skirt + bezel), in the skull frame (HeadGear: +X forward,
 	    +Y right, +Z up, skull centre, cm), fitted to the generated head: the skirt wraps the face and
 	    covers the nose in a pocket. One slot ("Frame"). */

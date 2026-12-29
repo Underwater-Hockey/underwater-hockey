@@ -28,6 +28,15 @@ namespace UwhSignalSynth
 	 */
 	void AddPipeStrike(TArray<float>& Out, float StartSeconds, float Velocity, int32 NoiseSeed);
 
+	/** Underwater-muffled pusher stick hitting the PVC-coated lead puck. */
+	void AddPuckStickHit(TArray<float>& Out, float Velocity, int32 NoiseSeed);
+
+	/** Underwater-muffled seamless loop of the puck sliding across ceramic pool tiles. */
+	void RenderPuckTileSlideLoop(TArray<float>& Out, float DurationSeconds, int32 NoiseSeed);
+
+	/** Underwater-muffled hollow stainless-steel goal trough clunk when the puck lands in the goal. */
+	void AddPuckGoalLanding(TArray<float>& Out, int32 NoiseSeed);
+
 	/** Peak-normalise to TargetPeak and convert to little-endian 16-bit mono PCM. */
 	void ToPcm16(const TArray<float>& In, float TargetPeak, TArray<uint8>& OutBytes);
 }

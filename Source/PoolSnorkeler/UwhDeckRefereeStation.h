@@ -113,6 +113,8 @@ protected:
 	    HandDir. Returns the wrist actually reached (short of Wrist when it is out of reach). */
 	FVector PoseArm(const FVector& Shoulder, const FVector& Wrist, const FVector& Pole,
 		UStaticMeshComponent* Upper, UStaticMeshComponent* Fore, UStaticMeshComponent* Hand, const FVector& HandDir);
+	void BuildGeneratedReferee();
+	void SkinSeatedReferee(const FVector& RightElbow, const FVector& RightWrist, const FVector& LeftElbow, const FVector& LeftWrist);
 	void UpdateReferee(float DeltaSeconds);
 	void UpdateMix(float DeltaSeconds);
 
@@ -141,6 +143,16 @@ protected:
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> LeftUpper;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> LeftFore;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> LeftHand;
+	UPROPERTY() TObjectPtr<USceneComponent> RefBodyRoot;
+	UPROPERTY() TObjectPtr<class UProceduralMeshComponent> RefBodyMesh;
+	UPROPERTY() TObjectPtr<class UProceduralMeshComponent> RefHeadMesh;
+	TSharedPtr<const struct FSnkBodyMesh> RefBodyData;
+	bool bRefSkinInitialized = false;
+	FVector LastSkinRightElbow = FVector::ZeroVector;
+	FVector LastSkinRightWrist = FVector::ZeroVector;
+	FVector LastSkinLeftElbow = FVector::ZeroVector;
+	FVector LastSkinLeftWrist = FVector::ZeroVector;
+	float LastSkinHeadYaw = 0.f;
 
 	UPROPERTY() TObjectPtr<UStaticMesh> CubeMesh;
 	UPROPERTY() TObjectPtr<UStaticMesh> CylinderMesh;

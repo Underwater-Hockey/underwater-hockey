@@ -86,6 +86,13 @@ struct FMath
 	template <typename T> static T Square(T V) { return V * V; }
 	template <typename T> static T Sign(T V) { return V > 0 ? T(1) : (V < 0 ? T(-1) : T(0)); }
 	template <typename T, typename U> static T Lerp(const T& A, const T& B, U T0) { return (T)(A + (B - A) * T0); }
+	static float SmoothStep(float A, float B, float X)
+	{
+		if (X < A) { return 0.f; }
+		if (X >= B) { return 1.f; }
+		const float T = (B != A) ? Clamp((X - A) / (B - A), 0.f, 1.f) : 0.f;
+		return T * T * (3.f - 2.f * T);
+	}
 	static float Sin(float V) { return std::sin(V); }
 	static float Cos(float V) { return std::cos(V); }
 	static float Asin(float V) { return std::asin(V); }

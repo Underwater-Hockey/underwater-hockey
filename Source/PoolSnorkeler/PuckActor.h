@@ -183,6 +183,24 @@ protected:
 
 	void ApplyPuckMaterial();
 
+public:
+	/** Play the underwater-muffled stainless-steel goal-landing clunk (called by AUwhGoalActor). */
+	void PlayGoalLandingSound();
+
+protected:
+	void InitPuckAudio();
+	void PlayStickHitSound(float Velocity);
+	void UpdateSlideAudio(float DeltaSeconds);
+
+	UPROPERTY(VisibleAnywhere, Category = "Puck|Audio") TObjectPtr<class UAudioComponent> ImpactAudio;
+	UPROPERTY(VisibleAnywhere, Category = "Puck|Audio") TObjectPtr<class UAudioComponent> SlideAudio;
+	TArray<uint8> HitPcm;
+	TArray<uint8> GoalPcm;
+	TArray<uint8> SlidePcm;
+	float SlideLoopTimer = 0.f;
+	float SlideLoopDuration = 0.f;
+	int32 SoundSeed = 1337;
+
 	/** Shared launch bookkeeping: cache the basin, drop both sides of the carry, snap to the floor,
 		and return the sanitised horizontal direction. */
 	FVector BeginLaunch(const FVector& Direction);
