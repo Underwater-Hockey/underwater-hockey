@@ -1666,6 +1666,7 @@ void ASnorkelerCharacter::SetHeadVisualParent(bool bUseVisualRoot)
 		}
 	}
 	bHeadOnVisualRoot = bUseVisualRoot;
+	if (!bUseVisualRoot) { HeadVisualZeroHoldSec = 0.f; }
 }
 
 void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
@@ -2590,7 +2591,33 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		SetFinVisualParent(true);
 		if (FinVisualRootL) { FinVisualRootL->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)]); }
 		if (FinVisualRootR) { FinVisualRootR->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)]); }
-		const bool bHeadOffsetActive = !PackSepState.IsNearlyZero();
+		// Hysteresis prevents rapid re-parenting and SnorkelTop flicker near the zero boundary:
+		// enter at a larger offset (0.25), leave only after staying near zero (0.05) for 0.25 s.
+		bool bHeadOffsetActive = bHeadOnVisualRoot;
+		if (!bHeadOnVisualRoot)
+		{
+			if (!PackSepState.IsNearlyZero(0.25f))
+			{
+				bHeadOffsetActive = true;
+				HeadVisualZeroHoldSec = 0.f;
+			}
+		}
+		else
+		{
+			if (PackSepState.IsNearlyZero(0.05f))
+			{
+				HeadVisualZeroHoldSec += FMath::Clamp(PoseDt, 0.f, 0.1f);
+				if (HeadVisualZeroHoldSec >= 0.25f)
+				{
+					bHeadOffsetActive = false;
+					HeadVisualZeroHoldSec = 0.f;
+				}
+			}
+			else
+			{
+				HeadVisualZeroHoldSec = 0.f;
+			}
+		}
 		SetHeadVisualParent(bHeadOffsetActive);
 		if (bHeadOffsetActive && HeadVisualRoot)
 		{

@@ -1077,7 +1077,7 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 	if (NumClose == 0 && TargetUprightFixDeg < 0.1f && State.IsNearlyZero())
 	{
 		BuildCapsules(BoneBody, BodyWorld, RealFinTipL, RealFinTipR, *MySlot);
-	MySlot->bLeftStick = bLeftStick;
+		MySlot->bLeftStick = bLeftStick;
 		return;
 	}
 
