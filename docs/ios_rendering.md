@@ -197,15 +197,17 @@ Against Epic's **≤700 draws per view**.
 ### 2.1 Shadows — the single biggest win, and free
 
 * New `bCastBodyShadows` UPROPERTY (`Render|Mobile`), default **true**.
-* `BeginPlay` forces it **false** on `bAiPawn` and `bReferee` pawns, then calls
-  `ApplyBodyShadowSettings()`, which pushes `SetCastShadow()` over `PrimitiveBody`, `HandMeshes`,
-  `GearMeshes`, `FinMeshes`, `StickMeshes` and `VestMeshes`.
-* It runs **after** `ApplyRefereeKit()`, so the vest and the runtime-built open hand are covered.
+* `BeginPlay` forces it **false** on `bAiPawn` and `bReferee` pawns on iOS/Android and when running
+  at `ERHIFeatureLevel::ES3_1` or lower (desktop SM5/SM6 keeps bot and referee shadows on so
+  swimmers anchor visually to the pool tiles), then calls `ApplyBodyShadowSettings()`, which pushes
+  `SetCastShadow()` over `SkinnedBody`, `HeadSkin`, `GearMeshes`, `FinMeshes` and `StickMeshes`
+  (skipping thin `CapEar*`, `MaskStrap` and `Mask` parts).
+* It runs **after** `ApplyRefereeKit()`, so the referee kit is covered too.
 * The **puck keeps its shadow** — it is one small mesh and its shadow is the contact cue that tells
   you the puck is on the tile. `APuckActor` is untouched.
 
-In the 16-pawn worst case that is 15 pawns × ~70 parts ≈ **1,068 shadow-depth draws removed**, and
-more than that on desktop where the directional light runs several CSM cascades.
+On mobile / ES3.1, in the 16-pawn worst case that removes shadow-depth passes for all 15 AI and
+referee pawns.
 
 `MakePart` also now sets `bReceivesDecals = false` and `SetCanEverAffectNavigation(false)` on every
 part (and `RefMakePart` does the same for the referee kit). Both are free; the first keeps 72

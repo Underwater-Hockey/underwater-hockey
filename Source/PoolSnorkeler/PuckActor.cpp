@@ -130,7 +130,7 @@ void APuckActor::InitPuckAudio()
 	if (!FApp::CanEverRender()) { return; }
 	{
 		TArray<float> Samples;
-		UwhSignalSynth::AddPuckStickHit(Samples, 1.0f, SoundSeed++);
+		UwhSignalSynth::AddPuckStickHit(Samples, SoundSeed++);
 		UwhSignalSynth::ToPcm16(Samples, 0.88f, HitPcm);
 	}
 	{
@@ -142,7 +142,12 @@ void APuckActor::InitPuckAudio()
 		TArray<float> Samples;
 		UwhSignalSynth::RenderPuckTileSlideLoop(Samples, 1.2f, SoundSeed++);
 		UwhSignalSynth::ToPcm16(Samples, 0.55f, SlidePcm);
-		SlideLoopDuration = static_cast<float>(Samples.Num()) / static_cast<float>(UwhSignalSynth::SampleRate);
+		SlideWave = NewObject<USoundWaveProcedural>(this);
+		SlideWave->SetSampleRate(UwhSignalSynth::SampleRate);
+		SlideWave->NumChannels = 1;
+		SlideWave->Duration = INDEFINITELY_LOOPING_DURATION;
+		SlideWave->bLooping = false;
+		if (SlideAudio) { SlideAudio->SetSound(SlideWave); }
 	}
 }
 
@@ -176,12 +181,12 @@ void APuckActor::PlayGoalLandingSound()
 
 void APuckActor::UpdateSlideAudio(float DeltaSeconds)
 {
-	if (!SlideAudio || SlidePcm.IsEmpty() || !FApp::CanEverRender()) { return; }
+	if (!SlideAudio || !SlideWave || SlidePcm.IsEmpty() || !FApp::CanEverRender()) { return; }
 	const bool bSlidingOnTile = (Motion == EPuckMotion::Sliding && SlideSpeed > 18.f);
 	if (!bSlidingOnTile)
 	{
 		if (SlideAudio->IsPlaying()) { SlideAudio->Stop(); }
-		SlideLoopTimer = 0.f;
+		if (SlideWave->GetAvailableAudioByteCount() > 0) { SlideWave->ResetAudio(); }
 		return;
 	}
 	// Muffle further when the listener camera is above water.
@@ -198,17 +203,13 @@ void APuckActor::UpdateSlideAudio(float DeltaSeconds)
 	const float SpeedFrac = FMath::Clamp((SlideSpeed - 18.f) / 240.f, 0.f, 1.f);
 	SlideAudio->SetVolumeMultiplier(SpeedFrac * 0.42f * AirScale);
 	SlideAudio->SetPitchMultiplier(0.85f + 0.30f * SpeedFrac);
-	SlideLoopTimer -= DeltaSeconds;
-	if (!SlideAudio->IsPlaying() || SlideLoopTimer <= 0.f)
+	if (SlideWave->GetAvailableAudioByteCount() < SlidePcm.Num())
 	{
-		USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
-		Wave->SetSampleRate(UwhSignalSynth::SampleRate);
-		Wave->NumChannels = 1;
-		Wave->Duration = SlideLoopDuration;
-		Wave->QueueAudio(SlidePcm.GetData(), SlidePcm.Num());
-		SlideAudio->SetSound(Wave);
+		SlideWave->QueueAudio(SlidePcm.GetData(), SlidePcm.Num());
+	}
+	if (!SlideAudio->IsPlaying())
+	{
 		SlideAudio->Play();
-		SlideLoopTimer = FMath::Max(0.2f, SlideLoopDuration - 0.05f);
 	}
 }
 

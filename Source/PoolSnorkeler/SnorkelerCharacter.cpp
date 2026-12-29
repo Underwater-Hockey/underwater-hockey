@@ -2761,6 +2761,7 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		HeadSkin->SetMaterial(0, Skin);
 		HeadSkin->SetVisibility(!bHasSkeletalBody);
 	}
+	LastPushedSkinWetness = -1.f;
 	// A referee's cap / gloves are re-tinted over the team colours every time (SetTeam re-runs this
 	// after BeginPlay); the kit itself is only built once, so the call is idempotent.
 	if (bReferee && HasActorBegunPlay()) { ApplyRefereeKit(); }

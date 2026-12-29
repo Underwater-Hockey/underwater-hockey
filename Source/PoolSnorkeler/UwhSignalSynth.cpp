@@ -100,12 +100,11 @@ namespace UwhSignalSynth
 		}
 	}
 
-	void AddPuckStickHit(TArray<float>& Out, float Velocity, int32 NoiseSeed)
+	void AddPuckStickHit(TArray<float>& Out, int32 NoiseSeed)
 	{
 		const int32 Len = FMath::RoundToInt(0.14f * SampleRate);
 		if (Out.Num() < Len) { Out.SetNumZeroed(Len); }
 		FRandomStream Rng(NoiseSeed);
-		const double Gain = FMath::Clamp(Velocity, 0.15f, 1.0f);
 		double Lp = 0.0;
 		const double Alpha = 1.0 - FMath::Exp(-2.0 * UE_DOUBLE_PI * 720.0 / SampleRate);
 		for (int32 N = 0; N < Len; ++N)
@@ -119,7 +118,7 @@ namespace UwhSignalSynth
 			const double ClickEnv = FMath::Exp(-T * 180.0);
 			Raw += 0.75 * ClickEnv * (Rng.FRand() * 2.0 - 1.0);
 			Lp += Alpha * (Raw - Lp);
-			Out[N] += static_cast<float>(Lp * Attack * Gain);
+			Out[N] += static_cast<float>(Lp * Attack);
 		}
 	}
 

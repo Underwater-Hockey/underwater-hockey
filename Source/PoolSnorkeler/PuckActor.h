@@ -197,8 +197,7 @@ protected:
 	TArray<uint8> HitPcm;
 	TArray<uint8> GoalPcm;
 	TArray<uint8> SlidePcm;
-	float SlideLoopTimer = 0.f;
-	float SlideLoopDuration = 0.f;
+	UPROPERTY(Transient) TObjectPtr<class USoundWaveProcedural> SlideWave;
 	int32 SoundSeed = 1337;
 
 	/** Shared launch bookkeeping: cache the basin, drop both sides of the carry, snap to the floor,

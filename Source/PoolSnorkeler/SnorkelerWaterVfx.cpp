@@ -107,7 +107,17 @@ void ASnorkelerWaterVfx::SpawnBubble(const FVector& Pos, const FVector& Vel, flo
 
 	if (Bubbles.Num() >= MaxBubbles)
 	{
-		const int32 Slot = Rng.RandRange(0, Bubbles.Num() - 1);
+		int32 Slot = 0;
+		float MinRemaining = Bubbles[0].MaxLife - Bubbles[0].Age;
+		for (int32 i = 1; i < Bubbles.Num(); ++i)
+		{
+			const float Rem = Bubbles[i].MaxLife - Bubbles[i].Age;
+			if (Rem < MinRemaining)
+			{
+				MinRemaining = Rem;
+				Slot = i;
+			}
+		}
 		Bubbles[Slot] = B;
 		BubbleISM->UpdateInstanceTransform(Slot, Xf, true, false, true);
 	}
@@ -251,6 +261,33 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		return;
 	}
 
+	TrackPruneTimer += Dt;
+	if (TrackPruneTimer >= 2.0f)
+	{
+		TrackPruneTimer = 0.0f;
+		for (auto It = Tracks.CreateIterator(); It; ++It)
+		{
+			if (!It.Key().IsValid())
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+
+	int32 UnderwaterCount = 0;
+	for (TActorIterator<ASnorkelerCharacter> It(W); It; ++It)
+	{
+		const ASnorkelerCharacter* Swimmer = *It;
+		if (IsValid(Swimmer) && !Swimmer->IsHidden() && !Swimmer->bSpectator
+			&& Swimmer->GetSwimState() == ESwimState::Underwater)
+		{
+			++UnderwaterCount;
+		}
+	}
+	const float FinBudgetScale = (UnderwaterCount <= 1)
+		? 1.0f
+		: FMath::Min(1.0f, (static_cast<float>(MaxBubbles) * 0.035f) / (FinBubbleRateAtSprint * static_cast<float>(UnderwaterCount)));
+
 	for (TActorIterator<ASnorkelerCharacter> It(W); It; ++It)
 	{
 		ASnorkelerCharacter* Swimmer = *It;
@@ -300,7 +337,7 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 			if (Speed > 30.0f && Kick > 0.12f)
 			{
 				const float Effort = FMath::Clamp(Speed / 115.0f, 0.25f, 1.4f) * FMath::Clamp(Kick, 0.2f, 1.0f);
-				Tr.FinAccum += FinBubbleRateAtSprint * Effort * Dt;
+				Tr.FinAccum += FinBubbleRateAtSprint * FinBudgetScale * Effort * Dt;
 				while (Tr.FinAccum >= 1.0f)
 				{
 					Tr.FinAccum -= 1.0f;
@@ -406,3 +443,4 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		SplashISM->MarkRenderStateDirty();
 	}
 }
+

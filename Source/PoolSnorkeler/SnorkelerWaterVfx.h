@@ -77,5 +77,6 @@ private:
 	TArray<FBubble> Bubbles;
 	TArray<FSplashRing> Rings;
 	TMap<TWeakObjectPtr<ASnorkelerCharacter>, FSwimmerTrack> Tracks;
+	float TrackPruneTimer = 0.0f;
 	FRandomStream Rng;
 };
