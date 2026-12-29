@@ -68,7 +68,7 @@ private:
 	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife);
 	void SpawnDiveBurst(const ASnorkelerCharacter* Swimmer);
 	void SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer);
-	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer);
+	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale);
 	void SpawnFinBubble(const USceneComponent* FootComp, const FVector& SwimmerVel);
 	void SpawnSplashRing(float X, float Y, float StartDiam, float EndDiam, float Duration);
 
@@ -78,5 +78,7 @@ private:
 	TArray<FSplashRing> Rings;
 	TMap<TWeakObjectPtr<ASnorkelerCharacter>, FSwimmerTrack> Tracks;
 	float TrackPruneTimer = 0.0f;
+	float SmoothedFinScale = 1.0f;
+	float SmoothedExhaleScale = 1.0f;
 	FRandomStream Rng;
 };

@@ -8,6 +8,18 @@
 #include "OlympicPoolActor.h"
 #include "SnorkelerCharacter.h"
 
+namespace
+{
+	constexpr float FinPoolShare = 0.32f;
+	constexpr float ExhalePoolShare = 0.22f;
+	constexpr float FinAvgBubbleLife = 3.35f;
+	constexpr float ExhaleAvgBubbleLife = 4.8f;
+	constexpr float NominalExhalePlumeCount = 18.0f;
+	constexpr int32 ExhaleMinPlumeCount = 6;
+	constexpr float BudgetScaleDownSpeed = 6.0f;
+	constexpr float BudgetScaleUpSpeed = 2.0f;
+}
+
 ASnorkelerWaterVfx::ASnorkelerWaterVfx()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -204,7 +216,7 @@ void ASnorkelerWaterVfx::SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer)
 	}
 }
 
-void ASnorkelerWaterVfx::SpawnExhalePlume(const ASnorkelerCharacter* Swimmer)
+void ASnorkelerWaterVfx::SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale)
 {
 	const USceneComponent* Head = Swimmer->GetHeadGear();
 	if (!Head)
@@ -213,7 +225,11 @@ void ASnorkelerWaterVfx::SpawnExhalePlume(const ASnorkelerCharacter* Swimmer)
 	}
 	const FVector BasePos = Head->GetComponentTransform().TransformPosition(FVector(7.0f, -8.0f, -2.0f));
 	const FVector SwimmerVel = Swimmer->GetVelocity();
-	const int32 Count = Rng.RandRange(14, 22);
+	const int32 BaseCount = Rng.RandRange(14, 22);
+	const int32 Count = (CountScale >= 0.999f)
+		? BaseCount
+		: FMath::Max(ExhaleMinPlumeCount, FMath::RoundToInt(static_cast<float>(BaseCount) * CountScale));
+	const int32 LargeCount = FMath::Max(1, FMath::RoundToInt(3.0f * FMath::Clamp(CountScale, 0.0f, 1.0f)));
 	for (int32 i = 0; i < Count; ++i)
 	{
 		const FVector P = BasePos + FVector(
@@ -224,7 +240,7 @@ void ASnorkelerWaterVfx::SpawnExhalePlume(const ASnorkelerCharacter* Swimmer)
 			Rng.FRandRange(-18.0f, 18.0f),
 			Rng.FRandRange(-18.0f, 18.0f),
 			Rng.FRandRange(8.0f, 28.0f));
-		const float Rad = (i < 3) ? Rng.FRandRange(1.8f, 2.8f) : Rng.FRandRange(0.65f, 1.55f);
+		const float Rad = (i < LargeCount) ? Rng.FRandRange(1.8f, 2.8f) : Rng.FRandRange(0.65f, 1.55f);
 		SpawnBubble(P, V, Rad, Rng.FRandRange(3.5f, 6.5f));
 	}
 }
@@ -275,18 +291,43 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 	}
 
 	int32 UnderwaterCount = 0;
+	float TotalFinDemand = 0.0f;
 	for (TActorIterator<ASnorkelerCharacter> It(W); It; ++It)
 	{
 		const ASnorkelerCharacter* Swimmer = *It;
-		if (IsValid(Swimmer) && !Swimmer->IsHidden() && !Swimmer->bSpectator
-			&& Swimmer->GetSwimState() == ESwimState::Underwater)
+		if (!IsValid(Swimmer) || Swimmer->IsHidden() || Swimmer->bSpectator
+			|| Swimmer->GetSwimState() != ESwimState::Underwater)
 		{
-			++UnderwaterCount;
+			continue;
+		}
+		++UnderwaterCount;
+		const float Speed = Swimmer->GetVelocity().Size();
+		const float Kick = Swimmer->GetKickWeight();
+		if (Speed > 30.0f && Kick > 0.12f)
+		{
+			const float Effort = FMath::Clamp(Speed / 115.0f, 0.25f, 1.4f) * FMath::Clamp(Kick, 0.2f, 1.0f);
+			TotalFinDemand += FinBubbleRateAtSprint * Effort;
 		}
 	}
-	const float FinBudgetScale = (UnderwaterCount <= 1)
-		? 1.0f
-		: FMath::Min(1.0f, (static_cast<float>(MaxBubbles) * 0.035f) / (FinBubbleRateAtSprint * static_cast<float>(UnderwaterCount)));
+	const float FinRateBudget = (static_cast<float>(MaxBubbles) * FinPoolShare) / FinAvgBubbleLife;
+	const float TargetFinScale = (TotalFinDemand > FinRateBudget && TotalFinDemand > SMALL_NUMBER)
+		? (FinRateBudget / TotalFinDemand)
+		: 1.0f;
+	const float FinInterpSpeed = (TargetFinScale < SmoothedFinScale) ? BudgetScaleDownSpeed : BudgetScaleUpSpeed;
+	SmoothedFinScale = FMath::FInterpTo(SmoothedFinScale, TargetFinScale, Dt, FinInterpSpeed);
+	const float FinBudgetScale = SmoothedFinScale;
+
+	const float AvgExhaleInterval = FMath::Max(0.2f, 0.5f * (ExhaleIntervalMin + ExhaleIntervalMax));
+	const float TotalExhaleDemand = static_cast<float>(UnderwaterCount) * (NominalExhalePlumeCount / AvgExhaleInterval);
+	const float ExhaleRateBudget = (static_cast<float>(MaxBubbles) * ExhalePoolShare) / ExhaleAvgBubbleLife;
+	const float TargetExhaleScale = (TotalExhaleDemand > ExhaleRateBudget && TotalExhaleDemand > SMALL_NUMBER)
+		? (ExhaleRateBudget / TotalExhaleDemand)
+		: 1.0f;
+	const float ExhaleInterpSpeed = (TargetExhaleScale < SmoothedExhaleScale) ? BudgetScaleDownSpeed : BudgetScaleUpSpeed;
+	SmoothedExhaleScale = FMath::FInterpTo(SmoothedExhaleScale, TargetExhaleScale, Dt, ExhaleInterpSpeed);
+	const float MinCountScale = static_cast<float>(ExhaleMinPlumeCount) / NominalExhalePlumeCount;
+	const float ExhaleCountScale = FMath::Max(SmoothedExhaleScale, MinCountScale);
+	const float ExhaleIntervalScale = ExhaleCountScale / FMath::Max(SmoothedExhaleScale, 0.05f);
 
 	for (TActorIterator<ASnorkelerCharacter> It(W); It; ++It)
 	{
@@ -329,8 +370,8 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 			Tr.ExhaleTimer -= Dt;
 			if (Tr.ExhaleTimer <= 0.0f)
 			{
-				SpawnExhalePlume(Swimmer);
-				Tr.ExhaleTimer = Rng.FRandRange(ExhaleIntervalMin, ExhaleIntervalMax);
+				SpawnExhalePlume(Swimmer, ExhaleCountScale);
+				Tr.ExhaleTimer = Rng.FRandRange(ExhaleIntervalMin, ExhaleIntervalMax) * ExhaleIntervalScale;
 			}
 
 			const float Kick = Swimmer->GetKickWeight();
@@ -443,4 +484,3 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		SplashISM->MarkRenderStateDirty();
 	}
 }
-
