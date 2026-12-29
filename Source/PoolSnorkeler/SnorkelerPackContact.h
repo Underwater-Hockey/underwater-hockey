@@ -130,6 +130,12 @@ struct FSnkBottomPostureState
 		return Weight > 0.002f || DropCm > 0.05f || FreeHandLiftCm > 0.05f
 			|| LegLiftDeg[0] > 0.05f || LegLiftDeg[1] > 0.05f;
 	}
+
+	bool IsNearlyZero(float Eps = 0.05f) const
+	{
+		return Weight <= (Eps * 0.04f) && DropCm <= Eps && FreeHandLiftCm <= Eps
+			&& LegLiftDeg[0] <= Eps && LegLiftDeg[1] <= Eps;
+	}
 };
 
 /** Visual-only pack contact measurement and separation helpers.
@@ -215,7 +221,9 @@ public:
 		const FTransform (&BoneBody)[NumBones],
 		const FTransform& BodyWorld,
 		const FVector& RealFinTipL,
-		const FVector& RealFinTipR);
+		const FVector& RealFinTipR,
+		float BottomWeight = 0.f,
+		bool bPackShifted = false);
 
 	static void EnforceBottomFloorClearance(
 		const ASnorkelerCharacter* Swimmer,

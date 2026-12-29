@@ -1746,6 +1746,10 @@ namespace
 		FBottomBucketStats CarryStraight;
 		FBottomBucketStats CarryTurn;
 		FBottomBucketStats AllBottom;
+		FBottomBucketStats CarryStrSoloSettled;
+		FBottomBucketStats CarryStrInPack;
+		FBottomBucketStats CarryStrSettling;
+		FBottomBucketStats CarryStrBankOrKerb;
 		float LowestBodyCm = 1e9f;
 		FString LowestBodyPart;
 		float LowestFinCm = 1e9f;
@@ -1848,6 +1852,10 @@ void FSnorkelerPackContact::DumpBottomPostureMeasurement(const TCHAR* Reason)
 	LogBucket(TEXT("carry_straight"), GBottomStats.CarryStraight);
 	LogBucket(TEXT("carry_turn"),     GBottomStats.CarryTurn);
 	LogBucket(TEXT("all_bottom"),     GBottomStats.AllBottom);
+	LogBucket(TEXT("carry_str_solo_settled"), GBottomStats.CarryStrSoloSettled);
+	LogBucket(TEXT("carry_str_in_pack"),      GBottomStats.CarryStrInPack);
+	LogBucket(TEXT("carry_str_settling"),     GBottomStats.CarryStrSettling);
+	LogBucket(TEXT("carry_str_bank_or_kerb"), GBottomStats.CarryStrBankOrKerb);
 	UE_LOG(LogTemp, Display,
 		TEXT("[BottomPostureLowest] reason=%s frames=%lld lowest_body_cm=%.2f (%s) lowest_mask_cm=%.2f lowest_fin_cm=%.2f lowest_free_hand_cm=%.2f lowest_stick_hand_cm=%.2f"),
 		Reason ? Reason : TEXT("dump"),
@@ -2224,7 +2232,9 @@ void FSnorkelerPackContact::RecordBottomPostureMeasurement(
 	const FTransform (&BoneBody)[NumBones],
 	const FTransform& BodyWorld,
 	const FVector& RealFinTipL,
-	const FVector& RealFinTipR)
+	const FVector& RealFinTipR,
+	float BottomWeight,
+	bool bPackShifted)
 {
 	if (!Swimmer || Swimmer->bSpectator) { return; }
 	const USnorkelerMovementComponent* MC = Swimmer->GetSnorkelerMovement();
@@ -2346,6 +2356,17 @@ void FSnorkelerPackContact::RecordBottomPostureMeasurement(
 			B.Belly.Add(BellyH);
 			B.Chest.Add(ChestH);
 			B.Knee.Add(KneeMinH);
+			if (!bTurning)
+			{
+				const bool bFlatTile = FMath::Abs(Probe(BellyW) - BasinFloorZ) < 1.0 && FMath::Abs(Probe(ChestW) - BasinFloorZ) < 1.0;
+				FBottomBucketStats& Sub = bPackShifted ? GBottomStats.CarryStrInPack
+					: (BottomWeight < 0.85f ? GBottomStats.CarryStrSettling
+					: ((FMath::Abs(EffectiveRoll) >= 10.f || !bFlatTile) ? GBottomStats.CarryStrBankOrKerb
+					: GBottomStats.CarryStrSoloSettled));
+				Sub.Belly.Add(BellyH);
+				Sub.Chest.Add(ChestH);
+				Sub.Knee.Add(KneeMinH);
+			}
 		}
 	}
 }
@@ -2472,18 +2493,39 @@ void FSnorkelerPackContact::EnforceBottomFloorClearance(
 		BoneBody[HeadIdx] = BoneLocal[HeadIdx] * BoneBody[NeckIdx];
 	}
 
-	// 3. Free hand clearance
-	const FVector FreeHaW = BodyWorld.TransformPosition(BoneBody[FreeHaIdx].GetLocation());
-	const double FreeHaFloor = Probe(FreeHaW);
-	if (FreeHaW.Z < FreeHaFloor + 6.0)
+	// 3. Free hand clearance (and referee leading hand, which holds no stick)
+	auto LiftHandClear = [&](int32 ShIdx, int32 ElIdx, int32 HaIdx, bool bPullBackSlightly)
 	{
-		const double Lift = (FreeHaFloor + 6.5) - FreeHaW.Z;
-		FTransform TargetEnd = BoneBody[FreeHaIdx];
-		TargetEnd.AddToTranslation(BodyWorld.InverseTransformVectorNoScale(FVector(0.0, 0.0, Lift)));
-		const double L1 = (UnrolledBody[FreeElIdx].GetLocation() - UnrolledBody[FreeShIdx].GetLocation()).Size();
-		const double L2 = (UnrolledBody[FreeHaIdx].GetLocation() - UnrolledBody[FreeElIdx].GetLocation()).Size();
-		const double BaseTwist = ExtractZTwistRadians(BoneBody[FreeElIdx].GetRotation().Inverse() * BoneBody[FreeHaIdx].GetRotation());
-		SolveTwoBoneArmIK(FreeShIdx, FreeElIdx, FreeHaIdx, TargetEnd, BaseTwist, L1, L2, 0.f, 45.f, BoneLocal, BoneBody);
+		const FVector HaW  = BodyWorld.TransformPosition(BoneBody[HaIdx].GetLocation());
+		const FVector ElW  = BodyWorld.TransformPosition(BoneBody[ElIdx].GetLocation());
+		const FVector TipW = HaW + (HaW - ElW).GetSafeNormal() * 10.0;
+		const double Flr   = FMath::Max(Probe(HaW), Probe(TipW));
+		const double MinZ  = FMath::Min(HaW.Z - 6.0, TipW.Z - 3.5);
+		if (MinZ < Flr)
+		{
+			const double Lift = (Flr - MinZ) + 1.0;
+			FTransform TargetEnd = BoneBody[HaIdx];
+			TargetEnd.AddToTranslation(BodyWorld.InverseTransformVectorNoScale(FVector(0.0, 0.0, Lift)));
+			if (bPullBackSlightly)
+			{
+				const FVector ShB = BoneBody[ShIdx].GetLocation();
+				const FVector ToHand = TargetEnd.GetLocation() - ShB;
+				const double Dist = ToHand.Size();
+				if (Dist > 25.0)
+				{
+					TargetEnd.SetLocation(ShB + ToHand.GetSafeNormal() * FMath::Min(Dist - 8.0, Dist * 0.86));
+				}
+			}
+			const double L1 = (UnrolledBody[ElIdx].GetLocation() - UnrolledBody[ShIdx].GetLocation()).Size();
+			const double L2 = (UnrolledBody[HaIdx].GetLocation() - UnrolledBody[ElIdx].GetLocation()).Size();
+			const double BaseTwist = ExtractZTwistRadians(BoneBody[ElIdx].GetRotation().Inverse() * BoneBody[HaIdx].GetRotation());
+			SolveTwoBoneArmIK(ShIdx, ElIdx, HaIdx, TargetEnd, BaseTwist, L1, L2, 0.f, 45.f, BoneLocal, BoneBody);
+		}
+	};
+	LiftHandClear(FreeShIdx, FreeElIdx, FreeHaIdx, false);
+	if (Swimmer->bReferee)
+	{
+		LiftHandClear(StickShIdx, StickElIdx, StickHaIdx, true);
 	}
 
 	// 4. Legs & fins clearance

@@ -2733,7 +2733,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		FSnorkelerPackContact::RecordBottomPostureMeasurement(
 			this, bLeftStick, BodyType == ESnorkelerBodyType::Female,
 			CurrentEffectiveRoll, VisualYawRate, BoneBody, BodyWorld,
-			ComputeBpFinTip(true), ComputeBpFinTip(false));
+			ComputeBpFinTip(true), ComputeBpFinTip(false), BottomPostureState.Weight, !PackSepState.IsNearlyZero(0.5f));
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;
