@@ -33,7 +33,9 @@
 #include "AssetRegistry/AssetData.h"
 #include "UObject/UObjectGlobals.h"
 #include "Math/RandomStream.h"
+#include "Math/RotationMatrix.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/App.h"
 #include "Misc/CoreMisc.h"
@@ -59,6 +61,10 @@ static TAutoConsoleVariable<int32> CVarSnorkelerPawnDetail(
 	TEXT("   1: mitten hands, coarser body and head, no stick / mask / snorkel / ear detail (15 draws)\n")
 	TEXT("   2: tier 1 with the coarsest body and head (15 draws)"),
 	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarSnorkelerSampleVisualTurn(
+	TEXT("snorkeler.SampleVisualTurn"), 0,
+	TEXT("Sample drawn limbs and anchors for turn captures (2 also skins offscreen swimmers every tick)."), ECVF_Default);
 
 // ---------------------------------------------------------------------------
 // FSnorkelerSkills (declared in UwhTypes.h; implemented here so the struct needs no .cpp of its own)
@@ -411,6 +417,7 @@ void ASnorkelerCharacter::KeepStickAboveFloor()
 	// Only ever raise it: a step that did not lift the lowest point is thrown away.
 	if (ExtraLowestZ > RestLowestZ)
 	{
+		LastStickFloorLiftDeg = static_cast<float>(Extra);
 		StickShoulder->SetRelativeRotation(LiftedShoulder(Extra).GetRotation());
 	}
 }
@@ -488,11 +495,17 @@ void ASnorkelerCharacter::BeginPlay()
 	RebuildSkinnedBody();                  // generated skin-and-suit body + head (needs bReferee, a renderer, no mannequin)
 	ApplyGearMaterials();
 	if (bReferee) { ApplyRefereeKit(); }   // after the team tints: red cap, orange gloves, vest (SnorkelerCharacterReferee.cpp)
-	// After the referee kit, so the vest and the open right hand it builds are covered too. The AI
-	// and referee pawns lose their dynamic shadows here: 15 of the 16 pawns in the worst case, which
-	// is where most of the shadow-depth pass goes (docs/ios_rendering.md).
+	// After the referee kit, so the vest and the open right hand it builds are covered too.
+	// Desktop keeps dynamic shadows on bots & referees so they anchor visually to the pool tiles;
+	// mobile ES3.1 turns them off for performance (docs/ios_rendering.md).
+#if PLATFORM_IOS || PLATFORM_ANDROID
 	if (bAiPawn || bReferee) { bCastBodyShadows = false; }
+#else
+	if (GetWorld() && GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1 && (bAiPawn || bReferee)) { bCastBodyShadows = false; }
+#endif
 	ApplyBodyShadowSettings();
+	IdlePhaseOffset = static_cast<float>(GetTypeHash(GetFName()) % 6283u) * 0.001f;
+	BodyPrevYaw = GetActorRotation().Yaw;
 	FindPoolAndRegisterWater();
 
 	// Everything from here to the spawn placement is the human player's presentation layer. The AI
@@ -601,6 +614,7 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 	UpdateBodyAnimation(DeltaSeconds);
 	UpdateSignalPose(DeltaSeconds);   // referee hand signals override the arm joints just written (SnorkelerCharacterReferee.cpp)
 	UpdateGear();
+	UpdateSkinWetness(DeltaSeconds);
 	// Distance LOD: re-measured every DetailLodInterval (0.25 s), not every frame, and a no-op when
 	// the tier does not change. Presentation only - it hides visual meshes and never touches a
 	// component gameplay reads (StickBladeTip and SnorkelTop keep their transforms either way).
@@ -778,6 +792,7 @@ bool ASnorkelerCharacter::CanStealNow() const
 void ASnorkelerCharacter::StartStickReach()
 {
 	StickReachAge = 0.f;
+	++StickReachCount;
 }
 
 float ASnorkelerCharacter::GetStealDebugDistance() const
@@ -1021,6 +1036,8 @@ void ASnorkelerCharacter::BuildBody()
 	JointKneeR  = MakeJoint(this, TEXT("JointKneeR"),  JointHipR,  FVector(0.f, 0.f, -42.f));
 	FootGearL   = MakeJoint(this, TEXT("FootGearL"),   JointKneeL, FVector(0.f, 0.f, -40.f));  // 40 cm shin -> ankle at Z 8
 	FootGearR   = MakeJoint(this, TEXT("FootGearR"),   JointKneeR, FVector(0.f, 0.f, -40.f));
+	FinVisualRootL = MakeJoint(this, TEXT("FinVisualRootL"), BodyRoot, FVector::ZeroVector);
+	FinVisualRootR = MakeJoint(this, TEXT("FinVisualRootR"), BodyRoot, FVector::ZeroVector);
 
 	JointShoulderL = MakeJoint(this, TEXT("JointShoulderL"), JointChest, FVector(0.f, -19.f, 0.f));
 	JointShoulderR = MakeJoint(this, TEXT("JointShoulderR"), JointChest, FVector(0.f,  19.f, 0.f));
@@ -1082,19 +1099,15 @@ void ASnorkelerCharacter::BuildBody()
 		Gear(TEXT("SnorkelBend"), Cyl, (BendStart + BendEnd) * 0.5f,
 			FRotationMatrix::MakeFromZ(Dir.GetSafeNormal()).Rotator(), FVector(0.027f, 0.027f, Dir.Size() / 100.f), true);
 	}
-	Gear(TEXT("SnorkelTube"), Cyl,    FVector(4.f, -11.5f, 13.f), FRotator::ZeroRotator, FVector(0.027f, 0.027f, 0.30f), true);
+	Gear(TEXT("SnorkelTube"), Cyl,    FVector(4.f, -11.5f, 13.f), FRotator::ZeroRotator, FVector(0.020f, 0.020f, 0.29f), true);
 	// NB SnorkelTop is a GAMEPLAY component as well as a visual one - UBreathComponent reads its
 	// world Z to decide whether the snorkel is under the surface. The LOD only ever hides it
 	// (SetVisibility), so its transform keeps updating and breathing is bit-identical at every tier.
-	Gear(TEXT("SnorkelTop"),  Sphere, FVector(4.f, -11.5f, 28.f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.05f), true);
-	// Water-polo cap with rigid ear guards, fitted over the generated head: the cranium stays inside the
-	// cap's ellipsoid above the ears and down to the nape, and the face comes out through its front
-	// under the mask. The skull reaches at most 0.88 of the ellipsoid (in squared normalised radius),
-	// which is inside the flat facets of SM_SphereLow (12 x 8, up to ~5% under the true surface), so
-	// no skin shows through the low-poly cap. The guards sit on the sides of the head at ear height.
-	Gear(TEXT("Cap"),     Sphere, FVector(-1.f, 0.f, 4.5f),   FRotator::ZeroRotator,    FVector(0.226f, 0.19f, 0.19f),  false);
-	Gear(TEXT("CapEarL"), Cyl,    FVector(-1.f, -9.2f, 0.5f), FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f), true);
-	Gear(TEXT("CapEarR"), Cyl,    FVector(-1.f,  9.2f, 0.5f), FRotator(0.f, 0.f, 90.f), FVector(0.09f, 0.09f, 0.035f), true);
+	Gear(TEXT("SnorkelTop"),  Sphere, FVector(4.f, -11.5f, 28.f), FRotator::ZeroRotator, FVector(0.028f, 0.028f, 0.036f), true);
+	// Water-polo cap with shallow rounded ear cups fitted snugly against the sides of the head.
+	Gear(TEXT("Cap"),     Sphere, FVector(-1.f, 0.f, 4.5f),   FRotator::ZeroRotator, FVector(0.226f, 0.19f, 0.19f),   false);
+	Gear(TEXT("CapEarL"), Sphere, FVector(-1.f, -8.75f, 0.2f), FRotator::ZeroRotator, FVector(0.064f, 0.036f, 0.066f), true);
+	Gear(TEXT("CapEarR"), Sphere, FVector(-1.f,  8.75f, 0.2f), FRotator::ZeroRotator, FVector(0.064f, 0.036f, 0.066f), true);
 
 	// ---- fins (long freediving-style blades, ~55 cm, slightly flexed) -------
 	FinMeshes.Add(MakePart(this, TEXT("FinPocketL"), Cyl,  FootGearL, FVector(9.f, 0.f, -3.f),  FRotator(90.f, 0.f, 0.f), FVector(0.13f, 0.13f, 0.26f)));
@@ -1183,14 +1196,62 @@ void ASnorkelerCharacter::ResolveBodyShapes()
 	};
 	if (UStaticMesh* const Pocket = SnorkelerGearMesh::GetFinPocket())
 	{
-		UStaticMesh* const Blade = SnorkelerGearMesh::GetFinBlade();
+#if PLATFORM_IOS || PLATFORM_ANDROID
+		const bool bFlexTwoPartFin = false;
+#else
+		const bool bFlexTwoPartFin = (!GetWorld() || GetWorld()->GetFeatureLevel() > ERHIFeatureLevel::ES3_1);
+#endif
+		UStaticMesh* const SingleBlade = bFlexTwoPartFin ? nullptr : SnorkelerGearMesh::GetFinBlade();
+		UStaticMesh* const BladeProx = bFlexTwoPartFin ? SnorkelerGearMesh::GetFinBladeProximal() : nullptr;
+		UStaticMesh* const BladeDist = bFlexTwoPartFin ? SnorkelerGearMesh::GetFinBladeDistal() : nullptr;
+		const FVector ProxHinge = SnorkelerGearMesh::GetFinBladeProximalHinge();
+		const FVector DistHinge = SnorkelerGearMesh::GetFinBladeDistalHinge();
+		CachedFinBladeAL = nullptr;
+		CachedFinBladeAR = nullptr;
+		CachedFinBladeBL = nullptr;
+		CachedFinBladeBR = nullptr;
 		for (UStaticMeshComponent* Part : FinMeshes)
 		{
 			if (!Part) { continue; }
 			const FString N = Part->GetName();
-			if (N.StartsWith(TEXT("FinPocket")))       { UseGenerated(Part, Pocket); }
-			else if (N.StartsWith(TEXT("FinBladeA")))  { UseGenerated(Part, Blade); }
-			else if (N.StartsWith(TEXT("FinBladeB")) && Blade) { Part->SetStaticMesh(nullptr); }
+			if (N.StartsWith(TEXT("FinPocket"))) { UseGenerated(Part, Pocket); }
+			else if (N == TEXT("FinBladeAL"))
+			{
+				if (bFlexTwoPartFin && BladeProx) { CachedFinBladeAL = Part; UseGenerated(Part, BladeProx); Part->SetRelativeLocation(ProxHinge); }
+				else if (SingleBlade)             { UseGenerated(Part, SingleBlade); }
+			}
+			else if (N == TEXT("FinBladeAR"))
+			{
+				if (bFlexTwoPartFin && BladeProx) { CachedFinBladeAR = Part; UseGenerated(Part, BladeProx); Part->SetRelativeLocation(ProxHinge); }
+				else if (SingleBlade)             { UseGenerated(Part, SingleBlade); }
+			}
+		}
+		for (UStaticMeshComponent* Part : FinMeshes)
+		{
+			if (!Part) { continue; }
+			const FString N = Part->GetName();
+			if (N == TEXT("FinBladeBL"))
+			{
+				if (bFlexTwoPartFin && CachedFinBladeAL && BladeDist)
+				{
+					CachedFinBladeBL = Part;
+					Part->AttachToComponent(CachedFinBladeAL, FAttachmentTransformRules::KeepRelativeTransform);
+					UseGenerated(Part, BladeDist);
+					Part->SetRelativeLocation(DistHinge);
+				}
+				else if (SingleBlade) { Part->SetStaticMesh(nullptr); }
+			}
+			else if (N == TEXT("FinBladeBR"))
+			{
+				if (bFlexTwoPartFin && CachedFinBladeAR && BladeDist)
+				{
+					CachedFinBladeBR = Part;
+					Part->AttachToComponent(CachedFinBladeAR, FAttachmentTransformRules::KeepRelativeTransform);
+					UseGenerated(Part, BladeDist);
+					Part->SetRelativeLocation(DistHinge);
+				}
+				else if (SingleBlade) { Part->SetStaticMesh(nullptr); }
+			}
 		}
 	}
 	for (UStaticMeshComponent* Part : GearMeshes)
@@ -1250,7 +1311,10 @@ void ASnorkelerCharacter::ApplyBodyShadowSettings()
 	{
 		for (UStaticMeshComponent* C : Parts)
 		{
-			if (C && static_cast<bool>(C->CastShadow) != bShadow) { C->SetCastShadow(bShadow); }
+			if (!C) { continue; }
+			const FString N = C->GetName();
+			const bool bPartShadow = bShadow && !N.Contains(TEXT("CapEar")) && !N.Contains(TEXT("MaskStrap")) && N != TEXT("Mask");
+			if (static_cast<bool>(C->CastShadow) != bPartShadow) { C->SetCastShadow(bPartShadow); }
 		}
 	};
 	Apply(GearMeshes);
@@ -1542,6 +1606,35 @@ void ASnorkelerCharacter::RebuildSkinnedBody()
 		*GetName(), Tier, bFine ? TEXT(" close-up") : TEXT(""), BodyData->NumTriangles(), BodyData->NumVertices(), BodyData->NumDrawnSections(), HeadData->NumTriangles());
 }
 
+void ASnorkelerCharacter::SetFinVisualParent(bool bUseVisualRoot)
+{
+	if (bFinsOnVisualRoot == bUseVisualRoot || !FinVisualRootL || !FinVisualRootR || !FootGearL || !FootGearR)
+	{
+		return;
+	}
+	const FAttachmentTransformRules Rules = FAttachmentTransformRules::KeepRelativeTransform;
+	for (UStaticMeshComponent* Part : FinMeshes)
+	{
+		if (!Part) { continue; }
+		// Leave distal two-part blades attached to their proximal blade hinge.
+		if ((Part == CachedFinBladeBL && CachedFinBladeAL && Part->GetAttachParent() == CachedFinBladeAL) ||
+		    (Part == CachedFinBladeBR && CachedFinBladeAR && Part->GetAttachParent() == CachedFinBladeAR))
+		{
+			continue;
+		}
+		const FString N = Part->GetName();
+		if (N.EndsWith(TEXT("L")))
+		{
+			Part->AttachToComponent(bUseVisualRoot ? FinVisualRootL.Get() : FootGearL.Get(), Rules);
+		}
+		else if (N.EndsWith(TEXT("R")))
+		{
+			Part->AttachToComponent(bUseVisualRoot ? FinVisualRootR.Get() : FootGearR.Get(), Rules);
+		}
+	}
+	bFinsOnVisualRoot = bUseVisualRoot;
+}
+
 void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 {
 	if (!SkinnedBody || !SkinnedBodyMesh.IsValid() || bHasSkeletalBody) { return; }
@@ -1549,15 +1642,37 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	// Rate: every tick up close; at most 30 Hz from tier 1 and 15 Hz from tier 2, where a limb is a few
 	// pixels; 4 Hz while nothing has drawn the body for a quarter of a second (off screen or behind
 	// the camera), which keeps its bounds near enough to the pose for it to be found again.
+	const int32 SampleMode = CVarSnorkelerSampleVisualTurn.GetValueOnGameThread();
+	const bool bSampleVisualTurn = SampleMode != 0;
 	SkinUpdateAge += DeltaSeconds;
-	if (!bSkinPoseDirty)
+	if (!bSkinPoseDirty && SampleMode < 2)
 	{
 		const float Interval = (CurrentDetailTier >= 2) ? (1.f / 15.f) : ((CurrentDetailTier == 1) ? (1.f / 30.f) : 0.f);
 		if (SkinUpdateAge < Interval) { return; }
 		if (SkinUpdateAge < 0.25f && !SkinnedBody->WasRecentlyRendered(0.25f)) { return; }
 	}
+	const float PoseDt = FMath::Clamp(SkinUpdateAge, 0.f, 1.f / 20.f);
 	SkinUpdateAge = 0.f;
 	bSkinPoseDirty = false;
+
+	const USceneComponent* SnorkelAnchor = nullptr;
+	FVector AnchorsBefore[4];
+	auto ReadTurnAnchors = [&](FVector (&Out)[4])
+	{
+		Out[0] = StickBladeTip ? StickBladeTip->GetComponentLocation() : FVector::ZeroVector;
+		Out[1] = SnorkelAnchor ? SnorkelAnchor->GetComponentLocation() : FVector::ZeroVector;
+		Out[2] = HeadGear ? HeadGear->GetComponentTransform().TransformPosition(FpvEyeOffset) : FVector::ZeroVector;
+		Out[3] = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : FVector::ZeroVector;
+	};
+	if (bSampleVisualTurn)
+	{
+		LastTurnFinSweepMicroseconds = 0.f;
+		for (const UStaticMeshComponent* Gear : GearMeshes)
+		{
+			if (Gear && Gear->GetFName() == FName(TEXT("SnorkelTop"))) { SnorkelAnchor = Gear; break; }
+		}
+		ReadTurnAnchors(AnchorsBefore);
+	}
 
 	// ESnkBodyBone order.
 	const USceneComponent* const Joints[] =
@@ -1578,7 +1693,902 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	{
 		BoneLocal[Bone] = Joints[Bone] ? Joints[Bone]->GetRelativeTransform()
 			: FTransform(FVector(FSnorkelerBodyMeshBuilder::GetBindOffset(Bone)));
-		BoneBody[Bone] = BoneLocal[Bone] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(Bone)];
+	}
+	// Compute unrolled body-space joint transforms first so limbs and head can stay locked to their
+	// real USceneComponent joints (where pusher, fins and head mesh live) when torso roll is applied.
+	FTransform UnrolledBody[NumBones];
+	for (int32 Bone = 1; Bone < NumBones; ++Bone)
+	{
+		UnrolledBody[Bone] = BoneLocal[Bone] * UnrolledBody[FSnorkelerBodyMeshBuilder::GetParent(Bone)];
+	}
+	const ESwimState State = GetSwimState();
+	const bool bSwimPose = State != ESwimState::None && SwimBlend > 0.01f && (!bFirstPerson || bAiPawn || bReferee);
+	const bool bApplyTurnRoll = bSwimPose && bEnableVisualBodyRoll;
+	const bool bHoldSignalPose = bReferee && (IsSignalling() || SignalBlend > 0.01f);
+	const FTransform BodyWorld = BodyRoot->GetComponentTransform();
+	const float SignalFlatness = bHoldSignalPose ? static_cast<float>(FMath::SmoothStep(15.0, 65.0,
+		FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(BodyWorld.GetUnitAxis(EAxis::Z).Z, -1.0, 1.0))))) : 1.f;
+	const bool bLeftStick = IsLeftHanded();
+	const ESnkBodyBone FreeHandB = bLeftStick ? ESnkBodyBone::HandR : ESnkBodyBone::HandL;
+	const ESnkBodyBone StickHandB = bLeftStick ? ESnkBodyBone::HandL : ESnkBodyBone::HandR;
+	if (!bSwimPose)
+	{
+		CurrentEffectiveRoll = 0.f;
+		CurrentEffectiveHipRoll = 0.f;
+		CurrentEffectiveCurl = 0.f;
+		LastTurnShoulderShiftCm = 0.f;
+		LastTurnGirdleShiftCm = 0.f;
+		LastUnsupportedTurnRoll = 0.f;
+		bLastTurnRollCutByReach = false;
+		bLastTurnRollCutByHeadKit = false;
+		bLastTurnRollCutByFloor = false;
+		TurnGirdleOffset = FVector::ZeroVector;
+		SetFinVisualParent(false);
+		for (int32 Bone = 1; Bone < NumBones; ++Bone)
+		{
+			BoneBody[Bone] = UnrolledBody[Bone];
+		}
+	}
+	else
+	{
+		FTransform BaseLocal[NumBones];
+		for (int32 Bone = 1; Bone < NumBones; ++Bone) { BaseLocal[Bone] = BoneLocal[Bone]; }
+
+		const ESnkBodyBone StickShoulderB = bLeftStick ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR;
+		const ESnkBodyBone StickElbowB    = bLeftStick ? ESnkBodyBone::ElbowL    : ESnkBodyBone::ElbowR;
+		const ESnkBodyBone FreeShoulderB  = bLeftStick ? ESnkBodyBone::ShoulderR : ESnkBodyBone::ShoulderL;
+		const ESnkBodyBone FreeElbowB     = bLeftStick ? ESnkBodyBone::ElbowR    : ESnkBodyBone::ElbowL;
+		const double MaxShoulderShift = FMath::Max(0.f, TurnMaxShoulderShift);
+		const double MaxGirdleShift = FMath::Max(0.f, TurnMaxGirdleShift);
+		const double CosMinBend = FMath::Cos(FMath::DegreesToRadians(2.0));
+		const float LegTuck = bApplyTurnRoll && !bHoldSignalPose ? FMath::Clamp(CurrentLegTuck, 0.f, 1.f) : 0.f;
+		const bool bReleasing = TurnReleaseWeight > 0.f;
+		const float SignedTrail = bApplyTurnRoll
+			? FMath::Clamp(bReleasing ? ReleaseTrail * TurnReleaseWeight : CurrentLegTurnDrive, -1.f, 1.f) : 0.f;
+		const float SwayWeight = KickWeight * FMath::SmoothStep(15.f, 65.f, FMath::Abs(CurrentTilt)) * SignalFlatness;
+		const float FreeSweep = bApplyTurnRoll && !bHoldSignalPose
+			? CurrentFreeArmSweep * (1.f - GlovePlantWeight) : 0.f;
+		const int32 HeadIdx = static_cast<int32>(ESnkBodyBone::Head);
+		const FTransform& HeadAnchor = UnrolledBody[HeadIdx];
+		auto HeadKitOffset = [&](int32 Idx, const FVector& Location)
+		{
+			const FVector Center = HeadAnchor.InverseTransformPosition(Location);
+			const FVector Base = HeadAnchor.InverseTransformPosition(UnrolledBody[Idx].GetLocation());
+			const FVector Mask(9.4, 0.0, 0.7);
+			const FVector Snorkel(4.0, -11.5, FMath::Clamp(Center.Z, -1.0, 28.0));
+			const FVector BaseSnorkel(4.0, -11.5, FMath::Clamp(Base.Z, -1.0, 28.0));
+			const double MaskDepth = FMath::Min(14.0, FVector::Distance(Base, Mask)) - FVector::Distance(Center, Mask);
+			const double SnorkelDepth = FMath::Min(9.0, FVector::Distance(Base, BaseSnorkel)) - FVector::Distance(Center, Snorkel);
+			const FVector Away = MaskDepth >= SnorkelDepth ? Center - Mask : Center - Snorkel;
+			return HeadAnchor.TransformVectorNoScale(Away.GetSafeNormal()
+				* FMath::Max(0.0, FMath::Max(MaskDepth, SnorkelDepth)));
+		};
+
+		auto MaxReachFor = [&](ESnkBodyBone RootB, ESnkBodyBone MidB, ESnkBodyBone EndB, double& OutL1, double& OutL2) -> double
+		{
+			OutL1 = (UnrolledBody[static_cast<int32>(MidB)].GetLocation() - UnrolledBody[static_cast<int32>(RootB)].GetLocation()).Size();
+			OutL2 = (UnrolledBody[static_cast<int32>(EndB)].GetLocation() - UnrolledBody[static_cast<int32>(MidB)].GetLocation()).Size();
+			return FMath::Sqrt(FMath::Max(0.0, OutL1 * OutL1 + OutL2 * OutL2 + 2.0 * OutL1 * OutL2 * CosMinBend));
+		};
+
+		// Real flexed fin blade tip in ankle-local space (matches SnorkelerGearMesh::SnkBladeX/Z + live blade flex).
+		auto ComputeRealFinTipAnkleLocal = [&](bool bLeft) -> FVector
+		{
+			const UStaticMeshComponent* Prox = bLeft ? CachedFinBladeAL.Get() : CachedFinBladeAR.Get();
+			const UStaticMeshComponent* Dist = bLeft ? CachedFinBladeBL.Get() : CachedFinBladeBR.Get();
+			if (Prox && Dist && Dist->GetAttachParent() == Prox)
+			{
+				const FVector DistTipLocal(32.0, 0.0, -9.951);
+				const FTransform DistToAnkle = Dist->GetRelativeTransform() * Prox->GetRelativeTransform();
+				return DistToAnkle.TransformPosition(DistTipLocal);
+			}
+			return FVector(76.0, 0.0, -21.524);
+		};
+		const FVector RealFinTipL = ComputeRealFinTipAnkleLocal(true);
+		const FVector RealFinTipR = ComputeRealFinTipAnkleLocal(false);
+
+		auto ComposeLeg = [&](bool bLeftLeg, float FloorLift01, float SurfaceDrop01, float ExtraSepDeg, FTransform OutLocal[NumBones], FTransform OutBody[NumBones])
+		{
+			const int32 PelvisIdx = static_cast<int32>(ESnkBodyBone::Pelvis);
+			const int32 HipIdx   = static_cast<int32>(bLeftLeg ? ESnkBodyBone::HipL   : ESnkBodyBone::HipR);
+			const int32 KneeIdx  = static_cast<int32>(bLeftLeg ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR);
+			const int32 AnkleIdx = static_cast<int32>(bLeftLeg ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
+
+			// Continuous outside-leg weight: 1 on outside leg, 0 on inside leg, 0.5 at zero crossing.
+			const float LegSide = bLeftLeg ? -1.f : 1.f;
+			const float OutsideWeight = FMath::Clamp(0.5f - 0.5f * SignedTrail * LegSide, 0.f, 1.f);
+			// Share surface clearance between un-tucking the knee (80%) and a moderate hip drop (+16 deg)
+			// so the thigh never points straight down while the upper fin tip stays under the water.
+			const float EffTuck = FMath::Clamp(LegTuck * (1.f - 0.80f * SurfaceDrop01), 0.f, 1.f);
+
+			// Natural hip lift (<= 28 deg) + mild knee-tuck assist for floor/kerb clearance; moderate drop for surface ceiling.
+			const float HipPitchOffset = -28.f * FloorLift01 + 16.f * SurfaceDrop01;
+			const float TrailDeg = FMath::Lerp(11.f, 25.f, OutsideWeight) * SignedTrail;
+			// Outward abduction during turns keeps both foot pockets and 19.4 cm fin blades apart; zero at tuck 0.
+			const float TuckHipPitch   = FMath::Lerp(4.f, 9.f, OutsideWeight) + HipPitchOffset;
+			const float TuckHipRoll    = TrailDeg - LegSide * 5.5f;
+			const float TuckKneePitch  = FMath::Lerp(-68.f, -76.f, OutsideWeight) + 18.f * FloorLift01;
+			const float TuckAnklePitch = -66.f;
+			const FQuat ThighTwist(FVector::UpVector, FMath::DegreesToRadians(12.f * SignedTrail));
+
+			const FQuat BaseHipQ   = BaseLocal[HipIdx].GetRotation();
+			const FQuat BaseKneeQ  = BaseLocal[KneeIdx].GetRotation();
+			const FQuat BaseAnkleQ = BaseLocal[AnkleIdx].GetRotation();
+
+			const FQuat TuckHipQ   = FRotator(TuckHipPitch, 0.f, TuckHipRoll).Quaternion() * ThighTwist;
+			const FQuat TuckKneeQ  = ThighTwist.Inverse() * FRotator(TuckKneePitch, 0.f, 0.f).Quaternion();
+			const FQuat TuckAnkleQ = FRotator(TuckAnklePitch, 0.f, 0.f).Quaternion();
+
+			FQuat HipQ = FQuat::Slerp(BaseHipQ, TuckHipQ, EffTuck);
+			if (FMath::Abs(HipPitchOffset) > 0.01f && EffTuck < 0.99f)
+			{
+				HipQ = FRotator(HipPitchOffset * (1.f - EffTuck), 0.f, 0.f).Quaternion() * HipQ;
+			}
+			if (ExtraSepDeg > 0.001f)
+			{
+				HipQ = FRotator(0.f, 0.f, -LegSide * ExtraSepDeg).Quaternion() * HipQ;
+			}
+			FQuat KneeQ = FQuat::Slerp(BaseKneeQ, TuckKneeQ, EffTuck);
+			if (SurfaceDrop01 > 0.001f)
+			{
+				// Gently relax any upward kick bend at the knee toward straight as part of the shared surface clearance.
+				KneeQ = FQuat::Slerp(KneeQ, FQuat::Identity, FMath::Clamp(0.45f * SurfaceDrop01, 0.f, 0.45f));
+			}
+			OutLocal[HipIdx].SetRotation(HipQ);
+			OutLocal[KneeIdx].SetRotation(KneeQ);
+			OutLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkleQ, TuckAnkleQ, EffTuck));
+
+			OutBody[HipIdx]   = OutLocal[HipIdx]   * OutBody[PelvisIdx];
+			OutBody[KneeIdx]  = OutLocal[KneeIdx]  * OutBody[HipIdx];
+			OutBody[AnkleIdx] = OutLocal[AnkleIdx] * OutBody[KneeIdx];
+		};
+
+		FVector GirdleOffset = FVector::ZeroVector;
+		const FVector GirdleReturn = TurnGirdleOffset * FMath::Exp(-9.f * PoseDt);
+		auto ComposeAtRoll = [&](float RollDeg, float HipRollDeg, float CurlDeg, float ArmWeight, bool bSupportReach,
+			FTransform OutLocal[NumBones], FTransform OutBody[NumBones], bool& bOutReachOk, float& OutShiftCm)
+		{
+			OutBody[0] = FTransform::Identity;
+			for (int32 Bone = 1; Bone < NumBones; ++Bone) { OutLocal[Bone] = BaseLocal[Bone]; }
+
+			const float PelvisSpinZ = (HipRollDeg + 4.5f * FMath::Sin(KickPhase) * SwayWeight) * SwimBlend;
+			const float TorsoDelta  = RollDeg - HipRollDeg;
+			const float SpineSpinZ  = TorsoDelta * 0.50f * SwimBlend;
+			const float ChestSpinZ  = (TorsoDelta * 0.50f - 3.5f * FMath::Sin(KickPhase - 0.4f) * SwayWeight) * SwimBlend;
+			auto BendTorso = [CurlDeg, this](FTransform& T, float DegZ, float CurlShare, double PivotZ)
+			{
+				const FQuat Curl(FVector::ForwardVector, FMath::DegreesToRadians(-CurlDeg * CurlShare * SwimBlend));
+				const FVector Pivot(0.0, 0.0, PivotZ);
+				T.AddToTranslation(T.GetRotation().RotateVector(Pivot - Curl.RotateVector(Pivot)));
+				T.SetRotation(T.GetRotation() * Curl * FRotator(0.f, DegZ, 0.f).Quaternion());
+			};
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Pelvis)], PelvisSpinZ, 0.20f, 0.0);
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Spine)], SpineSpinZ, 0.50f, 18.0);
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Chest)], ChestSpinZ, 0.30f, 0.0);
+
+			for (int32 Bone = 1; Bone < NumBones; ++Bone)
+			{
+				OutBody[Bone] = OutLocal[Bone] * OutBody[FSnorkelerBodyMeshBuilder::GetParent(Bone)];
+			}
+
+			GirdleOffset = FVector::ZeroVector;
+			const int32 SR = static_cast<int32>(StickShoulderB);
+			const int32 FR = static_cast<int32>(FreeShoulderB);
+			double L1 = 0.0, L2 = 0.0;
+			const double MaxReach = MaxReachFor(StickShoulderB, StickElbowB, StickHandB, L1, L2);
+			const FVector W = UnrolledBody[static_cast<int32>(StickHandB)].GetLocation();
+			const FVector S = OutBody[SR].GetLocation();
+			auto ShoulderShift = [&](const FVector& Center)
+			{
+				return (W - Center).GetClampedToMaxSize(FMath::Clamp(FVector::Distance(W, Center) - MaxReach, 0.0, MaxShoulderShift));
+			};
+			if (bSupportReach && !bReferee)
+			{
+				GirdleOffset = GirdleReturn;
+				for (int32 Iter = 0; Iter < 4; ++Iter)
+				{
+					const FVector StickCenter = S + GirdleOffset;
+					const FVector ToHand = W - StickCenter;
+					GirdleOffset += ToHand.GetSafeNormal() * FMath::Max(0.0, ToHand.Size() - MaxReach - MaxShoulderShift);
+					const FVector Supported = S + GirdleOffset;
+					GirdleOffset += HeadKitOffset(SR, Supported + ShoulderShift(Supported));
+					GirdleOffset += HeadKitOffset(FR, OutBody[FR].GetLocation() + GirdleOffset);
+					GirdleOffset = GirdleOffset.GetClampedToMaxSize(MaxGirdleShift);
+				}
+				const int32 SpineIdx = static_cast<int32>(ESnkBodyBone::Spine);
+				const int32 ChestIdx = static_cast<int32>(ESnkBodyBone::Chest);
+				OutBody[SpineIdx].AddToTranslation(GirdleOffset * 0.4);
+				OutBody[ChestIdx].AddToTranslation(GirdleOffset);
+				OutBody[SR].AddToTranslation(GirdleOffset);
+				OutBody[FR].AddToTranslation(GirdleOffset);
+				OutBody[static_cast<int32>(ESnkBodyBone::Neck)].AddToTranslation(GirdleOffset);
+				OutLocal[SpineIdx] = OutBody[SpineIdx] * OutBody[FSnorkelerBodyMeshBuilder::GetParent(SpineIdx)].Inverse();
+				OutLocal[ChestIdx] = OutBody[ChestIdx] * OutBody[SpineIdx].Inverse();
+			}
+
+			// Spread roll undo across skin Neck and Head, ending exact on HeadGear.
+			{
+				const int32 NeckIdx = static_cast<int32>(ESnkBodyBone::Neck);
+				const int32 ChestIdx = FSnorkelerBodyMeshBuilder::GetParent(NeckIdx);
+				const FQuat NeckQ = FQuat::Slerp(OutBody[NeckIdx].GetRotation(), UnrolledBody[NeckIdx].GetRotation(), 0.5f);
+				OutBody[NeckIdx] = FTransform(NeckQ, FMath::Lerp(OutBody[NeckIdx].GetLocation(), UnrolledBody[NeckIdx].GetLocation(), 0.60));
+				OutBody[HeadIdx] = UnrolledBody[HeadIdx];
+				OutLocal[NeckIdx] = OutBody[NeckIdx] * OutBody[ChestIdx].Inverse();
+				OutLocal[HeadIdx] = OutBody[HeadIdx] * OutBody[NeckIdx].Inverse();
+			}
+
+			// Local shrug stays capped independently of the temporary upper-torso support.
+			bOutReachOk = true;
+			OutShiftCm = 0.f;
+			if (!bReferee)
+			{
+				const FVector Center = OutBody[SR].GetLocation();
+				const FVector Shift = ShoulderShift(Center);
+				bOutReachOk = FVector::Distance(W, Center + Shift) <= MaxReach + 1.e-5;
+				OutShiftCm = static_cast<float>(Shift.Size());
+				OutBody[SR].AddToTranslation(Shift);
+			}
+
+			// 2-bone analytic IK for arms keeping exact bone lengths and natural bend side from each unrolled hinge axis.
+			auto PinArmEnd = [&](ESnkBodyBone RootB, ESnkBodyBone MidB, ESnkBodyBone EndB)
+			{
+				const int32 R = static_cast<int32>(RootB);
+				const int32 M = static_cast<int32>(MidB);
+				const int32 E = static_cast<int32>(EndB);
+				const int32 P = FSnorkelerBodyMeshBuilder::GetParent(R);
+				const FVector S = OutBody[R].GetLocation();
+				const FVector W = UnrolledBody[E].GetLocation();
+				const FVector S0 = UnrolledBody[R].GetLocation();
+				const FVector M0 = UnrolledBody[M].GetLocation();
+				const FVector D0Upper = M0 - S0;
+				const FVector D0Lower = W - M0;
+				const double L1 = D0Upper.Size();
+				const double L2 = D0Lower.Size();
+				if (L1 < 1.0 || L2 < 1.0) { return; }
+
+				const double MaxDist = FMath::Sqrt(FMath::Max(0.0, L1 * L1 + L2 * L2 + 2.0 * L1 * L2 * CosMinBend));
+				const FVector SW = W - S;
+				const double Dist = FMath::Clamp(SW.Size(), FMath::Abs(L1 - L2) + 0.5, MaxDist);
+				const FVector Dir = SW.GetSafeNormal();
+				const double Along = (L1 * L1 + Dist * Dist - L2 * L2) / (2.0 * Dist);
+				const double Perp = FMath::Sqrt(FMath::Max(0.0, L1 * L1 - Along * Along));
+
+				const FVector HingeAxis = UnrolledBody[M].GetUnitAxis(EAxis::Y);
+				FVector Pole = FVector::CrossProduct(HingeAxis, Dir);
+				if (!Pole.Normalize())
+				{
+					Pole = (M0 - S) - Dir * FVector::DotProduct(M0 - S, Dir);
+					if (!Pole.Normalize())
+					{
+						Pole = FVector::CrossProduct(Dir, FVector::RightVector).GetSafeNormal();
+						if (Pole.IsNearlyZero()) { Pole = FVector::UpVector; }
+					}
+				}
+				const FVector MNew = S + Dir * Along + Pole * Perp;
+
+				const FVector UpperDir = (MNew - S).GetSafeNormal();
+				const FVector LowerDir = (W - MNew).GetSafeNormal();
+				FQuat QRoot = FQuat::FindBetweenNormals(D0Upper.GetSafeNormal(), UpperDir) * UnrolledBody[R].GetRotation();
+				FQuat QMid = FQuat::FindBetweenNormals(D0Lower.GetSafeNormal(), LowerDir) * UnrolledBody[M].GetRotation();
+				const FQuat ChestDelta = OutBody[P].GetRotation() * UnrolledBody[P].GetRotation().Inverse();
+				FQuat Swing, UpperTwist, LowerTwist;
+				ChestDelta.ToSwingTwist(UpperDir, Swing, UpperTwist);
+				ChestDelta.ToSwingTwist(LowerDir, Swing, LowerTwist);
+				QRoot = FQuat::Slerp(FQuat::Identity, UpperTwist, 0.68) * QRoot;
+				QMid = FQuat::Slerp(FQuat::Identity, LowerTwist, 0.30) * QMid;
+
+				OutBody[R] = FTransform(QRoot, S);
+				OutBody[M] = FTransform(QMid, MNew);
+				OutBody[E] = UnrolledBody[E];
+
+				OutLocal[R] = OutBody[R] * OutBody[P].Inverse();
+				OutLocal[M] = OutBody[M] * OutBody[R].Inverse();
+				OutLocal[E] = OutBody[E] * OutBody[M].Inverse();
+			};
+
+			if (!bReferee || bHoldSignalPose) { PinArmEnd(StickShoulderB, StickElbowB, StickHandB); }
+			const int32 R = static_cast<int32>(FreeShoulderB);
+			const int32 M = static_cast<int32>(FreeElbowB);
+			const int32 E = static_cast<int32>(FreeHandB);
+			const int32 Chest = FSnorkelerBodyMeshBuilder::GetParent(R);
+			// Trail the relaxed hand toward the hip, less outboard on the lower side of the bank.
+			const float Side = bLeftStick ? 1.f : -1.f;
+			const float RaisedSide = FMath::SmoothStep(-20.f, 25.f, RollDeg * Side);
+			const FVector Direction = FVector(-0.48, Side * FMath::Lerp(0.23f, 0.48f, RaisedSide), -0.84).GetSafeNormal();
+			const FQuat SweepQ = FQuat::FindBetweenNormals(-FVector::UpVector, Direction);
+			OutLocal[R].SetRotation(FQuat::Slerp(BaseLocal[R].GetRotation(), SweepQ, ArmWeight));
+			OutLocal[M].SetRotation(FQuat::Slerp(BaseLocal[M].GetRotation(), FRotator(32.f, 0.f, 0.f).Quaternion(), ArmWeight));
+			OutLocal[E].SetRotation(FQuat::Slerp(BaseLocal[E].GetRotation(), FRotator(4.f, 0.f, 8.f * Side).Quaternion(), ArmWeight));
+			const float Plant = bHoldSignalPose ? 1.f : GlovePlantWeight;
+			if (Plant > 0.f)
+			{
+				const FTransform SweepShoulder = OutLocal[R], SweepElbow = OutLocal[M], SweepHand = OutLocal[E];
+				PinArmEnd(FreeShoulderB, FreeElbowB, FreeHandB);
+				const FTransform PinnedShoulder = OutLocal[R], PinnedElbow = OutLocal[M], PinnedHand = OutLocal[E];
+				OutLocal[R].Blend(SweepShoulder, PinnedShoulder, Plant);
+				OutLocal[M].Blend(SweepElbow, PinnedElbow, Plant);
+				OutLocal[E].Blend(SweepHand, PinnedHand, Plant);
+			}
+			OutBody[R] = OutLocal[R] * OutBody[Chest];
+			OutBody[M] = OutLocal[M] * OutBody[R];
+			OutBody[E] = OutLocal[E] * OutBody[M];
+
+			ComposeLeg(true,  0.f, 0.f, 0.f, OutLocal, OutBody);
+			ComposeLeg(false, 0.f, 0.f, 0.f, OutLocal, OutBody);
+		};
+
+		const float RequestedRoll = bApplyTurnRoll ? CurrentBodyRoll * SignalFlatness : 0.f;
+		const float RequestedHipRoll = bApplyTurnRoll ? CurrentHipRoll * SignalFlatness : 0.f;
+		const float RequestedCurl = bApplyTurnRoll ? CurrentTurnCurl * SignalFlatness : 0.f;
+		float EffectiveRoll = RequestedRoll;
+		float EffectiveHipRoll = RequestedHipRoll;
+		float EffectiveCurl = RequestedCurl;
+		bool bReachOk = true;
+		float ShiftCm = 0.f;
+		bool bCutByReach = false;
+		bool bCutByFloor = false;
+		bool bCutByHeadKit = false;
+		auto IsHeadKitClear = [&]()
+		{
+			for (const ESnkBodyBone Shoulder : { ESnkBodyBone::ShoulderL, ESnkBodyBone::ShoulderR })
+			{
+				const int32 Idx = static_cast<int32>(Shoulder);
+				if (!HeadKitOffset(Idx, BoneBody[Idx].GetLocation()).IsNearlyZero())
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		bool bSupportReach = false;
+		auto ComposeScaledPose = [&](float Scale, float ArmWeight)
+		{
+			EffectiveRoll = RequestedRoll * Scale;
+			EffectiveHipRoll = FMath::Clamp(RequestedHipRoll * Scale, -FMath::Abs(EffectiveRoll), FMath::Abs(EffectiveRoll));
+			EffectiveCurl = RequestedCurl * Scale;
+			if (bTurnPoseDecaying)
+			{
+				const float HipCap = FMath::Abs(CurrentEffectiveHipRoll);
+				const float CurlCap = FMath::Abs(CurrentEffectiveCurl);
+				EffectiveHipRoll = FMath::Clamp(EffectiveHipRoll, -HipCap, HipCap);
+				EffectiveCurl = FMath::Clamp(EffectiveCurl, -CurlCap, CurlCap);
+			}
+			ComposeAtRoll(EffectiveRoll, EffectiveHipRoll, EffectiveCurl, ArmWeight, bSupportReach, BoneLocal, BoneBody, bReachOk, ShiftCm);
+		};
+		auto ComposeScaledTurn = [&](float Scale) { ComposeScaledPose(Scale, FreeSweep); };
+		float TurnScale = 1.f;
+		ComposeScaledTurn(TurnScale);
+
+		// Reduce curl and roll together if the stick runs out of reach or the shoulder meets the fixed head kit.
+		if (bApplyTurnRoll)
+		{
+			bCutByReach = !bReachOk;
+			bCutByHeadKit = !IsHeadKitClear();
+		}
+		if (bCutByReach || bCutByHeadKit)
+		{
+			float Lo = 0.f;
+			float Hi = 1.f;
+			for (int32 Iter = 0; Iter < 6; ++Iter)
+			{
+				const float Mid = 0.5f * (Lo + Hi);
+				ComposeScaledTurn(Mid);
+				if (bReachOk && IsHeadKitClear()) { Lo = Mid; } else { Hi = Mid; }
+			}
+			TurnScale = Lo;
+			ComposeScaledTurn(TurnScale);
+		}
+
+		LastUnsupportedTurnRoll = EffectiveRoll;
+		auto ComposeLimitedTurn = [&](float SafeScale, auto IsSupportClear)
+		{
+			if (!bApplyTurnRoll || FMath::IsNearlyZero(RequestedRoll)) { return; }
+			const float LimitedRoll = FMath::FInterpConstantTo(CurrentEffectiveRoll, RequestedRoll * SafeScale, PoseDt, TurnRollSpeed);
+			const float LimitedScale = FMath::Clamp(LimitedRoll / RequestedRoll, 0.f, 1.f);
+			auto IsClear = [&]() { return bReachOk && IsHeadKitClear() && IsSupportClear(); };
+			bSupportReach = LimitedScale > SafeScale || !GirdleReturn.IsNearlyZero(0.01);
+			if (!bSupportReach && EffectiveRoll == RequestedRoll * LimitedScale && IsClear()) { return; }
+			ComposeScaledTurn(LimitedScale);
+			if (IsClear()) { return; }
+
+			bSupportReach = false;
+			ComposeScaledTurn(SafeScale);
+			if (LimitedScale > SafeScale)
+			{
+				float Lo = SafeScale;
+				float Hi = LimitedScale;
+				bSupportReach = true;
+				for (int32 Iter = 0; Iter < 6; ++Iter)
+				{
+					const float Mid = (Lo + Hi) * 0.5f;
+					ComposeScaledTurn(Mid);
+					if (IsClear()) { Lo = Mid; } else { Hi = Mid; }
+				}
+				if (Lo > SafeScale) { ComposeScaledTurn(Lo); return; }
+			}
+			else if (LimitedScale < SafeScale)
+			{
+				bSupportReach = false;
+				ComposeScaledTurn(LimitedScale);
+				if (IsClear()) { return; }
+			}
+
+			bSupportReach = false;
+			ComposeScaledTurn(SafeScale);
+		};
+
+		const bool bCheckUpperTurn = FMath::Abs(EffectiveRoll) > 0.5f || FMath::Abs(EffectiveHipRoll) > 0.5f
+			|| FMath::Abs(EffectiveCurl) > 0.5f || FreeSweep > 0.02f || LegTuck > 0.02f;
+		const bool bTurningNearBottom = bApplyTurnRoll && (bCheckUpperTurn || GlovePlantWeight > 0.01f)
+			&& SnorkelerMovement && SnorkelerMovement->bHasWater
+			&& GetActorLocation().Z < SnorkelerMovement->WaterBounds.Min.Z + 110.0;
+		if (bTurningNearBottom)
+		{
+			const double BasinFloorZ = SnorkelerMovement->WaterBounds.Min.Z;
+			const UWorld* World = GetWorld();
+			const FCollisionQueryParams Params(SCENE_QUERY_STAT(SnorkelerTurnFloor), false, this);
+			FCollisionObjectQueryParams Objects;
+			Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+			auto ProbeFloorZ = [&](const FVector& WorldPt) -> double
+			{
+				double FloorZ = BasinFloorZ;
+				if (World)
+				{
+					const FVector TraceStart(WorldPt.X, WorldPt.Y, FMath::Max(GetActorLocation().Z, WorldPt.Z + 60.0));
+					const FVector TraceEnd(WorldPt.X, WorldPt.Y, BasinFloorZ - 60.0);
+					FHitResult Hit;
+					if (World->LineTraceSingleByObjectType(Hit, TraceStart, TraceEnd, Objects, Params) && Hit.ImpactNormal.Z >= 0.7f)
+					{
+						FloorZ = Hit.ImpactPoint.Z;
+					}
+				}
+				return FloorZ;
+			};
+
+			// Overlapping bounds for the palm/thumb and fingers; keep the deliberate slow palm plant.
+			struct FFloorCheckPt { ESnkBodyBone Bone; double Radius; };
+			const FFloorCheckPt CheckPts[] =
+			{
+				{ ESnkBodyBone::ShoulderL, 7.0 },
+				{ ESnkBodyBone::ShoulderR, 7.0 },
+				{ FreeElbowB, 4.5 },
+				{ StickElbowB, 4.5 },
+			};
+			auto PredictPoint = [&](const FVector& Point, double Seconds) -> FVector
+			{
+				const FVector Origin = GetActorLocation();
+				const FVector Velocity = GetVelocity();
+				const double Yaw = FMath::Clamp(VisualYawRate, -360.f, 360.f) * Seconds;
+				return Origin + (Point - Origin).RotateAngleAxis(Yaw, FVector::UpVector)
+					+ FVector(Velocity.X, Velocity.Y, 0.0).RotateAngleAxis(Yaw * 0.5, FVector::UpVector) * Seconds;
+			};
+			auto IsUpperClear = [&](bool bPredict) -> bool
+			{
+				for (const FFloorCheckPt& Pt : CheckPts)
+				{
+					const int32 Idx = static_cast<int32>(Pt.Bone);
+					const FVector Center = BodyWorld.TransformPosition(BoneBody[Idx].GetLocation());
+					const double Bottom = Center.Z - Pt.Radius;
+					if (Bottom > BasinFloorZ + 40.0) { continue; }
+					const double Here = ProbeFloorZ(Center);
+					const double Floor = bPredict ? FMath::Max(Here, ProbeFloorZ(PredictPoint(Center, 0.10))) : Here;
+					const double UnrolledBottom = BodyWorld.TransformPosition(UnrolledBody[Idx].GetLocation()).Z - Pt.Radius;
+					if (Bottom < FMath::Min(Floor, UnrolledBottom) - 0.1)
+					{
+						return false;
+					}
+				}
+				return true;
+			};
+			float FloorScale = 1.f;
+			if (bCheckUpperTurn && !IsUpperClear(true))
+			{
+				bCutByFloor = true;
+				float Lo = 0.f;
+				float Hi = TurnScale;
+				for (int32 Iter = 0; Iter < 6; ++Iter)
+				{
+					const float Mid = 0.5f * (Lo + Hi);
+					ComposeScaledTurn(Mid);
+					if (bReachOk && IsHeadKitClear() && IsUpperClear(true)) { Lo = Mid; } else { Hi = Mid; }
+				}
+				FloorScale = Lo / FMath::Max(TurnScale, UE_KINDA_SMALL_NUMBER);
+			}
+			UpperFloorTurnScale = FMath::FInterpConstantTo(UpperFloorTurnScale, FloorScale, PoseDt, 2.8f);
+			ComposeLimitedTurn(TurnScale * UpperFloorTurnScale,
+				[&]() { return GirdleOffset.IsNearlyZero() || IsUpperClear(false); });
+
+			// Use the swept palm/finger footprint to retract the free arm, not the torso.
+			const int32 R = static_cast<int32>(FreeShoulderB);
+			const int32 M = static_cast<int32>(FreeElbowB);
+			const int32 E = static_cast<int32>(FreeHandB);
+			const FTransform FreeBase = BoneBody[R];
+			const FVector Arm = BoneBody[E].GetLocation() - FreeBase.GetLocation();
+			const FVector UpBody = BodyWorld.InverseTransformVectorNoScale(FVector::UpVector);
+			const FVector LiftAxis = FVector::CrossProduct(Arm, UpBody).GetSafeNormal();
+			const double MaxArmLift = FMath::Min(82.0, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+				FVector::DotProduct(Arm.GetSafeNormal(), UpBody), -1.0, 1.0))));
+			auto PoseFreeArm = [&](float Amount)
+			{
+				BoneBody[R] = FreeBase;
+				BoneBody[R].SetRotation(FQuat(LiftAxis, FMath::DegreesToRadians(MaxArmLift * Amount)) * FreeBase.GetRotation());
+				BoneLocal[R] = BoneBody[R] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(R)].Inverse();
+				BoneBody[M] = BoneLocal[M] * BoneBody[R];
+				BoneBody[E] = BoneLocal[E] * BoneBody[M];
+			};
+			float HandLift = 0.f;
+			if (!bHoldSignalPose && !LiftAxis.IsNearlyZero())
+			{
+				double HandFloor[FSnorkelerBodyMeshBuilder::FreeHandFloorBoundCount];
+				const double Margin = FMath::Lerp(0.3, 0.05, static_cast<double>(GlovePlantWeight)) + 4.7 * FreeSweep;
+				for (int32 Index = 0; Index < UE_ARRAY_COUNT(HandFloor); ++Index)
+				{
+					FVector Offset;
+					double Radius;
+					FSnorkelerBodyMeshBuilder::GetFreeHandFloorBound(Index, !bLeftStick, Offset, Radius);
+					const FVector Center = BodyWorld.TransformPosition(BoneBody[E].TransformPosition(Offset));
+					HandFloor[Index] = BasinFloorZ;
+					if (World && Center.Z - Radius < BasinFloorZ + 50.0)
+					{
+						const FVector WithLead = PredictPoint(Center, 0.16);
+						const FVector Mid = (Center + WithLead) * 0.5;
+						FHitResult Hit;
+						const FVector Start(Mid.X, Mid.Y, FMath::Max(GetActorLocation().Z, Center.Z + 55.0));
+						const FVector End(Mid.X, Mid.Y, BasinFloorZ - 10.0);
+						const FVector Extent = (WithLead - Center).GetAbs() * 0.5 + FVector(Radius, Radius, 0.5);
+						if (World->SweepSingleByObjectType(Hit, Start, End, FQuat::Identity, Objects, FCollisionShape::MakeBox(Extent), Params))
+						{
+							HandFloor[Index] = FMath::Max(HandFloor[Index], Hit.Location.Z - Extent.Z);
+						}
+					}
+				}
+				auto IsHandClear = [&](bool bPredicted)
+				{
+					for (int32 Index = 0; Index < UE_ARRAY_COUNT(HandFloor); ++Index)
+					{
+						FVector Offset;
+						double Radius;
+						FSnorkelerBodyMeshBuilder::GetFreeHandFloorBound(Index, !bLeftStick, Offset, Radius);
+						const FVector Center = BodyWorld.TransformPosition(BoneBody[E].TransformPosition(Offset));
+						const double Floor = bPredicted ? HandFloor[Index] : ProbeFloorZ(Center);
+						if (Center.Z - Radius < Floor + (bPredicted ? Margin : 0.02)) { return false; }
+					}
+					return true;
+				};
+				auto FindHandLift = [&](float Lo, bool bPredicted)
+				{
+					float Hi = 1.f;
+					for (int32 Iter = 0; Iter < 6; ++Iter)
+					{
+						const float Mid = 0.5f * (Lo + Hi);
+						PoseFreeArm(Mid);
+						if (IsHandClear(bPredicted)) { Hi = Mid; } else { Lo = Mid; }
+					}
+					return Hi;
+				};
+				if (!IsHandClear(true))
+				{
+					HandLift = FindHandLift(0.f, true);
+				}
+				FreeArmAvoidance = FMath::Lerp(FreeArmAvoidance, HandLift,
+					1.f - FMath::Exp(-PoseDt * (HandLift > FreeArmAvoidance ? 18.f : 9.f)));
+				PoseFreeArm(FreeArmAvoidance);
+				// Contact is a hard bound for the hand alone; prediction usually keeps the eased pose clear.
+				if (!IsHandClear(false))
+				{
+					FreeArmAvoidance = FindHandLift(FreeArmAvoidance, false);
+					PoseFreeArm(FreeArmAvoidance);
+				}
+			}
+			else
+			{
+				FreeArmAvoidance = 0.f;
+			}
+
+			const float TurnFloorWeight = bHoldSignalPose ? 0.f : FMath::Max(
+				FMath::SmoothStep(2.f, 10.f, FMath::Max(FMath::Abs(EffectiveRoll), FMath::Abs(EffectiveHipRoll))),
+				FMath::SmoothStep(0.05f, 0.25f, LegTuck));
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				const bool bLeftLeg = (Side == 0);
+				const int32 KneeIdx  = static_cast<int32>(bLeftLeg ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR);
+				const int32 AnkleIdx = static_cast<int32>(bLeftLeg ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
+				const FVector& TipLocal = bLeftLeg ? RealFinTipL : RealFinTipR;
+				float& SmoothedLift = bLeftLeg ? CurrentLegFloorLiftL : CurrentLegFloorLiftR;
+
+				float TargetLift = 0.f;
+				if (TurnFloorWeight > 0.001f)
+				{
+					const UStaticMeshComponent* Prox = bLeftLeg ? CachedFinBladeAL.Get() : CachedFinBladeAR.Get();
+					const UStaticMeshComponent* Dist = bLeftLeg ? CachedFinBladeBL.Get() : CachedFinBladeBR.Get();
+					const FVector BladeRoot(14.0, 0.0, -5.9);
+					const FTransform ProxToAnkle = Prox ? Prox->GetRelativeTransform() : FTransform::Identity;
+					const bool bSplitBlade = Prox && Dist && Dist->GetAttachParent() == Prox;
+					const FVector BladeStations[] = {
+						ProxToAnkle.TransformPosition(BladeRoot),
+						bSplitBlade ? (Dist->GetRelativeTransform() * ProxToAnkle).GetLocation() : FVector(44.0, 0.0, -10.5),
+						TipLocal,
+					};
+					const FVector KneeW  = BodyWorld.TransformPosition(BoneBody[KneeIdx].GetLocation());
+					const FVector AnkleW = BodyWorld.TransformPosition(BoneBody[AnkleIdx].GetLocation());
+					const double KneeFloorZ  = ProbeFloorZ(KneeW);
+					const double AnkleFloorZ = ProbeFloorZ(AnkleW);
+					const FTransform AnkleWorld = BoneBody[AnkleIdx] * BodyWorld;
+					FVector Centers[3], Extents[3];
+					FQuat Orientations[3];
+					double FloorZ[3];
+					// Continuous strips cover the pocket and both blade sections. Expand their footprints
+					// over the predicted translation and yaw, including the sideways swing of the fin tips.
+					Centers[0] = FVector(9.8, 0.0, -2.9);
+					Extents[0] = FVector(15.4, 5.9, 5.2);
+					Orientations[0] = FQuat::Identity;
+					for (int32 Section = 1; Section < 3; ++Section)
+					{
+						const FVector A = BladeStations[Section - 1], B = BladeStations[Section];
+						Centers[Section] = (A + B) * 0.5;
+						Extents[Section] = FVector(0.5 * FVector::Distance(A, B) + 0.7, 9.7, 1.9);
+						Orientations[Section] = FQuat(FRotationMatrix::MakeFromXY(B - A, FVector::RightVector));
+					}
+					for (int32 Section = 0; Section < 3; ++Section)
+					{
+						const FQuat Orientation = AnkleWorld.GetRotation() * Orientations[Section];
+						const FVector Center = AnkleWorld.TransformPosition(Centers[Section]);
+						const FVector UpLocal = Orientation.UnrotateVector(FVector::UpVector).GetAbs();
+						FloorZ[Section] = BasinFloorZ;
+						if (World && Center.Z - FVector::DotProduct(UpLocal, Extents[Section]) < BasinFloorZ + 60.0)
+						{
+							const FVector Lead = PredictPoint(Center, 0.18);
+							const FVector Mid = (Center + Lead) * 0.5;
+							const FVector EndOffset = Orientation.GetAxisX() * Extents[Section].X;
+							const FVector SideOffset = Orientation.GetAxisY() * Extents[Section].Y;
+							const FVector YawSpan = Orientation.UnrotateVector(PredictPoint(Center + EndOffset, 0.18) - Lead - EndOffset).GetAbs()
+								+ Orientation.UnrotateVector(PredictPoint(Center + SideOffset, 0.18) - Lead - SideOffset).GetAbs();
+							const FVector Extent = Extents[Section] + Orientation.UnrotateVector((Lead - Center) * 0.5).GetAbs()
+								+ YawSpan;
+							const double ZExtent = FVector::DotProduct(UpLocal, Extent);
+							const FVector Start(Mid.X, Mid.Y, FMath::Max(Mid.Z, BasinFloorZ + 65.0 + ZExtent));
+							const FVector End(Mid.X, Mid.Y, BasinFloorZ - 10.0);
+							FHitResult Hit;
+							const double StartSeconds = bSampleVisualTurn ? FPlatformTime::Seconds() : 0.0;
+							if (World->SweepSingleByObjectType(Hit, Start, End, Orientation, Objects, FCollisionShape::MakeBox(Extent), Params))
+							{
+								const double ContactZ = Hit.Location.Z - ZExtent;
+								FloorZ[Section] = FMath::Max(FloorZ[Section], ContactZ + (ContactZ > BasinFloorZ + 1.0 ? 3.0 : 0.5));
+							}
+							if (bSampleVisualTurn)
+							{
+								LastTurnFinSweepMicroseconds += static_cast<float>((FPlatformTime::Seconds() - StartSeconds) * 1.e6);
+							}
+						}
+					}
+
+					auto LegPenetration = [&]() -> double
+					{
+						const FVector KW = BodyWorld.TransformPosition(BoneBody[KneeIdx].GetLocation());
+						const FVector AW = BodyWorld.TransformPosition(BoneBody[AnkleIdx].GetLocation());
+						double Penetration = FMath::Max((KneeFloorZ + 6.5) - KW.Z, (AnkleFloorZ + 5.5) - AW.Z);
+						const FTransform Pose = BoneBody[AnkleIdx] * BodyWorld;
+						for (int32 Section = 0; Section < 3; ++Section)
+						{
+							const FQuat Orientation = Pose.GetRotation() * Orientations[Section];
+							const double ZExtent = FVector::DotProduct(Orientation.UnrotateVector(FVector::UpVector).GetAbs(), Extents[Section]);
+							Penetration = FMath::Max(Penetration, FloorZ[Section] + ZExtent - Pose.TransformPosition(Centers[Section]).Z);
+						}
+						return Penetration;
+					};
+
+					const double Pen0 = LegPenetration();
+					if (Pen0 > 0.0)
+					{
+						ComposeLeg(bLeftLeg, 1.f, 0.f, 0.f, BoneLocal, BoneBody);
+						const double Pen1 = LegPenetration();
+						if (Pen1 <= 0.0)
+						{
+							float Lo = 0.f;
+							float Hi = 1.f;
+							for (int32 Iter = 0; Iter < 5; ++Iter)
+							{
+								const float Mid = 0.5f * (Lo + Hi);
+								ComposeLeg(bLeftLeg, Mid, 0.f, 0.f, BoneLocal, BoneBody);
+								if (LegPenetration() <= 0.0) { Hi = Mid; } else { Lo = Mid; }
+							}
+							TargetLift = Hi;
+						}
+						else
+						{
+							TargetLift = Pen1 < Pen0 ? 1.f : 0.f;
+						}
+					}
+				}
+				SmoothedLift = FMath::Lerp(SmoothedLift, TargetLift,
+					1.f - FMath::Exp(-PoseDt * (TargetLift > SmoothedLift ? 15.f : 6.f)));
+			}
+		}
+		else
+		{
+			ComposeLimitedTurn(TurnScale, []() { return true; });
+			UpperFloorTurnScale = 1.f;
+			FreeArmAvoidance = 0.f;
+			CurrentLegFloorLiftL *= FMath::Exp(-PoseDt * 6.f);
+			CurrentLegFloorLiftR *= FMath::Exp(-PoseDt * 6.f);
+			if (CurrentLegFloorLiftL < 0.001f) { CurrentLegFloorLiftL = 0.f; }
+			if (CurrentLegFloorLiftR < 0.001f) { CurrentLegFloorLiftR = 0.f; }
+		}
+
+		// Surface turn water-ceiling check: faded in strictly with turns so normal surface kicking is unchanged at tuck 0.
+		{
+			const float LegDt = FMath::Clamp(DeltaSeconds, 1.f / 120.f, 1.f / 20.f);
+			const bool bAtSurface = (GetSwimState() == ESwimState::Surface) && SnorkelerMovement && SnorkelerMovement->bHasWater;
+			const float SurfaceTurnWeight = bApplyTurnRoll && !bHoldSignalPose && bAtSurface
+				? FMath::Max(
+					FMath::SmoothStep(2.f, 10.f, FMath::Max(FMath::Abs(EffectiveRoll), FMath::Abs(EffectiveHipRoll))),
+					FMath::SmoothStep(0.03f, 0.20f, LegTuck))
+				: 0.f;
+			if (SurfaceTurnWeight > 0.001f)
+			{
+				const double WaterZ = SnorkelerMovement->WaterBounds.Max.Z;
+				for (int32 Side = 0; Side < 2; ++Side)
+				{
+					const bool bLeftLeg = (Side == 0);
+					const int32 AnkleIdx = static_cast<int32>(bLeftLeg ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
+					const FVector& TipLocal = bLeftLeg ? RealFinTipL : RealFinTipR;
+					float& SmoothedDrop = bLeftLeg ? CurrentLegSurfaceDropL : CurrentLegSurfaceDropR;
+
+					auto AboveWater = [&]() -> double
+					{
+						const FVector AW = BodyWorld.TransformPosition(BoneBody[AnkleIdx].GetLocation());
+						const FVector TW = BodyWorld.TransformPosition(BoneBody[AnkleIdx].TransformPosition(TipLocal));
+						return FMath::Max(AW.Z - (WaterZ - 5.0), TW.Z - (WaterZ - 3.0));
+					};
+
+					float TargetDrop = 0.f;
+					ComposeLeg(bLeftLeg, bLeftLeg ? CurrentLegFloorLiftL : CurrentLegFloorLiftR, 0.f, 0.f, BoneLocal, BoneBody);
+					if (AboveWater() > 0.0)
+					{
+						ComposeLeg(bLeftLeg, bLeftLeg ? CurrentLegFloorLiftL : CurrentLegFloorLiftR, 1.f, 0.f, BoneLocal, BoneBody);
+						if (AboveWater() <= 0.0)
+						{
+							float Lo = 0.f;
+							float Hi = 1.f;
+							for (int32 Iter = 0; Iter < 5; ++Iter)
+							{
+								const float Mid = 0.5f * (Lo + Hi);
+								ComposeLeg(bLeftLeg, bLeftLeg ? CurrentLegFloorLiftL : CurrentLegFloorLiftR, Mid, 0.f, BoneLocal, BoneBody);
+								if (AboveWater() <= 0.0) { Hi = Mid; } else { Lo = Mid; }
+							}
+							TargetDrop = Hi * SurfaceTurnWeight;
+						}
+						else
+						{
+							TargetDrop = SurfaceTurnWeight;
+						}
+					}
+					SmoothedDrop = FMath::FInterpTo(SmoothedDrop, TargetDrop, LegDt, (TargetDrop > SmoothedDrop) ? 12.f : 8.5f);
+					if (SmoothedDrop < 0.001f && TargetDrop == 0.f) { SmoothedDrop = 0.f; }
+				}
+			}
+			else
+			{
+				CurrentLegSurfaceDropL = FMath::FInterpTo(CurrentLegSurfaceDropL, 0.f, LegDt, 8.5f);
+				CurrentLegSurfaceDropR = FMath::FInterpTo(CurrentLegSurfaceDropR, 0.f, LegDt, 8.5f);
+				if (CurrentLegSurfaceDropL < 0.001f) { CurrentLegSurfaceDropL = 0.f; }
+				if (CurrentLegSurfaceDropR < 0.001f) { CurrentLegSurfaceDropR = 0.f; }
+			}
+		}
+
+		// Final leg composition with smoothed floor/surface clearance + turn-only continuous smoothed fin-separation guard.
+		// At tuck 0 the separation guard releases back to the plain kick with sway.
+		{
+			const float LegDt = FMath::Clamp(DeltaSeconds, 1.f / 120.f, 1.f / 20.f);
+			const float SepWeight = FMath::SmoothStep(0.05f, 0.35f, LegTuck);
+			float TargetExtraSep = 0.f;
+			if (SepWeight > 0.001f)
+			{
+				const int32 AnkleLIdx = static_cast<int32>(ESnkBodyBone::AnkleL);
+				const int32 AnkleRIdx = static_cast<int32>(ESnkBodyBone::AnkleR);
+				const FVector MidBladeLocal(42.0, 0.0, -10.5);
+				auto MinFinClearance = [&](float TestSepDeg) -> double
+				{
+					ComposeLeg(true,  CurrentLegFloorLiftL, CurrentLegSurfaceDropL, TestSepDeg, BoneLocal, BoneBody);
+					ComposeLeg(false, CurrentLegFloorLiftR, CurrentLegSurfaceDropR, TestSepDeg, BoneLocal, BoneBody);
+					const FVector AL = BoneBody[AnkleLIdx].GetLocation();
+					const FVector AR = BoneBody[AnkleRIdx].GetLocation();
+					const FVector ML = BoneBody[AnkleLIdx].TransformPosition(MidBladeLocal);
+					const FVector MR = BoneBody[AnkleRIdx].TransformPosition(MidBladeLocal);
+					const FVector TL = BoneBody[AnkleLIdx].TransformPosition(RealFinTipL);
+					const FVector TR = BoneBody[AnkleRIdx].TransformPosition(RealFinTipR);
+					const double MinSep = FMath::Min3((AL - AR).Size(), (ML - MR).Size(), (TL - TR).Size());
+					const double CrossSep = FMath::Min((ML - AR).Size(), (MR - AL).Size());
+					return FMath::Min(MinSep, CrossSep) - 21.0;
+				};
+				if (MinFinClearance(0.f) < 0.0)
+				{
+					constexpr float MaxSepDeg = 16.f;
+					if (MinFinClearance(MaxSepDeg) >= 0.0)
+					{
+						float Lo = 0.f;
+						float Hi = MaxSepDeg;
+						for (int32 Iter = 0; Iter < 6; ++Iter)
+						{
+							const float Mid = 0.5f * (Lo + Hi);
+							if (MinFinClearance(Mid) >= 0.0) { Hi = Mid; } else { Lo = Mid; }
+						}
+						TargetExtraSep = Hi * SepWeight;
+					}
+					else
+					{
+						TargetExtraSep = MaxSepDeg * SepWeight;
+					}
+				}
+			}
+			CurrentLegExtraSepDeg = FMath::FInterpTo(CurrentLegExtraSepDeg, TargetExtraSep, LegDt, (TargetExtraSep > CurrentLegExtraSepDeg) ? 14.f : 6.f);
+			if (CurrentLegExtraSepDeg < 0.01f && TargetExtraSep == 0.f) { CurrentLegExtraSepDeg = 0.f; }
+			ComposeLeg(true,  CurrentLegFloorLiftL, CurrentLegSurfaceDropL, CurrentLegExtraSepDeg, BoneLocal, BoneBody);
+			ComposeLeg(false, CurrentLegFloorLiftR, CurrentLegSurfaceDropR, CurrentLegExtraSepDeg, BoneLocal, BoneBody);
+		}
+
+		CurrentEffectiveRoll = EffectiveRoll;
+		CurrentEffectiveHipRoll = EffectiveHipRoll;
+		CurrentEffectiveCurl = EffectiveCurl;
+		LastTurnShoulderShiftCm = ShiftCm;
+		TurnGirdleOffset = GirdleOffset;
+		LastTurnGirdleShiftCm = static_cast<float>(GirdleOffset.Size());
+		bLastTurnRollCutByReach = bCutByReach;
+		bLastTurnRollCutByHeadKit = bCutByHeadKit;
+		bLastTurnRollCutByFloor = bCutByFloor;
+
+		// Sync visual-only fin roots to skinned ankles so feet stay 0.0 cm locked in fin pockets while
+		// two-part blade flex and drawn-fin bubbles continue working untouched.
+		SetFinVisualParent(true);
+		if (FinVisualRootL) { FinVisualRootL->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)]); }
+		if (FinVisualRootR) { FinVisualRootR->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)]); }
+	}
+
+	if (bSampleVisualTurn)
+	{
+		LastDrawnStickGripErrorCm = 0.f;
+		LastDrawnStickArmLengthErrorCm = 0.f;
+		if (StickRoot && !bReferee)
+		{
+			const int32 Hand = static_cast<int32>(StickHandB);
+			const int32 Elbow = FSnorkelerBodyMeshBuilder::GetParent(Hand);
+			const int32 Shoulder = FSnorkelerBodyMeshBuilder::GetParent(Elbow);
+			const FTransform DrawnHand = BoneBody[Hand] * BodyWorld;
+			const FTransform DrawnGrip = StickRoot->GetRelativeTransform() * DrawnHand;
+			LastDrawnStickGripErrorCm = static_cast<float>(FVector::Distance(DrawnGrip.GetLocation(),
+				StickRoot->GetComponentLocation()));
+			const auto SegmentError = [&](int32 A, int32 B)
+			{
+				return FMath::Abs(FVector::Distance(BoneBody[A].GetLocation(), BoneBody[B].GetLocation())
+					- FVector::Distance(UnrolledBody[A].GetLocation(), UnrolledBody[B].GetLocation()));
+			};
+			LastDrawnStickArmLengthErrorCm = static_cast<float>(FMath::Max(SegmentError(Shoulder, Elbow), SegmentError(Elbow, Hand)));
+		}
+		const int32 HandIdx = static_cast<int32>(FreeHandB);
+		VisualTurnFloorPoints.Reset(8);
+		for (int32 Index = 0; Index < FSnorkelerBodyMeshBuilder::FreeHandFloorBoundCount; ++Index)
+		{
+			FVector Center;
+			double Radius;
+			FSnorkelerBodyMeshBuilder::GetFreeHandFloorBound(Index, !bLeftStick, Center, Radius);
+			const FVector Bottom = BodyWorld.TransformPosition(BoneBody[HandIdx].TransformPosition(Center)) - FVector(0.0, 0.0, Radius);
+			if (Index < 2) { VisualTurnFloorPoints.Add(Bottom); }
+			else if (Bottom.Z < VisualTurnFloorPoints[0].Z) { VisualTurnFloorPoints[0] = Bottom; }
+		}
+		for (const ESnkBodyBone Bone : {ESnkBodyBone::ElbowL, ESnkBodyBone::ElbowR, ESnkBodyBone::ShoulderL,
+			ESnkBodyBone::ShoulderR, ESnkBodyBone::KneeL, ESnkBodyBone::KneeR})
+		{
+			VisualTurnFloorPoints.Add(BodyWorld.TransformPosition(BoneBody[static_cast<int32>(Bone)].GetLocation()));
+		}
+		FVector AnchorsAfter[4];
+		ReadTurnAnchors(AnchorsAfter);
+		VisualTurnAnchorPositions.Reset(UE_ARRAY_COUNT(AnchorsAfter));
+		VisualTurnAnchorDeltas.Reset(UE_ARRAY_COUNT(AnchorsBefore));
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(AnchorsBefore); ++Index)
+		{
+			VisualTurnAnchorPositions.Add(AnchorsAfter[Index]);
+			VisualTurnAnchorDeltas.Add(static_cast<float>(FVector::Distance(AnchorsBefore[Index], AnchorsAfter[Index])));
+		}
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;
@@ -1603,6 +2613,20 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		SkinPalette[KeyIndex] = (FTransform(-BindPosition) * Posed).ToMatrixNoScale();
 	}
 
+	const FTransform& Chest = BoneBody[static_cast<int32>(ESnkBodyBone::Chest)];
+	auto ShoulderSkinPose = [&](ESnkBodyBone Side, double Sign)
+	{
+		const int32 Index = static_cast<int32>(Side);
+		const FVector Shift = BoneLocal[Index].GetLocation() - FVector(FSnorkelerBodyMeshBuilder::GetBindOffset(Index));
+		return FSnorkelerBodyMeshBuilder::MakeShoulderSkinPose(Chest.TransformVectorNoScale(Shift),
+			Chest.GetUnitAxis(EAxis::Y) * Sign, Chest.GetUnitAxis(EAxis::Z), CurrentDetailTier);
+	};
+	const FSnkShoulderSkinPose ShoulderSkinL = ShoulderSkinPose(ESnkBodyBone::ShoulderL, -1.0);
+	const FSnkShoulderSkinPose ShoulderSkinR = ShoulderSkinPose(ESnkBodyBone::ShoulderR, 1.0);
+	const bool bMoveSkinL = !ShoulderSkinL.Shift.IsNearlyZero();
+	const bool bMoveSkinR = !ShoulderSkinR.Shift.IsNearlyZero();
+	const FVector ArmUpL = BoneBody[static_cast<int32>(ESnkBodyBone::ShoulderL)].GetUnitAxis(EAxis::Z);
+	const FVector ArmUpR = BoneBody[static_cast<int32>(ESnkBodyBone::ShoulderR)].GetUnitAxis(EAxis::Z);
 	const TArray<FVector2D> NoUVs;
 	const TArray<FProcMeshTangent> NoTangents;
 	for (int32 SectionIndex = 0; SectionIndex < BindData.Sections.Num(); ++SectionIndex)
@@ -1626,6 +2650,25 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 				Nrm.X * Skin.M[0][0] + Nrm.Y * Skin.M[1][0] + Nrm.Z * Skin.M[2][0],
 				Nrm.X * Skin.M[0][1] + Nrm.Y * Skin.M[1][1] + Nrm.Z * Skin.M[2][1],
 				Nrm.X * Skin.M[0][2] + Nrm.Y * Skin.M[1][2] + Nrm.Z * Skin.M[2][2]);
+		}
+		if (bMoveSkinL || bMoveSkinR)
+		{
+			for (const FSnkShoulderSkin& Skin : Section.ShoulderSkin)
+			{
+				if (Skin.bLeft ? bMoveSkinL : bMoveSkinR)
+				{
+					FSnorkelerBodyMeshBuilder::ApplyShoulderSkin(Skin, Skin.bLeft ? ShoulderSkinL : ShoulderSkinR,
+						SkinScratchPositions[Skin.Vertex], SkinScratchNormals[Skin.Vertex]);
+				}
+			}
+			for (const FSnkShoulderCapSkin& Skin : Section.ShoulderCapSkin)
+			{
+				if (Skin.bLeft ? bMoveSkinL : bMoveSkinR)
+				{
+					FSnorkelerBodyMeshBuilder::ApplyShoulderCapSkin(Skin, Skin.bLeft ? ShoulderSkinL : ShoulderSkinR,
+						Skin.bLeft ? ArmUpL : ArmUpR, SkinScratchPositions[Skin.Vertex], SkinScratchNormals[Skin.Vertex]);
+				}
+			}
 		}
 		// Same vertex count as the section was created with, so this is an in-place buffer update
 		// (no proxy rebuild), plus a bounds refresh.
@@ -1718,6 +2761,7 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 		HeadSkin->SetMaterial(0, Skin);
 		HeadSkin->SetVisibility(!bHasSkeletalBody);
 	}
+	LastPushedSkinWetness = -1.f;
 	// A referee's cap / gloves are re-tinted over the team colours every time (SetTeam re-runs this
 	// after BeginPlay); the kit itself is only built once, so the call is idempotent.
 	if (bReferee && HasActorBegunPlay()) { ApplyRefereeKit(); }
@@ -1736,6 +2780,7 @@ void ASnorkelerCharacter::AttachGearToSkeleton()
 		HeadGear->SetRelativeRotation(FRotator(0.f, 90.f, 0.f));
 		HeadGear->SetRelativeLocation(FVector(0.f, 0.f, 167.f));
 	}
+	SetFinVisualParent(false);
 	if (FootGearL)
 	{
 		FootGearL->AttachToComponent(GetMesh(), Rules);
@@ -1784,6 +2829,7 @@ void ASnorkelerCharacter::UpdateGear()
 	// AttachGearToSkeleton), so only the anchor is refreshed.
 	// The grip tunables are written for the right hand; a left-hander takes their mirror image (offset Y,
 	// yaw and roll negated - the wind-up is a pitch, so it mirrors onto itself).
+	LastStickFloorLiftDeg = 0.f;
 	if (StickRoot && !bHasSkeletalBody)
 	{
 		FVector GripOffset = StickGripOffset;
@@ -1898,15 +2944,45 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	{
 		if (J) { J->SetRelativeRotation(FRotator(Deg, 0.f, 0.f)); }
 	};
-	SetPitch(JointHipL,  FMath::Lerp(WalkHipLDeg,  SwimHipL,  SwimBlend));
-	SetPitch(JointHipR,  FMath::Lerp(WalkHipRDeg,  SwimHipR,  SwimBlend));
-	SetPitch(JointKneeL, FMath::Lerp(WalkKneeLDeg, SwimKneeL, SwimBlend));
-	SetPitch(JointKneeR, FMath::Lerp(WalkKneeRDeg, SwimKneeR, SwimBlend));
-	SetPitch(FootGearL,  FMath::Lerp(WalkAnkLDeg,  SwimAnkL,  SwimBlend));
-	SetPitch(FootGearR,  FMath::Lerp(WalkAnkRDeg,  SwimAnkR,  SwimBlend));
+	// ---- waiting / idling surface treading & sculling (per-swimmer phase) ---
+	const bool bIdleTreading = (State == ESwimState::Surface && Speed < 45.f);
+	const float TreadWeight = bIdleTreading ? (1.f - Ramp01(Speed, 15.f, 45.f)) : 0.f;
+	const float TreadHz = 0.72f + 0.22f * FMath::Sin(IdlePhaseOffset * 1.7f);
+	IdleTreadPhase = FMath::Fmod(IdleTreadPhase + 2.f * UE_PI * TreadHz * DeltaSeconds, 2.f * UE_PI);
+	const float TP = IdleTreadPhase + IdlePhaseOffset;
+	const float TreadHipL  = (14.f + 24.f * FMath::Sin(TP)) * TreadWeight;
+	const float TreadHipR  = (14.f + 24.f * FMath::Sin(TP + UE_PI * 0.95f)) * TreadWeight;
+	const float TreadKneeL = -36.f * (0.5f + 0.5f * FMath::Sin(TP - 0.85f)) * TreadWeight;
+	const float TreadKneeR = -36.f * (0.5f + 0.5f * FMath::Sin(TP + UE_PI * 0.95f - 0.85f)) * TreadWeight;
+	const float TreadAnkL  = 16.f * FMath::Sin(TP - 1.5f) * TreadWeight;
+	const float TreadAnkR  = 16.f * FMath::Sin(TP + UE_PI * 0.95f - 1.5f) * TreadWeight;
+
+	SetPitch(JointHipL,  FMath::Lerp(WalkHipLDeg,  SwimHipL + TreadHipL,  SwimBlend));
+	SetPitch(JointHipR,  FMath::Lerp(WalkHipRDeg,  SwimHipR + TreadHipR,  SwimBlend));
+	SetPitch(JointKneeL, FMath::Lerp(WalkKneeLDeg, SwimKneeL + TreadKneeL, SwimBlend));
+	SetPitch(JointKneeR, FMath::Lerp(WalkKneeRDeg, SwimKneeR + TreadKneeR, SwimBlend));
+	SetPitch(FootGearL,  FMath::Lerp(WalkAnkLDeg,  SwimAnkL + TreadAnkL,  SwimBlend));
+	SetPitch(FootGearR,  FMath::Lerp(WalkAnkRDeg,  SwimAnkR + TreadAnkR,  SwimBlend));
+
+	// ---- fin blade flex (cached pointers, proximal + lagging distal tip, more at speed) ---
+	if (CachedFinBladeBL || CachedFinBladeBR)
+	{
+		const float SpeedFlex = Ramp01(Speed, 30.f, 260.f);
+		const float FlexScale = SwimBlend * (0.25f * TreadWeight + (0.40f + 0.85f * SpeedFlex) * KickWeight) * (1.f - 0.70f * CurrentLegTuck);
+		const float ProxAmp = 9.f * FlexScale;
+		const float DistAmp = 12.f * FlexScale;
+		const float PhaseL = bIdleTreading ? TP : (KickPhase - KickAnkleLag);
+		const float PhaseR = bIdleTreading ? (TP + UE_PI * 0.92f) : (KickPhase + UE_PI - KickAnkleLag);
+		if (CachedFinBladeAL) { CachedFinBladeAL->SetRelativeRotation(FRotator(ProxAmp * FMath::Sin(PhaseL - 0.45f), 0.f, 0.f)); }
+		if (CachedFinBladeAR) { CachedFinBladeAR->SetRelativeRotation(FRotator(ProxAmp * FMath::Sin(PhaseR - 0.45f), 0.f, 0.f)); }
+		if (CachedFinBladeBL) { CachedFinBladeBL->SetRelativeRotation(FRotator(DistAmp * FMath::Sin(PhaseL - 0.95f), 0.f, 0.f)); }
+		if (CachedFinBladeBR) { CachedFinBladeBR->SetRelativeRotation(FRotator(DistAmp * FMath::Sin(PhaseR - 0.95f), 0.f, 0.f)); }
+	}
 
 	// ---- arms ---------------------------------------------------------------
-	const float Scull = SwimTrailArmScull * FMath::Sin(KickPhase * 0.5f) * KickWeight;
+	const float Scull = SwimTrailArmScull * FMath::Sin(KickPhase * 0.5f) * KickWeight
+		+ (18.f + 22.f * FMath::Sin(TP * 0.85f + 0.6f)) * TreadWeight;
+	const float TreadScullRoll = (16.f + 24.f * FMath::Cos(TP * 0.85f)) * TreadWeight;
 	// Stick arm. Underwater it is held forward toward the tile (SwimStickArmPitch). At the surface that
 	// same pitch pointed the arm up and out of the water - a floating swimmer is nearly upright
 	// (SurfaceIdleTilt 22) - so there the arm hangs DOWN into the water instead. With the tilt about
@@ -1914,16 +2990,16 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	// points straight down, and SurfaceStickArmForwardAngle tips it that far forward of vertical,
 	// whatever the surface tilt is doing. PoseStickShoulder's interp blends the change of state.
 	const float StickArmPitch = (GetSwimState() == ESwimState::Surface)
-		? CurrentTilt + SurfaceStickArmForwardAngle
+		? CurrentTilt + SurfaceStickArmForwardAngle + 6.f * FMath::Sin(TP * 0.75f + 1.4f) * TreadWeight
 		: SwimStickArmPitch;
 	// Every arm pose below is in the right-handed frame the tunables are written in (stick arm = the
 	// right arm's values, free arm = the left's); ToHandSide mirrors them onto the other arms for a
 	// left-hander when they are written to the joints.
 	const bool bLeftHand = IsLeftHanded();
-	const FRotator SwimStickShoulder(StickArmPitch, 0.f, SwimStickArmRoll);
-	const FRotator SwimFreeShoulder(SwimTrailArmPitch + Scull, 0.f, SwimTrailArmRoll);
+	const FRotator SwimStickShoulder(StickArmPitch, 0.f, SwimStickArmRoll - TreadScullRoll * 0.55f);
+	const FRotator SwimFreeShoulder(SwimTrailArmPitch + Scull, 0.f, SwimTrailArmRoll + TreadScullRoll);
 	const FRotator SwimStickElbow(SwimStickElbowBend, 0.f, 0.f);
-	const FRotator SwimFreeElbow(SwimTrailElbowBend, 0.f, 0.f);
+	const FRotator SwimFreeElbow(SwimTrailElbowBend + (26.f + 18.f * FMath::Sin(TP * 0.85f)) * TreadWeight, 0.f, 0.f);
 
 	// On the deck the arms counter-swing the legs: each arm with the opposite leg. The swing phase
 	// belongs to the physical arm (WL is the left leg's), so a left-hander's stick arm - the left arm -
@@ -2999,15 +4075,300 @@ void ASnorkelerCharacter::UpdateMeshPose(float DeltaSeconds)
 		}
 	}
 
-	// Base mannequin orientation, then tilt about the actor's right axis. Pivot around the body centre.
-	// Convention: FQuat(RightVector, T) sends the mesh's +Z (head) to (sin T, 0, cos T) in actor space,
-	// so POSITIVE CurrentTilt swings the head toward actor +X (forward) - i.e. the head leads, never the feet.
+	if (FApp::CanEverRender())
+	{
+		const float NowYaw = GetActorRotation().Yaw;
+		const FVector NowLoc = GetActorLocation();
+		const float YawDelta = bTurnStateValid ? FRotator::NormalizeAxis(NowYaw - BodyPrevYaw) : 0.f;
+		const double PosJumpSq = bTurnStateValid ? FVector::DistSquared(NowLoc, BodyPrevLocation) : 0.0;
+		const bool bReset = !bTurnStateValid
+			|| (SnorkelerMovement && SnorkelerMovement->bJustTeleported)
+			|| FMath::Abs(YawDelta) > 45.f
+			|| PosJumpSq > 250.0 * 250.0;
+		BodyPrevYaw = NowYaw;
+		BodyPrevLocation = NowLoc;
+		bTurnStateValid = true;
+
+		if (bReset)
+		{
+			ResetTurnVisualState();
+			bTurnStateValid = true;
+		}
+		else if (bEnableVisualBodyRoll && State != ESwimState::None && (!bFirstPerson || bAiPawn || bReferee))
+		{
+			// Cap filter time step (<= 50 ms) so a single long frame never snaps the turn filters to target.
+			const float FilterDt = FMath::Min(DeltaSeconds, 1.f / 20.f);
+			float RawDrive = 0.f;
+			float EffectiveRate = 0.f;
+			float SpeedFactor = 0.f;
+			if (State != ESwimState::None && DeltaSeconds > UE_KINDA_SMALL_NUMBER)
+			{
+				const float YawRate = YawDelta / DeltaSeconds;
+				VisualYawRate = YawRate;
+				constexpr float DeadZoneDegPerSec = 8.f;
+				const float AbsRate = FMath::Abs(YawRate);
+				EffectiveRate = (AbsRate > DeadZoneDegPerSec)
+					? FMath::Sign(YawRate) * (AbsRate - DeadZoneDegPerSec) : 0.f;
+				float OwnSwimSpeed = 105.f;
+				if (SnorkelerMovement)
+				{
+					OwnSwimSpeed = (State == ESwimState::Surface)
+						? SnorkelerMovement->MaxSurfaceSwimSpeed
+						: SnorkelerMovement->MaxUnderwaterSwimSpeed;
+				}
+				OwnSwimSpeed = FMath::Max(OwnSwimSpeed, 40.f);
+				SpeedFactor = FMath::Clamp(static_cast<float>(GetVelocity().Size()) / OwnSwimSpeed, 0.f, 1.f);
+				RawDrive = FMath::Clamp(EffectiveRate / 110.f, -1.f, 1.f) * SpeedFactor;
+			}
+			constexpr float GapGrace = 0.10f;
+			const float PreviousGap = TurnInputGap;
+			TurnInputGap = RawDrive == 0.f ? FMath::Min(PreviousGap + FilterDt, GapGrace + 1.f / 20.f) : 0.f;
+			if (RawDrive != 0.f) { LastTurnInput = RawDrive; }
+			const bool bHoldGap = RawDrive == 0.f && TurnInputGap <= GapGrace + UE_KINDA_SMALL_NUMBER;
+			const float Input = bHoldGap ? LastTurnInput : RawDrive;
+			const float DriveDt = RawDrive == 0.f ? FMath::Clamp(TurnInputGap - GapGrace, 0.f, FilterDt) : FilterDt;
+			const bool bPreserveTurnDrive = RawDrive == 0.f
+				&& (bHoldGap || TurnReleaseProgress < 1.f || !FMath::IsNearlyZero(CurrentBodyRoll));
+			const float FollowDt = bPreserveTurnDrive ? 0.f : DriveDt;
+			const bool bEntering = FMath::Abs(RawDrive) > FMath::Abs(CurrentTurnDrive)
+				&& (RawDrive * CurrentTurnDrive >= 0.f);
+			const float SmoothRate = bEntering ? 5.5f : 3.2f;
+			if (FollowDt > 0.f)
+			{
+				const float DriveAlpha = 1.f - FMath::Pow(1.f - SmoothRate / 30.f, FollowDt * 30.f);
+				CurrentTurnDrive = FMath::Lerp(CurrentTurnDrive, RawDrive, DriveAlpha);
+			}
+
+			if (FMath::Abs(EffectiveRate) > 0.f && SpeedFactor > 0.1f)
+			{
+				const float StepArc = YawDelta * SpeedFactor;
+				if (CurrentTurnArcDeg * StepArc < 0.f)
+				{
+					SteadyTurnSeconds = 0.f;
+					CurrentTurnArcDeg = FMath::FInterpTo(CurrentTurnArcDeg, 0.f, FilterDt, 5.f) + StepArc;
+				}
+				else
+				{
+					SteadyTurnSeconds = FMath::Min(SteadyTurnSeconds + FilterDt, 2.5f);
+					CurrentTurnArcDeg = FMath::Clamp(CurrentTurnArcDeg + StepArc, -120.f, 120.f);
+				}
+			}
+			else if (!bHoldGap)
+			{
+				SteadyTurnSeconds = 0.f;
+				CurrentTurnArcDeg = FMath::FInterpTo(CurrentTurnArcDeg, 0.f, FollowDt, 4.5f);
+			}
+
+			const bool bAtSurface = State == ESwimState::Surface;
+			const float Flatness = FMath::SmoothStep(15.f, 65.f, FMath::Abs(CurrentTilt));
+			const float ArcScale = FMath::SmoothStep(40.f, 90.f, FMath::Abs(CurrentTurnArcDeg));
+			const float Tightness = FMath::SmoothStep(0.48f, 0.90f, FMath::Abs(CurrentTurnDrive));
+			const float MaxUnderwater = FMath::Clamp(TurnMaxRollUnderwater, 0.f, 70.f);
+			const float MaxRoll = bAtSurface ? FMath::Clamp(TurnMaxRollSurface, 0.f, 20.f)
+				: FMath::Lerp(FMath::Min(30.f, MaxUnderwater), MaxUnderwater, ArcScale * Tightness);
+			const float RollTarget = CurrentTurnDrive * MaxRoll * Flatness;
+			const float CurlTarget = CurrentTurnDrive * Flatness * (bAtSurface ? 5.f : FMath::Lerp(6.f, 15.f, ArcScale));
+			const float HipTarget = FMath::Clamp(CurrentEffectiveRoll * 0.65f, -25.f, 25.f);
+			const float PreviousTrail = CurrentLegTurnDrive;
+			const bool bLegEntering = FMath::Abs(CurrentTurnDrive) > FMath::Abs(CurrentLegTurnDrive)
+				&& (CurrentTurnDrive * CurrentLegTurnDrive >= 0.f);
+			CurrentLegTurnDrive = FMath::FInterpTo(CurrentLegTurnDrive, CurrentTurnDrive, FollowDt, bLegEntering ? 4.5f : 7.0f);
+			const bool bHoldSignalPose = bReferee && (IsSignalling() || SignalBlend > 0.01f);
+			const float SurfaceMask = bAtSurface ? 0.28f : 1.f;
+			const float KeepTuck = 1.f - FMath::SmoothStep(1.5f, 2.2f, SteadyTurnSeconds);
+			const float RawLegTuck = FMath::SmoothStep(0.28f, 0.80f, FMath::Abs(CurrentLegTurnDrive))
+				* ArcScale * Flatness * SurfaceMask * KeepTuck * (bAtSurface ? 1.f : 0.82f);
+			const float TuckTarget = Input * CurrentLegTurnDrive > 0.f ? RawLegTuck : 0.f;
+			if (TurnReleaseProgress < 1.f && Input * ReleaseRoll > 0.f)
+			{
+				TurnReleaseProgress = 1.f;
+				TurnRecoveryTime = 0.f;
+				CurrentBodyRoll = CurrentEffectiveRoll;
+				CurrentHipRoll = CurrentEffectiveHipRoll;
+				CurrentTurnCurl = CurrentEffectiveCurl;
+			}
+			if (TurnReleaseProgress >= 1.f && FMath::Abs(CurrentBodyRoll) > UE_KINDA_SMALL_NUMBER
+				&& (Input * CurrentBodyRoll < 0.f || (!bHoldGap && Input == 0.f)))
+			{
+				TurnReleaseProgress = 0.f;
+				TurnReleaseSpeed = 0.f;
+				ReleaseRoll = CurrentEffectiveRoll;
+				ReleaseHipRoll = CurrentEffectiveHipRoll;
+				ReleaseCurl = CurrentEffectiveCurl;
+				ReleaseTuck = CurrentLegTuck;
+				ReleaseTrail = PreviousTrail;
+			}
+			const bool bReleaseStep = TurnReleaseProgress < 1.f;
+			bTurnPoseDecaying = bReleaseStep;
+			if (bReleaseStep)
+			{
+				// Normalized travel: 100 ms acceleration, 300 ms cruise, 100 ms braking.
+				// On a reversal, carry the velocity through flat instead of braking there.
+				constexpr float CruiseSpeed = TurnRollSpeed / 70.f;
+				constexpr float Accel = CruiseSpeed / TurnRampSeconds;
+				const bool bReverse = Input * ReleaseRoll < 0.f || (Input != 0.f && FMath::IsNearlyZero(ReleaseRoll));
+				const float Dt = Input == 0.f ? DriveDt : FilterDt;
+				const float Remaining = 1.f - TurnReleaseProgress;
+				const float HalfStep = 0.5f * Accel * Dt;
+				const float BrakeSpeed = FMath::Sqrt(FMath::Max(0.f, HalfStep * HalfStep
+					+ Accel * (2.f * Remaining - Dt * TurnReleaseSpeed))) - HalfStep;
+				const float NextSpeed = FMath::FInterpConstantTo(TurnReleaseSpeed,
+					bReverse ? CruiseSpeed : FMath::Clamp(BrakeSpeed, 0.f, CruiseSpeed), Dt, Accel);
+				TurnReleaseProgress += 0.5f * (TurnReleaseSpeed + NextSpeed) * Dt;
+				TurnReleaseSpeed = NextSpeed;
+				if (TurnReleaseProgress >= 1.f - UE_KINDA_SMALL_NUMBER || FMath::IsNearlyZero(ReleaseRoll))
+				{
+					const float Carry = bReverse && Input * RollTarget > 0.f
+						? FMath::Min(FMath::Max(0.f, TurnReleaseProgress - 1.f) * FMath::Abs(ReleaseRoll), FMath::Abs(RollTarget)) : 0.f;
+					TurnReleaseProgress = 1.f;
+					TurnRecoveryTime = TurnRampSeconds;
+					CurrentBodyRoll = FMath::Sign(Input) * Carry;
+					if (Input == 0.f)
+					{
+						CurrentTurnDrive = 0.f;
+						CurrentTurnArcDeg = 0.f;
+						CurrentLegTurnDrive = 0.f;
+					}
+				}
+				TurnReleaseWeight = 1.f - TurnReleaseProgress;
+				if (TurnReleaseWeight > 0.f) { CurrentBodyRoll = ReleaseRoll * TurnReleaseWeight; }
+				CurrentHipRoll = ReleaseHipRoll * TurnReleaseWeight;
+				CurrentTurnCurl = ReleaseCurl * TurnReleaseWeight;
+				CurrentLegTuck = ReleaseTuck * TurnReleaseWeight;
+			}
+			else if (!bHoldGap)
+			{
+				TurnReleaseWeight = 0.f;
+				const bool bActiveTurn = Input * CurrentTurnDrive > 0.f;
+				const float PreviousRecovery = TurnRecoveryTime;
+				TurnRecoveryTime = FMath::Min(TurnRecoveryTime + FilterDt, TurnRampSeconds);
+				const float Recovery = (PreviousRecovery + TurnRecoveryTime) / (2.f * TurnRampSeconds);
+				const float PreviousRoll = CurrentBodyRoll;
+				CurrentBodyRoll = FMath::FInterpConstantTo(CurrentBodyRoll, bActiveTurn ? RollTarget : 0.f, FilterDt, TurnRollSpeed * Recovery);
+				CurrentTurnCurl = FMath::Lerp(CurrentTurnCurl, bActiveTurn ? CurlTarget : 0.f, 1.f - FMath::Exp(-7.f * FilterDt));
+				const bool bHipEntering = FMath::Abs(HipTarget) > FMath::Abs(CurrentHipRoll) && HipTarget * CurrentHipRoll >= 0.f;
+				CurrentHipRoll = FMath::FInterpTo(CurrentHipRoll, HipTarget, FilterDt, bHipEntering ? 3.5f : 6.f);
+				bTurnPoseDecaying = FMath::Abs(CurrentBodyRoll) < FMath::Abs(PreviousRoll);
+				CurrentLegTuck = FMath::Lerp(CurrentLegTuck, TuckTarget,
+					1.f - FMath::Exp(-FilterDt * (TuckTarget > CurrentLegTuck ? 8.5f : 5.f)));
+			}
+			const float ArmDrive = bReleaseStep ? 0.f : FMath::SmoothStep(0.05f, 0.65f, FMath::Abs(Input));
+			const float ArmTarget = FMath::SmoothStep(0.f, 1.f, ArmDrive) * Flatness * (bAtSurface ? 0.55f : 1.f);
+			// Invert smoothstep so the phase filter still eases at both ends and reaches the exact amplitude.
+			const float ArmPhaseTarget = 0.5f - FMath::Sin(FMath::Asin(1.f - 2.f * ArmTarget) / 3.f);
+			FreeArmSweepPhase = FMath::FInterpConstantTo(FreeArmSweepPhase, ArmPhaseTarget, FilterDt, 1.f / 0.36f);
+			CurrentFreeArmSweep = FMath::SmoothStep(0.f, 1.f, FreeArmSweepPhase);
+			if (bHoldSignalPose)
+			{
+				CurrentLegTuck = 0.f;
+				CurrentFreeArmSweep = 0.f;
+				FreeArmSweepPhase = 0.f;
+				CurrentLegFloorLiftL = CurrentLegFloorLiftR = 0.f;
+				CurrentLegSurfaceDropL = CurrentLegSurfaceDropR = 0.f;
+				CurrentLegExtraSepDeg = 0.f;
+			}
+		}
+		else
+		{
+			ResetTurnVisualState();
+			bTurnStateValid = true;
+		}
+	}
+
+	// Base mannequin orientation, then tilt about the actor's right axis (gameplay-invariant).
 	const FQuat Base = FRotator(0.f, -90.f, 0.f).Quaternion();
 	const FQuat Tilt(FVector::RightVector, FMath::DegreesToRadians(CurrentTilt));
 	const FQuat Final = Tilt * Base;
 	const FVector Centre = Tilt.RotateVector(FVector(0.f, 0.f, MeshHalfHeight));
 	GetMesh()->SetRelativeRotation(Final);
 	GetMesh()->SetRelativeLocation(-Centre);
+}
+
+void ASnorkelerCharacter::ResetTurnVisualState()
+{
+	CurrentTurnDrive = 0.f;
+	CurrentBodyRoll = 0.f;
+	CurrentEffectiveRoll = 0.f;
+	CurrentEffectiveHipRoll = 0.f;
+	CurrentHipRoll = 0.f;
+	CurrentLegTurnDrive = 0.f;
+	CurrentLegTuck = 0.f;
+	CurrentLegFloorLiftL = 0.f;
+	CurrentLegFloorLiftR = 0.f;
+	CurrentLegSurfaceDropL = 0.f;
+	CurrentLegSurfaceDropR = 0.f;
+	CurrentLegExtraSepDeg = 0.f;
+	CurrentTurnArcDeg = 0.f;
+	CurrentTurnCurl = 0.f;
+	CurrentEffectiveCurl = 0.f;
+	CurrentFreeArmSweep = 0.f;
+	FreeArmSweepPhase = 0.f;
+	FreeArmAvoidance = 0.f;
+	UpperFloorTurnScale = 1.f;
+	TurnGirdleOffset = FVector::ZeroVector;
+	VisualYawRate = 0.f;
+	LastTurnInput = 0.f;
+	TurnInputGap = 0.f;
+	TurnRecoveryTime = TurnRampSeconds;
+	TurnReleaseProgress = 1.f;
+	TurnReleaseSpeed = 0.f;
+	TurnReleaseWeight = 0.f;
+	bTurnPoseDecaying = false;
+	SteadyTurnSeconds = 0.f;
+	LastTurnShoulderShiftCm = 0.f;
+	LastTurnGirdleShiftCm = 0.f;
+	LastUnsupportedTurnRoll = 0.f;
+	bLastTurnRollCutByReach = false;
+	bLastTurnRollCutByHeadKit = false;
+	bLastTurnRollCutByFloor = false;
+	bTurnStateValid = false;
+}
+
+void ASnorkelerCharacter::UpdateSkinWetness(float DeltaSeconds)
+{
+	if (!FApp::CanEverRender()) { return; }
+	const ESwimState State = GetSwimState();
+	if (State == ESwimState::Underwater)
+	{
+		bHasBeenInWater = true;
+		// Submerged skin should look soft, not glossy.
+		SkinWetness = FMath::FInterpTo(SkinWetness, 0.f, DeltaSeconds, 8.f);
+	}
+	else if (State == ESwimState::Surface)
+	{
+		bHasBeenInWater = true;
+		// Above-water shoulders/head of a swimmer in the pool glisten.
+		SkinWetness = FMath::FInterpTo(SkinWetness, 0.85f, DeltaSeconds, 4.f);
+	}
+	else
+	{
+		// On deck: trigger wet gloss ONCE on exiting the water, then dry monotonically to 0.
+		if (bHasBeenInWater)
+		{
+			if (PrevWetSwimState != ESwimState::None) { SkinWetness = 0.95f; }
+			SkinWetness = FMath::FInterpConstantTo(SkinWetness, 0.f, DeltaSeconds, 1.f / 35.f);
+		}
+		else
+		{
+			SkinWetness = 0.f;
+		}
+	}
+	PrevWetSwimState = State;
+
+	if (FMath::Abs(SkinWetness - LastPushedSkinWetness) > 0.01f)
+	{
+		LastPushedSkinWetness = SkinWetness;
+		auto PushWet = [this](UProceduralMeshComponent* Comp)
+		{
+			if (!Comp) { return; }
+			if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Comp->GetMaterial(0)))
+			{
+				MID->SetScalarParameterValue(TEXT("Wetness"), SkinWetness);
+			}
+		};
+		PushWet(SkinnedBody);
+		PushWet(HeadSkin);
+	}
 }
 
 void ASnorkelerCharacter::SetAmbienceMuted(bool bMuted)

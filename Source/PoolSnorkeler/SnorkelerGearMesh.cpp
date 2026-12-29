@@ -246,52 +246,88 @@ UStaticMesh* SnorkelerGearMesh::GetFinPocket()
 	return Cached = W.Finish(TEXT("SM_SnorkelerFinPocket"));
 }
 
+namespace
+{
+	UStaticMesh* SnkBuildFinBladeSlice(int32 S0, int32 S1, const FVector& Origin, const TCHAR* MeshName,
+		bool bCapRoot = true, bool bCapTip = true, float RootOverlapCm = 0.f)
+	{
+		TArray<TArray<FVector>> Sections;
+		for (int32 s = S0; s <= S1; ++s)
+		{
+			const float X = SnkBladeX[s] - ((s == S0) ? RootOverlapCm : 0.f);
+			const float U = FMath::Clamp((X - 14.f) / 62.f, 0.f, 1.f);
+			const float W = SnkBladeHalfW[s] * ((s == S0 && RootOverlapCm > 0.f) ? 0.992f : 1.f);
+			const float HalfT = FMath::Lerp(0.30f, 0.09f, U) * ((s == S0 && RootOverlapCm > 0.f) ? 0.95f : 1.f);
+			const float Rail = FMath::Max(HalfT, FMath::Lerp(0.55f, 0.10f, FMath::Clamp(U / 0.8f, 0.f, 1.f)));
+			const float RailW = FMath::Min(0.9f, W * 0.2f);
+			const float Z = SnkBladeZ(X);
+			const float Yv[] = { -W, -W + RailW, -W + 2.f * RailW, W - 2.f * RailW, W - RailW, W,
+			                      W - RailW, W - 2.f * RailW, -W + 2.f * RailW, -W + RailW };
+			const float Zv[] = { 0.f, Rail, HalfT, HalfT, Rail, 0.f, -Rail, -HalfT, -HalfT, -Rail };
+			TArray<FVector>& Sec = Sections.AddDefaulted_GetRef();
+			for (int32 k = 0; k < 10; ++k) { Sec.Add(FVector(X, Yv[k], Z + Zv[k]) - Origin); }
+		}
+		FSnkGearWriter Wr(TEXT("Blade"));
+		const int32 Count = Sections.Num();
+		for (int32 s = 0; s + 1 < Count; ++s)
+		{
+			const int32 gs = S0 + s;
+			const FVector Mid = (FVector(SnkBladeX[gs], 0.f, SnkBladeZ(SnkBladeX[gs]))
+				+ FVector(SnkBladeX[gs + 1], 0.f, SnkBladeZ(SnkBladeX[gs + 1]))) * 0.5 - Origin;
+			for (int32 k = 0; k < 10; ++k)
+			{
+				const int32 k1 = (k + 1) % 10;
+				const FVector A = Sections[s][k], B = Sections[s + 1][k], C = Sections[s + 1][k1], D = Sections[s][k1];
+				const FVector Facing = (A + B + C + D) * 0.25 - Mid;
+				Wr.FlatQuad(A, B, C, D, FVector(0.0, Facing.Y, Facing.Z * 6.0), 1.f / 80.f);
+			}
+		}
+		if (bCapRoot)
+		{
+			const TArray<FVector>& Sec = Sections[0];
+			for (int32 k = 1; k + 1 < 10; ++k) { Wr.FlatQuad(Sec[0], Sec[k], Sec[k + 1], Sec[k + 1], FVector(-1.0, 0.0, 0.0), 1.f / 80.f); }
+		}
+		if (bCapTip)
+		{
+			const TArray<FVector>& Sec = Sections.Last();
+			for (int32 k = 1; k + 1 < 10; ++k) { Wr.FlatQuad(Sec[0], Sec[k], Sec[k + 1], Sec[k + 1], FVector(1.0, 0.0, 0.0), 1.f / 80.f); }
+		}
+		return Wr.Finish(MeshName);
+	}
+}
+
 UStaticMesh* SnorkelerGearMesh::GetFinBlade()
 {
 	static UStaticMesh* Cached = nullptr;
 	if (Cached && IsValid(Cached)) { return Cached; }
 	if (!FApp::CanEverRender()) { return nullptr; }
+	return Cached = SnkBuildFinBladeSlice(0, UE_ARRAY_COUNT(SnkBladeX) - 1, FVector::ZeroVector, TEXT("SM_SnorkelerFinBlade"));
+}
 
-	// Cross-section (Y, Z about the centre line), closed: flat faces between rails that stand proud of
-	// the plate at both edges. Rails and thickness fade toward the tip, where a blade is thinnest.
-	const int32 NS = UE_ARRAY_COUNT(SnkBladeX);
-	TArray<TArray<FVector>> Sections;
-	for (int32 s = 0; s < NS; ++s)
-	{
-		const float X = SnkBladeX[s];
-		const float U = FMath::Clamp((X - 14.f) / 62.f, 0.f, 1.f);
-		const float W = SnkBladeHalfW[s];
-		const float HalfT = FMath::Lerp(0.30f, 0.09f, U);
-		const float Rail = FMath::Max(HalfT, FMath::Lerp(0.55f, 0.10f, FMath::Clamp(U / 0.8f, 0.f, 1.f)));
-		const float RailW = FMath::Min(0.9f, W * 0.2f);
-		const float Z = SnkBladeZ(X);
-		const float Yv[] = { -W, -W + RailW, -W + 2.f * RailW, W - 2.f * RailW, W - RailW, W,
-		                      W - RailW, W - 2.f * RailW, -W + 2.f * RailW, -W + RailW };
-		const float Zv[] = { 0.f, Rail, HalfT, HalfT, Rail, 0.f, -Rail, -HalfT, -HalfT, -Rail };
-		TArray<FVector>& Sec = Sections.AddDefaulted_GetRef();
-		for (int32 k = 0; k < 10; ++k) { Sec.Add(FVector(X, Yv[k], Z + Zv[k])); }
-	}
-	FSnkGearWriter Wr(TEXT("Blade"));
-	for (int32 s = 0; s + 1 < NS; ++s)
-	{
-		const FVector Mid = (FVector(SnkBladeX[s], 0.f, SnkBladeZ(SnkBladeX[s])) + FVector(SnkBladeX[s + 1], 0.f, SnkBladeZ(SnkBladeX[s + 1]))) * 0.5;
-		for (int32 k = 0; k < 10; ++k)
-		{
-			const int32 k1 = (k + 1) % 10;
-			const FVector A = Sections[s][k], B = Sections[s + 1][k], C = Sections[s + 1][k1], D = Sections[s][k1];
-			// Facing: away from the centre line, measured in the section plane.
-			const FVector Facing = (A + B + C + D) * 0.25 - Mid;
-			Wr.FlatQuad(A, B, C, D, FVector(0.0, Facing.Y, Facing.Z * 6.0), 1.f / 80.f);
-		}
-	}
-	// End caps: the root is inside the pocket; the tip is the thin rounded end.
-	for (const bool bTip : { false, true })
-	{
-		const TArray<FVector>& Sec = bTip ? Sections.Last() : Sections[0];
-		const FVector Facing(bTip ? 1.0 : -1.0, 0.0, 0.0);
-		for (int32 k = 1; k + 1 < 10; ++k) { Wr.FlatQuad(Sec[0], Sec[k], Sec[k + 1], Sec[k + 1], Facing, 1.f / 80.f); }
-	}
-	return Cached = Wr.Finish(TEXT("SM_SnorkelerFinBlade"));
+FVector SnorkelerGearMesh::GetFinBladeProximalHinge()
+{
+	return FVector(18.f, 0.f, SnkBladeZ(18.f));
+}
+
+FVector SnorkelerGearMesh::GetFinBladeDistalHinge()
+{
+	return FVector(44.f - 18.f, 0.f, SnkBladeZ(44.f) - SnkBladeZ(18.f));
+}
+
+UStaticMesh* SnorkelerGearMesh::GetFinBladeProximal()
+{
+	static UStaticMesh* Cached = nullptr;
+	if (Cached && IsValid(Cached)) { return Cached; }
+	if (!FApp::CanEverRender()) { return nullptr; }
+	return Cached = SnkBuildFinBladeSlice(0, 5, GetFinBladeProximalHinge(), TEXT("SM_SnorkelerFinBladeProx"), true, false, 0.f);
+}
+
+UStaticMesh* SnorkelerGearMesh::GetFinBladeDistal()
+{
+	static UStaticMesh* Cached = nullptr;
+	if (Cached && IsValid(Cached)) { return Cached; }
+	if (!FApp::CanEverRender()) { return nullptr; }
+	return Cached = SnkBuildFinBladeSlice(5, UE_ARRAY_COUNT(SnkBladeX) - 1, FVector(44.f, 0.f, SnkBladeZ(44.f)), TEXT("SM_SnorkelerFinBladeDist"), false, true, 1.4f);
 }
 
 namespace
@@ -312,23 +348,37 @@ namespace
 		// Points at even angles round the middle, not SnkSuperEllipse's: those thin out at the nose.
 		constexpr float Power = 3.4f;
 		const float DirY = FMath::Cos(T), DirZ = FMath::Sin(T);
-		const float R = FMath::Pow(FMath::Pow(FMath::Abs(DirY) / 7.8f, Power) + FMath::Pow(FMath::Abs(DirZ) / (bTop ? 4.1f : 3.4f), Power), -1.f / Power);
+		const float R = FMath::Pow(FMath::Pow(FMath::Abs(DirY) / 7.8f, Power) + FMath::Pow(FMath::Abs(DirZ) / (bTop ? 4.4f : 3.4f), Power), -1.f / Power);
 		FVector2D Q(DirY * R, DirZ * R);
 		if (!bTop)
 		{
-			// nose pocket: the lower edge dips ~2.3 cm in the middle
-			Q.Y -= 2.3f * FMath::Exp(-FMath::Square(Q.X / 2.4f));
+			// Smooth rounded nose pocket: lower edge dips ~2.15 cm in the middle with a broad Gaussian bell.
+			Q.Y -= 2.15f * FMath::Exp(-FMath::Square(Q.X / 2.95f));
 		}
 		return FVector2D(Q.X * Scale, SnkMaskCentreZ + Q.Y * Scale);
 	}
 
-	/** Where the skirt meets the face (wraps back toward the ears) and where the front sits (a slight curve). */
-	float SnkMaskBackX(float Y)  { return 8.2f - 4.6f * FMath::Square(Y / 7.8f); }
-	float SnkMaskFrontX(float Y) { return 12.5f - 1.4f * FMath::Square(Y / 7.8f); }
+	/** Low-volume skirt seated cleanly into the face and sleek front bezel with a smooth rounded nose pocket. */
+	float SnkMaskBackX(float Y)  { return 6.2f - 4.7f * FMath::Square(Y / 7.8f); }
+	float SnkMaskFrontX(float Y) { return 11.15f - 2.05f * FMath::Square(Y / 7.8f); }
+	float SnkMaskNoseBump(float Y, float Z)
+	{
+		const float Lat = FMath::Exp(-FMath::Square(Y / 2.95f));
+		const float Vert = 1.f - FMath::SmoothStep(-2.4f, 0.8f, Z);
+		return 0.85f * Lat * Vert;
+	}
+	float SnkMaskSurfaceX(float Y, float Z) { return SnkMaskFrontX(Y) + SnkMaskNoseBump(Y, Z); }
+	FVector SnkMaskSurfaceNormal(float Y, float Z)
+	{
+		constexpr float E = 0.15f;
+		const float dXdY = (SnkMaskSurfaceX(Y + E, Z) - SnkMaskSurfaceX(Y - E, Z)) / (2.f * E);
+		const float dXdZ = (SnkMaskSurfaceX(Y, Z + E) - SnkMaskSurfaceX(Y, Z - E)) / (2.f * E);
+		return FVector(1.0, -dXdY, -dXdZ).GetSafeNormal();
+	}
 
 	/** Lens outline: one lobe each side of the nose bridge. The point of it in the direction (DirY, DirZ)
 	    from the lens's middle. Side = -1 / +1. */
-	FVector2D SnkLensMiddle(float Side) { return FVector2D(Side * 3.85f, SnkMaskCentreZ + 0.75f); }
+	FVector2D SnkLensMiddle(float Side) { return FVector2D(Side * 3.85f, SnkMaskCentreZ + 0.70f); }
 	FVector2D SnkLensOutline(float Side, float DirY, float DirZ)
 	{
 		constexpr float Power = 3.2f;
@@ -338,7 +388,7 @@ namespace
 		return FVector2D(Middle.X + DirY * R, Middle.Y + DirZ * R);
 	}
 
-	FVector SnkMaskFrontNormal(float Y) { return FVector(1.0, 2.0 * 1.4 * Y / (7.8 * 7.8), 0.0).GetSafeNormal(); }
+	FVector SnkMaskFrontNormal(float Y) { return FVector(1.0, 2.0 * 2.05 * Y / (7.8 * 7.8), 0.0).GetSafeNormal(); }
 }
 
 UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
@@ -347,9 +397,9 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 	if (Cached && IsValid(Cached)) { return Cached; }
 	if (!FApp::CanEverRender()) { return nullptr; }
 
-	// Skirt rings from the face (D 0, flared) to the front bezel (D 1).
+	// Low-volume skirt rings hugging the face (D 0) to the sleek front bezel (D 1).
 	const float Depths[] = { 0.f, 0.35f, 0.75f, 1.f };
-	const float Scales[] = { 1.07f, 1.04f, 1.0f, 0.975f };
+	const float Scales[] = { 1.00f, 1.00f, 0.99f, 0.97f };
 	TArray<TArray<FVector>> Rings;
 	TArray<FVector> Inside;
 	for (int32 i = 0; i < UE_ARRAY_COUNT(Depths); ++i)
@@ -358,9 +408,13 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 		for (int32 j = 0; j < SnkMaskNP; ++j)
 		{
 			const FVector2D Q = SnkMaskOutline(j, Scales[i]);
-			Ring.Add(FVector(FMath::Lerp(SnkMaskBackX(Q.X), SnkMaskFrontX(Q.X), Depths[i]), Q.X, Q.Y));
+			const float FrontX = SnkMaskSurfaceX(Q.X, Q.Y);
+			const float Brow = FMath::SmoothStep(2.6f, 4.8f, static_cast<float>(Q.Y));
+			// The upper seal turns inward under the cap rather than running tangent to its brow.
+			const float Depth = FMath::Lerp(Depths[i], FMath::Square(Depths[i]), Brow);
+			Ring.Add(FVector(FMath::Lerp(SnkMaskBackX(Q.X), FrontX, Depth), Q.X, Q.Y));
 		}
-		Inside.Add(FVector(FMath::Lerp(SnkMaskBackX(0.f), SnkMaskFrontX(0.f), Depths[i]) - 3.0f, 0.f, SnkMaskCentreZ));
+		Inside.Add(FVector(FMath::Lerp(SnkMaskBackX(0.f), SnkMaskFrontX(0.f), Depths[i]) - 2.6f, 0.f, SnkMaskCentreZ));
 	}
 	FSnkGearWriter W(TEXT("Frame"));
 	// Open at the face (it is pressed into the skin there), closed across the front by the bezel.
@@ -370,7 +424,7 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 	// pairing every point with the outline point in the same direction from the lens's middle.
 	const TArray<FVector>& Front = Rings.Last();
 	const FVector Facing(1.0, 0.0, 0.0);
-	constexpr float RimDepth = 0.55f;
+	constexpr float RimDepth = 0.45f;
 	constexpr int32 BridgeSteps = 10;
 	for (const float Side : { -1.f, 1.f })
 	{
@@ -383,7 +437,12 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 		}
 		const FVector Top = Outer.Last();
 		const FVector Bottom = Outer[0];
-		for (int32 Step = 1; Step < BridgeSteps; ++Step) { Outer.Add(FMath::Lerp(Top, Bottom, static_cast<float>(Step) / BridgeSteps)); }
+		for (int32 Step = 1; Step < BridgeSteps; ++Step)
+		{
+			FVector BP = FMath::Lerp(Top, Bottom, static_cast<float>(Step) / BridgeSteps);
+			BP.X = SnkMaskSurfaceX(BP.Y, BP.Z);
+			Outer.Add(BP);
+		}
 		const FVector2D Middle = SnkLensMiddle(Side);
 		const int32 Num = Outer.Num();
 		for (int32 Index = 0; Index < Num; ++Index)
@@ -393,12 +452,19 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 			const FVector2D L0 = SnkLensOutline(Side, P0.Y - Middle.X, P0.Z - Middle.Y);
 			const FVector2D L1 = SnkLensOutline(Side, P1.Y - Middle.X, P1.Z - Middle.Y);
 			const FVector Q0(SnkMaskFrontX(L0.X), L0.X, L0.Y), Q1(SnkMaskFrontX(L1.X), L1.X, L1.Y);
-			const FVertexInstanceID A = W.Vertex(P0, SnkMaskFrontNormal(P0.Y), FVector2D(0, 0));
-			const FVertexInstanceID B = W.Vertex(P1, SnkMaskFrontNormal(P1.Y), FVector2D(1, 0));
-			const FVertexInstanceID C = W.Vertex(Q1, SnkMaskFrontNormal(Q1.Y), FVector2D(1, 1));
-			const FVertexInstanceID D = W.Vertex(Q0, SnkMaskFrontNormal(Q0.Y), FVector2D(0, 1));
-			W.Tri(A, B, C, P0, P1, Q1, Facing);
-			W.Tri(A, C, D, P0, Q1, Q0, Facing);
+			// Mid-bezel ring sampled on SnkMaskSurfaceX eliminates the diagonal V-crease across the nose pocket.
+			FVector M0 = (P0 + Q0) * 0.5; M0.X = SnkMaskSurfaceX(M0.Y, M0.Z);
+			FVector M1 = (P1 + Q1) * 0.5; M1.X = SnkMaskSurfaceX(M1.Y, M1.Z);
+			const FVertexInstanceID A  = W.Vertex(P0, SnkMaskSurfaceNormal(P0.Y, P0.Z), FVector2D(0, 0));
+			const FVertexInstanceID B  = W.Vertex(P1, SnkMaskSurfaceNormal(P1.Y, P1.Z), FVector2D(1, 0));
+			const FVertexInstanceID MA = W.Vertex(M0, SnkMaskSurfaceNormal(M0.Y, M0.Z), FVector2D(0, 0.5));
+			const FVertexInstanceID MB = W.Vertex(M1, SnkMaskSurfaceNormal(M1.Y, M1.Z), FVector2D(1, 0.5));
+			const FVertexInstanceID C  = W.Vertex(Q1, SnkMaskFrontNormal(Q1.Y), FVector2D(1, 1));
+			const FVertexInstanceID D  = W.Vertex(Q0, SnkMaskFrontNormal(Q0.Y), FVector2D(0, 1));
+			W.Tri(A,  B,  MB, P0, P1, M1, Facing);
+			W.Tri(A,  MB, MA, P0, M1, M0, Facing);
+			W.Tri(MA, MB, C,  M0, M1, Q1, Facing);
+			W.Tri(MA, C,  D,  M0, Q1, Q0, Facing);
 			// The opening's edge, going in.
 			const FVector In(RimDepth, 0.0, 0.0);
 			W.FlatQuad(Q0, Q1, Q1 - In, Q0 - In, FVector(0.0, Middle.X - Q0.Y, Middle.Y - Q0.Z), 1.f / 16.f);
@@ -407,9 +473,9 @@ UStaticMesh* SnorkelerGearMesh::GetMaskFrame()
 	// The inside of the skirt, seen through the glass.
 	for (int32 j = 0; j < SnkMaskNP; ++j)
 	{
-		const FVector2D F0 = SnkMaskOutline(j, 0.96f), F1 = SnkMaskOutline((j + 1) % SnkMaskNP, 0.96f);
-		const FVector2D B0 = SnkMaskOutline(j, 1.02f), B1 = SnkMaskOutline((j + 1) % SnkMaskNP, 1.02f);
-		W.FlatQuad(FVector(SnkMaskFrontX(F0.X) - 0.1f, F0.X, F0.Y), FVector(SnkMaskFrontX(F1.X) - 0.1f, F1.X, F1.Y),
+		const FVector2D F0 = SnkMaskOutline(j, 0.95f), F1 = SnkMaskOutline((j + 1) % SnkMaskNP, 0.95f);
+		const FVector2D B0 = SnkMaskOutline(j, 1.01f), B1 = SnkMaskOutline((j + 1) % SnkMaskNP, 1.01f);
+		W.FlatQuad(FVector(SnkMaskSurfaceX(F0.X, F0.Y) - 0.1f, F0.X, F0.Y), FVector(SnkMaskSurfaceX(F1.X, F1.Y) - 0.1f, F1.X, F1.Y),
 			FVector(SnkMaskBackX(B1.X), B1.X, B1.Y), FVector(SnkMaskBackX(B0.X), B0.X, B0.Y),
 			FVector(0.0, -F0.X, SnkMaskCentreZ - F0.Y), 1.f / 16.f);
 	}
@@ -462,7 +528,8 @@ namespace
 	{
 		const float A = FMath::Abs(Around) * 180.f / UE_PI;
 		auto Ease = [A](float From, float To) { const float T = FMath::Clamp((A - From) / (To - From), 0.f, 1.f); return T * T * (3.f - 2.f * T); };
-		return FMath::Lerp(FMath::Lerp(4.7f, -1.8f, Ease(48.f, 84.f)), -4.6f, Ease(100.f, 140.f));
+		const float Brow = FMath::Lerp(4.42f, 3.55f, Ease(36.f, 58.f));
+		return FMath::Lerp(FMath::Lerp(Brow, -1.8f, Ease(58.f, 82.f)), -4.6f, Ease(100.f, 140.f));
 	}
 
 	FVector SnkCapPoint(float Around, float Z, float Out)
@@ -479,7 +546,7 @@ UStaticMesh* SnorkelerGearMesh::GetCap()
 	if (Cached && IsValid(Cached)) { return Cached; }
 	if (!FApp::CanEverRender()) { return nullptr; }
 
-	constexpr int32 Around = 28;
+	constexpr int32 Around = 44;
 	constexpr int32 Steps = 8;
 	FSnkGearWriter W(TEXT("Cap"));
 	auto Normal = [](const FVector& P)
@@ -561,21 +628,21 @@ UStaticMesh* SnorkelerGearMesh::GetSnorkelBend()
 	if (Cached && IsValid(Cached)) { return Cached; }
 	if (!FApp::CanEverRender()) { return nullptr; }
 
-	// Mouthpiece between the lips, then a J round the cheek up into the straight tube (X 4, Y -11.5).
+	// Slimmer mouthpiece seated directly between the lips (Z ~-6.1), curving cleanly round the cheek.
 	struct FSnkBendPoint { FVector P; float Wide, Tall; };
 	const FSnkBendPoint Path[] =
 	{
-		{ FVector(7.6, 0.0, -7.35),   1.75f, 0.42f },
-		{ FVector(9.05, 0.0, -7.4),   1.70f, 0.50f },
-		{ FVector(9.4, 0.0, -7.42),   1.95f, 0.95f },
-		{ FVector(10.2, -0.3, -7.5),  1.45f, 1.05f },
-		{ FVector(11.0, -1.5, -7.6),  1.25f, 1.20f },
-		{ FVector(11.1, -3.8, -7.6),  1.30f, 1.30f },
-		{ FVector(10.2, -6.6, -7.2),  1.33f, 1.33f },
-		{ FVector(8.2, -9.3, -6.0),   1.35f, 1.35f },
-		{ FVector(5.9, -11.0, -4.0),  1.35f, 1.35f },
-		{ FVector(4.5, -11.5, -1.4),  1.33f, 1.33f },
-		{ FVector(4.0, -11.5, 1.0),   1.25f, 1.25f },
+		{ FVector(7.4, 0.0, -6.05),   1.35f, 0.34f },
+		{ FVector(8.8, 0.0, -6.05),   1.30f, 0.42f },
+		{ FVector(9.3, 0.0, -6.10),   1.40f, 0.68f },
+		{ FVector(10.0, -0.5, -6.25), 1.08f, 0.80f },
+		{ FVector(10.6, -1.8, -6.45), 0.96f, 0.92f },
+		{ FVector(10.6, -4.0, -6.45), 0.98f, 0.98f },
+		{ FVector(9.6, -6.8, -6.05),  1.00f, 1.00f },
+		{ FVector(7.7, -9.2, -4.90),  1.00f, 1.00f },
+		{ FVector(5.6, -10.8, -3.10), 1.00f, 1.00f },
+		{ FVector(4.4, -11.4, -0.90), 0.98f, 0.98f },
+		{ FVector(4.0, -11.5, 1.20),  0.96f, 0.96f },
 	};
 	constexpr int32 Num = UE_ARRAY_COUNT(Path);
 	constexpr int32 Around = 12;

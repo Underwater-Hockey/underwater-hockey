@@ -1,4 +1,5 @@
 #include "SnorkelerMovementComponent.h"
+#include "SnorkelerCharacter.h"
 #include "GameFramework/Character.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -138,6 +139,7 @@ void USnorkelerMovementComponent::ResetToSurfaceAt(const FVector& NewLocation)
 	}
 
 	bJustTeleported = true;
+	if (ASnorkelerCharacter* Snk = Cast<ASnorkelerCharacter>(CharacterOwner)) { Snk->ResetTurnVisualState(); }
 	SetMovementMode(MOVE_Custom, CMOVE_Surface);
 }
 
@@ -166,6 +168,7 @@ void USnorkelerMovementComponent::ResetToBottomAt(const FVector& NewLocation)
 	}
 
 	bJustTeleported = true;
+	if (ASnorkelerCharacter* Snk = Cast<ASnorkelerCharacter>(CharacterOwner)) { Snk->ResetTurnVisualState(); }
 	SetMovementMode(MOVE_Custom, CMOVE_Underwater);
 }
 

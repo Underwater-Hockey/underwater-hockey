@@ -85,6 +85,18 @@ void ASnorkelerGameMode::BeginPlay()
 	}
 	// ==== end referees' table =========================================================================
 
+	if (FApp::CanEverRender())
+	{
+		UWorld* const VfxWorld = GetWorld();
+		UClass* const VfxClass = FindObject<UClass>(nullptr, TEXT("/Script/PoolSnorkeler.SnorkelerWaterVfx"));
+		if (VfxWorld && VfxClass && !TActorIterator<AActor>(VfxWorld, VfxClass))
+		{
+			FActorSpawnParameters VfxParams;
+			VfxParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			VfxWorld->SpawnActor<AActor>(VfxClass, FTransform::Identity, VfxParams);
+		}
+	}
+
 	// The chief (deck) referee and whichever signalling rig the settings ask for (docs/signals.md).
 	// Before the setup-menu return below, so he is on the deck behind the menu, and before the first
 	// Ready phase, so the kickoff's start signal can be scheduled for the buzzer moment.

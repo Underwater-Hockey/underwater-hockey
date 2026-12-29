@@ -1,7 +1,7 @@
 // Underwater Hockey - generated skin-and-suit body mesh for ASnorkelerCharacter.
 //
-// The swimmer's body is ONE smooth, continuous mesh (torso, neck, arms, hands, legs and feet) built
-// from lofted cross-sections in code, plus a separate head. Nothing here is a UObject: the builder
+// The swimmer's body surface (torso, neck, arms, hands, legs and feet) is built from overlapping
+// lofted cross-sections in code, plus a separate head. Nothing here is a UObject: the builder
 // produces plain arrays in the rig's BIND pose, and ASnorkelerCharacter uploads them into a
 // UProceduralMeshComponent and skins them on the CPU every tick off the existing joint components
 // (docs/ios_rendering.md "Skinned body").
@@ -46,6 +46,33 @@ struct FSnkSkinKey
 	float Blend = 1.f;
 };
 
+struct FSnkShoulderSkin
+{
+	int32 Vertex;
+	float Weight;
+	float PaletteWeight;
+	float AcrossSlope;
+	float UpSlope;
+	bool bLeft;
+};
+
+struct FSnkShoulderSkinPose
+{
+	FVector Shift;
+	FVector Support;
+	FVector Outward;
+	FVector Up;
+	FVector Seat;
+};
+
+struct FSnkShoulderCapSkin
+{
+	int32 Vertex;
+	float Weight;
+	float UpSlope;
+	bool bLeft;
+};
+
 /** One section of generated geometry, bind pose. KeyIndex indexes FSnkBodyMesh::Keys per vertex. */
 struct FSnkMeshSection
 {
@@ -61,6 +88,10 @@ struct FSnkMeshSection
 	    draws pupil, iris and white per pixel. */
 	TArray<FVector2D> Paint;
 	TArray<int32> Indices;
+	TArray<FSnkShoulderSkin> ShoulderSkin;
+	TArray<FSnkShoulderCapSkin> ShoulderCapSkin;
+	TArray<int32> ShoulderRootVertices;
+	int32 TorsoIndexCount = 0;
 };
 
 struct FSnkBodyMesh
@@ -95,6 +126,10 @@ struct FSnkBodyBuildOptions
 	bool bFine = false;
 	/** Physique (ESnkBuild): how much muscle and how much padding goes over the same joints. */
 	int32 Build = 0;
+	/** Deck referee: close the right hand into a bare-skin fist around the pipe striker. */
+	bool bCloseRightHand = false;
+	/** Deck referee: bare hands with no glove cuff or padding in either signal mode. */
+	bool bBareHands = false;
 };
 
 /** Physiques. All three share the joint tree and leave the hands, feet and skull alone, so the glove,
@@ -131,6 +166,8 @@ struct FSnorkelerBodyMeshBuilder
 	static FVector3f GetBindOffset(int32 Bone);
 	/** Bind position in body space. */
 	static FVector3f GetBindPosition(int32 Bone);
+	static constexpr int32 FreeHandFloorBoundCount = 3;
+	static void GetFreeHandFloorBound(int32 Index, bool bLeftHand, FVector& Center, double& Radius);
 
 	/** The body mesh for these options, generated once per option set and shared by every pawn. */
 	static TSharedPtr<const FSnkBodyMesh> GetBody(const FSnkBodyBuildOptions& Options);
@@ -142,4 +179,8 @@ struct FSnorkelerBodyMeshBuilder
 	    the forward way round past 120 degrees: the skin round them follows part of the arm's swing, and an
 	    arm reaching past straight overhead must not flip that part to the backward side. */
 	static FQuat PartialRotation(int32 Bone, const FQuat& Rotation, float Blend);
+	static FSnkShoulderSkinPose MakeShoulderSkinPose(const FVector& Shift, const FVector& Outward, const FVector& Up, int32 Tier);
+	static void ApplyShoulderSkin(const FSnkShoulderSkin& Skin, const FSnkShoulderSkinPose& Pose, FVector& Position, FVector& Normal);
+	static void ApplyShoulderCapSkin(const FSnkShoulderCapSkin& Skin, const FSnkShoulderSkinPose& Pose, const FVector& ArmUp,
+		FVector& Position, FVector& Normal);
 };

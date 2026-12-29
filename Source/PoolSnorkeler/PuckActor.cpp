@@ -4,13 +4,19 @@
 #include "SnorkelerGameMode.h"
 #include "UwhPlaybookSubsystem.h"
 #include "UwhPuckSkid.h"
+#include "UwhSignalSynth.h"
 
+#include "Components/AudioComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInterface.h"
 #include "Math/RotationMatrix.h"
+#include "Misc/App.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "UObject/ConstructorHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogPuck, Log, All);
@@ -99,6 +105,112 @@ APuckActor::APuckActor()
 	PuckMesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 	PuckMesh->SetGenerateOverlapEvents(true);
 	PuckMesh->bCastDynamicShadow = true;
+
+	ImpactAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("PuckImpactAudio"));
+	ImpactAudio->SetupAttachment(PuckMesh);
+	ImpactAudio->bAutoActivate = false;
+	ImpactAudio->bOverrideAttenuation = true;
+	ImpactAudio->AttenuationOverrides.bAttenuate = true;
+	ImpactAudio->AttenuationOverrides.bSpatialize = true;
+	ImpactAudio->AttenuationOverrides.AttenuationShapeExtents = FVector(120.f);
+	ImpactAudio->AttenuationOverrides.FalloffDistance = 2400.f;
+
+	SlideAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("PuckSlideAudio"));
+	SlideAudio->SetupAttachment(PuckMesh);
+	SlideAudio->bAutoActivate = false;
+	SlideAudio->bOverrideAttenuation = true;
+	SlideAudio->AttenuationOverrides.bAttenuate = true;
+	SlideAudio->AttenuationOverrides.bSpatialize = true;
+	SlideAudio->AttenuationOverrides.AttenuationShapeExtents = FVector(100.f);
+	SlideAudio->AttenuationOverrides.FalloffDistance = 1800.f;
+}
+
+void APuckActor::InitPuckAudio()
+{
+	if (!FApp::CanEverRender()) { return; }
+	{
+		TArray<float> Samples;
+		UwhSignalSynth::AddPuckStickHit(Samples, SoundSeed++);
+		UwhSignalSynth::ToPcm16(Samples, 0.88f, HitPcm);
+	}
+	{
+		TArray<float> Samples;
+		UwhSignalSynth::AddPuckGoalLanding(Samples, SoundSeed++);
+		UwhSignalSynth::ToPcm16(Samples, 0.92f, GoalPcm);
+	}
+	{
+		TArray<float> Samples;
+		UwhSignalSynth::RenderPuckTileSlideLoop(Samples, 1.2f, SoundSeed++);
+		UwhSignalSynth::ToPcm16(Samples, 0.55f, SlidePcm);
+		SlideWave = NewObject<USoundWaveProcedural>(this);
+		SlideWave->SetSampleRate(UwhSignalSynth::SampleRate);
+		SlideWave->NumChannels = 1;
+		SlideWave->Duration = INDEFINITELY_LOOPING_DURATION;
+		SlideWave->bLooping = false;
+		if (SlideAudio) { SlideAudio->SetSound(SlideWave); }
+	}
+}
+
+void APuckActor::PlayStickHitSound(float Velocity)
+{
+	if (!ImpactAudio || HitPcm.IsEmpty() || !FApp::CanEverRender()) { return; }
+	USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
+	Wave->SetSampleRate(UwhSignalSynth::SampleRate);
+	Wave->NumChannels = 1;
+	Wave->Duration = static_cast<float>(HitPcm.Num() / 2) / static_cast<float>(UwhSignalSynth::SampleRate);
+	Wave->QueueAudio(HitPcm.GetData(), HitPcm.Num());
+	ImpactAudio->SetSound(Wave);
+	ImpactAudio->SetVolumeMultiplier(FMath::Clamp(Velocity, 0.2f, 1.0f) * 0.72f);
+	ImpactAudio->SetPitchMultiplier(FMath::FRandRange(0.93f, 1.08f));
+	ImpactAudio->Play();
+}
+
+void APuckActor::PlayGoalLandingSound()
+{
+	if (!ImpactAudio || GoalPcm.IsEmpty() || !FApp::CanEverRender()) { return; }
+	USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
+	Wave->SetSampleRate(UwhSignalSynth::SampleRate);
+	Wave->NumChannels = 1;
+	Wave->Duration = static_cast<float>(GoalPcm.Num() / 2) / static_cast<float>(UwhSignalSynth::SampleRate);
+	Wave->QueueAudio(GoalPcm.GetData(), GoalPcm.Num());
+	ImpactAudio->SetSound(Wave);
+	ImpactAudio->SetVolumeMultiplier(0.90f);
+	ImpactAudio->SetPitchMultiplier(FMath::FRandRange(0.97f, 1.03f));
+	ImpactAudio->Play();
+}
+
+void APuckActor::UpdateSlideAudio(float DeltaSeconds)
+{
+	if (!SlideAudio || !SlideWave || SlidePcm.IsEmpty() || !FApp::CanEverRender()) { return; }
+	const bool bSlidingOnTile = (Motion == EPuckMotion::Sliding && SlideSpeed > 18.f);
+	if (!bSlidingOnTile)
+	{
+		if (SlideAudio->IsPlaying()) { SlideAudio->Stop(); }
+		if (SlideWave->GetAvailableAudioByteCount() > 0) { SlideWave->ResetAudio(); }
+		return;
+	}
+	// Muffle further when the listener camera is above water.
+	float AirScale = 1.f;
+	if (const UWorld* World = GetWorld())
+	{
+		if (const APlayerController* PC = World->GetFirstPlayerController())
+		{
+			FVector CamLoc; FRotator CamRot;
+			PC->GetPlayerViewPoint(CamLoc, CamRot);
+			if (bHasWaterBox && CamLoc.Z > WaterBox.Max.Z) { AirScale = 0.22f; }
+		}
+	}
+	const float SpeedFrac = FMath::Clamp((SlideSpeed - 18.f) / 240.f, 0.f, 1.f);
+	SlideAudio->SetVolumeMultiplier(SpeedFrac * 0.42f * AirScale);
+	SlideAudio->SetPitchMultiplier(0.85f + 0.30f * SpeedFrac);
+	if (SlideWave->GetAvailableAudioByteCount() < SlidePcm.Num())
+	{
+		SlideWave->QueueAudio(SlidePcm.GetData(), SlidePcm.Num());
+	}
+	if (!SlideAudio->IsPlaying())
+	{
+		SlideAudio->Play();
+	}
 }
 
 float APuckActor::GetRestZ() const
@@ -110,6 +222,7 @@ float APuckActor::GetRestZ() const
 void APuckActor::BeginPlay()
 {
 	Super::BeginPlay();
+	InitPuckAudio();
 	ApplyPuckMaterial();
 
 	// Settle onto the floor in case the level placed it a little high or low.
@@ -479,6 +592,7 @@ void APuckActor::Bump(const FVector& Direction, float Distance)
 	EdgeBlend = 0.f;
 	Motion = EPuckMotion::Sliding;
 	PickupLock = PickupCooldown;
+	PlayStickHitSound(FMath::Clamp(SlideSpeed / 260.f, 0.45f, 0.95f));
 	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Bump);
 
 	UE_LOG(LogPuck, Log, TEXT("Bump %.0f cm from %s along %s (v0 %.0f cm/s, %.2f s)"),
@@ -508,6 +622,7 @@ void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeigh
 	bLandingSkid = false;
 	Motion = EPuckMotion::Flying;
 	PickupLock = PickupCooldown;
+	PlayStickHitSound(1.0f);
 	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Flick);
 
 	UE_LOG(LogPuck, Log, TEXT("Flick %.0f cm (incl. %.0f cm from %.0f cm/s swim speed) from %s along %s (peak %.0f cm, %.2f s in the water)"),
@@ -677,8 +792,10 @@ void APuckActor::Tick(float DeltaSeconds)
 	if (Motion == EPuckMotion::Sliding)
 	{
 		TickSlide(DeltaSeconds);
+		UpdateSlideAudio(DeltaSeconds);
 		return;
 	}
+	UpdateSlideAudio(DeltaSeconds);
 	if (Motion == EPuckMotion::Flying)
 	{
 		TickFlight(DeltaSeconds);

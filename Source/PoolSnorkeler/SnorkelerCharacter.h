@@ -52,6 +52,11 @@ public:
 	float GetUnderwaterBlend() const { return UnderwaterBlend; }
 	float GetKickPhase() const { return KickPhase; }
 	float GetKickWeight() const { return KickWeight; }
+	USceneComponent* GetHeadGear() const { return HeadGear; }
+	USceneComponent* GetFootGearL() const { return FootGearL; }
+	USceneComponent* GetFootGearR() const { return FootGearR; }
+	USceneComponent* GetDrawnFinL() const { return (bFinsOnVisualRoot && FinVisualRootL) ? FinVisualRootL.Get() : FootGearL.Get(); }
+	USceneComponent* GetDrawnFinR() const { return (bFinsOnVisualRoot && FinVisualRootR) ? FinVisualRootR.Get() : FootGearR.Get(); }
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") ESwimState GetSwimState() const;
 
 	// ---- team --------------------------------------------------------------
@@ -149,6 +154,8 @@ public:
 	/** Switch the stick hand now: the pusher moves to the other hand, the glove and the fist move with
 	    it (body mesh rebuilt) and the arm animation takes the mirrored side from this tick on. */
 	UFUNCTION(BlueprintCallable, Category = "UWH") void SetHandedness(ESnorkelerHandedness NewHandedness);
+	/** Clear smoothed visual turn state (called on teleports, match resets, and large jumps). */
+	void ResetTurnVisualState();
 	/** Deterministic body for a name: FemaleShare (0..1) of all names are female. */
 	static ESnorkelerBodyType PickBodyTypeForName(const FString& Name, float FemaleShare = 0.5f);
 	/** Deterministic stick hand for a name: LeftShare (0..1) of all names are left-handed. */
@@ -695,15 +702,125 @@ protected:
 	/** Bank of the body about its own forward axis (deg), already in camera-roll convention. */
 	float BodyRollDegrees() const;
 	void UpdateMeshPose(float DeltaSeconds);
+	void UpdateSkinWetness(float DeltaSeconds);
 	void UpdateAmbience(float DeltaSeconds);
 	void UpdatePuckInteraction(float DeltaSeconds);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Visual")
+	bool bEnableVisualBodyRoll = true;
+
+	/** Visual chest roll cap on a sustained underwater turn (degrees, before reach and floor limits). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Visual")
+	float TurnMaxRollUnderwater = 70.f;
+
+	/** Stage A visual turn roll cap at the surface (degrees). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Visual")
+	float TurnMaxRollSurface = 20.f;
+
+	/** Maximum skin-only shoulder shift toward the stick hand before reducing roll (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Visual")
+	float TurnMaxShoulderShift = 8.f;
+	/** Additional skin-only upper-torso shift to bridge a rate-limited turn (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Visual")
+	float TurnMaxGirdleShift = 8.f;
+
 
 	bool bCameraUnderwater = false;
 	float UnderwaterBlend = 0.f;
 	/** SetAmbienceMuted: UpdateAmbience leaves the beds alone while this is set. */
 	bool bAmbienceMuted = false;
+	void SetFinVisualParent(bool bUseVisualRoot);
+
 	float CurrentTilt = 0.f;
+	float CurrentTurnDrive = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentBodyRoll = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentEffectiveRoll = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentHipRoll = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentEffectiveHipRoll = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastTurnShoulderShiftCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastTurnGirdleShiftCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastUnsupportedTurnRoll = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnStickGripErrorCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnStickArmLengthErrorCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	bool bLastTurnRollCutByHeadKit = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	bool bLastTurnRollCutByReach = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	bool bLastTurnRollCutByFloor = false;
+	float CurrentLegTurnDrive = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentLegTuck = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentLegFloorLiftL = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentLegFloorLiftR = 0.f;
+	float CurrentLegSurfaceDropL = 0.f;
+	float CurrentLegSurfaceDropR = 0.f;
+	float CurrentLegExtraSepDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentTurnArcDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentEffectiveCurl = 0.f;
+	/** World-space palm and finger lower bounds, then elbows, shoulders and knees in left/right order. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	TArray<FVector> VisualTurnFloorPoints;
+	/** Same-frame changes through skinning: blade tip, snorkel top, skull eye and live camera (cm). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	TArray<float> VisualTurnAnchorDeltas;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	TArray<FVector> VisualTurnAnchorPositions;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastTurnFinSweepMicroseconds = 0.f;
+	float CurrentTurnCurl = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentFreeArmSweep = 0.f;
+	float FreeArmSweepPhase = 0.f;
+	float FreeArmAvoidance = 0.f;
+	float UpperFloorTurnScale = 1.f;
+	FVector TurnGirdleOffset = FVector::ZeroVector;
+	float VisualYawRate = 0.f;
+	float LastTurnInput = 0.f;
+	float TurnInputGap = 0.f;
+	static constexpr float TurnRollSpeed = 175.f;
+	static constexpr float TurnRampSeconds = 0.10f;
+	float TurnRecoveryTime = TurnRampSeconds;
+	float TurnReleaseProgress = 1.f;
+	float TurnReleaseSpeed = 0.f;
+	float ReleaseRoll = 0.f;
+	float ReleaseHipRoll = 0.f;
+	float ReleaseCurl = 0.f;
+	float ReleaseTuck = 0.f;
+	float ReleaseTrail = 0.f;
+	float TurnReleaseWeight = 0.f;
+	bool bTurnPoseDecaying = false;
+	float SteadyTurnSeconds = 0.f;
+	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootL;
+	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootR;
+	bool bFinsOnVisualRoot = false;
+	float BodyPrevYaw = 0.f;
+	FVector BodyPrevLocation = FVector::ZeroVector;
+	bool bTurnStateValid = false;
 	float MeshHalfHeight = 90.f;
+	bool bHasBeenInWater = false;
+	ESwimState PrevWetSwimState = ESwimState::None;
+	float SkinWetness = 0.f;
+	float LastPushedSkinWetness = -1.f;
+	float IdlePhaseOffset = 0.f;
+	float IdleTreadPhase = 0.f;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAL;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAR;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeBL;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeBR;
 
 	// ---- first-person camera state ------------------------------------------
 	float FpvRoll = 0.f;
@@ -751,6 +868,7 @@ protected:
 	/** While the game is paused (the pause menu is up) the pawn does not tick, so a body or hand change
 	    made from the menu is posed, geared and skinned once here instead of waiting for play to resume. */
 	void RefreshPoseWhilePaused();
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float GlovePlantWeight = 0.f;
 	float GlovePlantPitchAdj = 0.f;
 
@@ -766,9 +884,15 @@ protected:
 	    cannot also bump the puck it just won. */
 	bool bStickPressConsumed = false;
 	/** 0..1 blend of the primed wind-up, applied to the pusher by UpdateGear. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float FlickWindupBlend = 0.f;
 	/** Seconds since StartStickReach; anything past StickReachSeconds means no reach is playing. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float StickReachAge = 100.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	int32 StickReachCount = 0;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastStickFloorLiftDeg = 0.f;
 
 	// =========================================================================
 	// ===== iOS / mobile render budget (branch ios-render) ====================

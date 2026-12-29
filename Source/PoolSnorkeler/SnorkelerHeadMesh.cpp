@@ -139,8 +139,8 @@ namespace
 			// The upper lid peaks a little toward the nose, the lower one a little away from it.
 			const float SU = S + 0.16f * (1.f - S * S);
 			const float SL = S - 0.18f * (1.f - S * S);
-			const float Upper = 0.47f * F.EyeOpen * (1.f - FMath::Pow(FMath::Abs(SU), 2.3f));
-			const float Lower = -0.50f * F.EyeOpen * (1.f - FMath::Pow(FMath::Abs(SL), 2.1f));
+			const float Upper = 0.78f * F.EyeOpen * (1.f - FMath::Pow(FMath::Abs(SU), 2.3f));
+			const float Lower = -0.64f * F.EyeOpen * (1.f - FMath::Pow(FMath::Abs(SL), 2.1f));
 			return FMath::Max(Lift - Upper, Lower - Lift);
 		}
 
@@ -393,7 +393,8 @@ namespace
 			const float Half = 0.40f * Shape.F.BrowThick * (1.f - 0.72f * FMath::Pow(T, 1.6f));
 			const float Along = SnkHeadSmooth(0.85f, 2.1f, Y) * SnkHeadSmooth(5.25f, 4.4f, Y);
 			const float Edge = bCoarse ? 0.48f : 0.30f;
-			Hair = FMath::Max(Hair, 0.85f * Along * SnkHeadSmooth(Edge, -Edge * 0.6f, FMath::Abs(P.Z - Middle) - Half));
+			const float InnerRim = !Shape.bBare && !Shape.bFemale ? SnkHeadSmooth(2.55f, 3.45f, Y) : 1.f;
+			Hair = FMath::Max(Hair, 0.85f * Along * InnerRim * SnkHeadSmooth(Edge, -Edge * 0.6f, FMath::Abs(P.Z - Middle) - Half));
 		}
 		float Shine = 0.52f + 0.16f * Red + 0.10f * Spot(10.4f, 0.f, -2.6f, 1.6f) + 0.05f * Spot(9.f, 0.f, 6.5f, 3.f);
 		Shine = FMath::Lerp(Shine, 0.32f, FMath::Clamp(Hair, 0.f, 1.f));

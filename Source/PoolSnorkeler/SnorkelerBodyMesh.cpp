@@ -159,6 +159,8 @@ namespace
 		float Flush = 0.f;
 		/** Torso: skin near a shoulder joint follows part of the arm's swing. */
 		bool bSoftShoulders = false;
+		bool bCoarseShoulders = false;
+		bool bDeltoid = false;
 	};
 
 	/** 0 outside [0, 1], smooth, 1 at 0. */
@@ -569,15 +571,25 @@ namespace
 
 			// Skin round the shoulder joints follows part of the arm: the deltoid, pectoral and shoulder blade
 			// ride up with a reaching arm instead of the arm pivoting in a rigid chest.
-			if (Surface.bSoftShoulders)
+			if (Surface.bSoftShoulders || Surface.bDeltoid)
 			{
 				for (int32 Vert = 0; Vert < Pos.Num(); ++Vert)
 				{
 					const bool bLeft = Pos[Vert].Y < 0.f;
 					const ESnkBodyBone Shoulder = bLeft ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR;
 					const FVector3f Joint = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(Shoulder));
-					const float Weight = 0.30f * SnkFalloff((Pos[Vert] - Joint).Size() / 15.f) * SnkSmooth(152.f, 148.5f, Pos[Vert].Z);
-					if (Weight > 0.004f) { VertKey[Vert] = Key(Shoulder, Weight); }
+					const FVector3f FromJoint = Pos[Vert] - Joint;
+					if (Surface.bDeltoid)
+					{
+						const float Inboard = SnkSmooth(-0.5f, -4.8f, FromJoint.Y * Surface.Side);
+						const float Weight = 1.f - 0.44f * Inboard * SnkSmooth(-13.f, -4.f, FromJoint.Z);
+						if (Weight < 0.996f) { VertKey[Vert] = Key(Shoulder, Weight); }
+					}
+					else
+					{
+						const float Weight = 0.46f * SnkFalloff(FromJoint.Size() / 17.f) * SnkSmooth(154.f, 148.5f, Pos[Vert].Z);
+						if (Weight > 0.004f) { VertKey[Vert] = Key(Shoulder, Weight); }
+					}
 				}
 			}
 
@@ -600,6 +612,36 @@ namespace
 							Dst.KeyIndex.Add(VertKey[Corner]);
 							Dst.Colors.Add(VertColor[Corner]);
 							PartOf[SectionIndex].Add(Part);
+							if (Surface.bSoftShoulders)
+							{
+								const FVector3f& P = Pos[Corner];
+								const bool bLeft = P.Y < 0.f;
+								const float AcrossSpan = Surface.bCoarseShoulders ? 10.f : 9.f;
+								const float UpSpan = Surface.bCoarseShoulders ? 24.f : 35.f;
+								const float Across = FMath::Clamp((FMath::Abs(P.Y) - (Surface.bCoarseShoulders ? 6.f : 8.f)) / AcrossSpan, 0.f, 1.f);
+								const float Up = FMath::Clamp((P.Z - (Surface.bCoarseShoulders ? 110.f : 106.f)) / UpSpan, 0.f, 1.f);
+								const float AcrossWeight = Across * Across * (3.f - 2.f * Across);
+								const float UpWeight = Up * Up * (3.f - 2.f * Up);
+								const FSnkSkinKey& Palette = Target.Keys[VertKey[Corner]];
+								const uint8 Shoulder = static_cast<uint8>(bLeft ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR);
+								const float PaletteWeight = Palette.Bone == Shoulder ? Palette.Blend : 0.f;
+								if (AcrossWeight * UpWeight > 0.f || PaletteWeight > 0.f)
+								{
+									Dst.ShoulderSkin.Add({ Remap[Corner], AcrossWeight * UpWeight, PaletteWeight,
+										(6.f / AcrossSpan) * Across * (1.f - Across) * UpWeight,
+										(6.f / UpSpan) * Up * (1.f - Up) * AcrossWeight, bLeft });
+								}
+							}
+							if (Surface.bDeltoid)
+							{
+								const float Up = FMath::Clamp((Pos[Corner].Z - 132.f) / 18.f, 0.f, 1.f);
+								if (Up > 0.f)
+								{
+									Dst.ShoulderCapSkin.Add({ Remap[Corner], Up * Up * (3.f - 2.f * Up),
+										(6.f / 18.f) * Up * (1.f - Up), Surface.Side < 0.f });
+								}
+								if (Corner < RingStart[2]) { Dst.ShoulderRootVertices.Add(Remap[Corner]); }
+							}
 						}
 						Dst.Indices.Add(Remap[Corner]);
 					}
@@ -668,8 +710,9 @@ namespace
 				AddRing(Base + DA * (LenA * 0.5f), DA, 0.97f);
 				AddRing(Knuckle, DMid, 0.93f);
 				AddRing(Knuckle + DB * (LenB * 0.5f), DB, 0.88f);
-				AddRing(Tip - DB * (Thick * 0.3f), DB, 0.78f);
-				AddRing(Tip + DB * (Thick * 0.2f), DB, 0.f);          // pole: the fingertip
+				AddRing(Tip - DB * (Thick * 0.32f), DB, 0.80f);
+				AddRing(Tip - DB * (Thick * 0.04f), DB, 0.50f);
+				AddRing(Tip + DB * (Thick * 0.14f), DB, 0.f);         // rounded fingertip
 				Loft(Out, Radial);
 				return;
 			}
@@ -1280,10 +1323,11 @@ namespace
 		// The stick side is the right hand, or the left for a left-hander; everything about the hand
 		// below keys on it rather than on the side, and the side itself only mirrors the geometry.
 		const bool bStickSide = (bLeft == Options.bLeftHanded);
-		const bool bGloved = bStickSide || Options.bReferee;
-		const bool bPadded = bStickSide;
-		// Stick hand: fist wrapped round the pusher handle; referee: open signalling hand; other: relaxed.
-		const float Curl = !bStickSide ? 0.28f : (Options.bReferee ? 0.1f : 1.0f);
+		const bool bBareGripRef = Options.bBareHands || (Options.bReferee && Options.bCloseRightHand);
+		const bool bGloved = !bBareGripRef && (bStickSide || Options.bReferee);
+		const bool bPadded = !bBareGripRef && bStickSide;
+		// Stick hand: fist wrapped round the pusher handle; deck ref: bare fist round striker; water ref: open; other: relaxed.
+		const float Curl = !bStickSide ? 0.28f : ((Options.bReferee && !Options.bCloseRightHand) ? 0.1f : 1.0f);
 		const uint8 HandSection = bGloved ? SnkGlove : SnkSkin;
 		const int32 Tier = Options.Tier;
 		const int32 Radial = (Tier == 0) ? (Options.bFine ? 26 : 14) : (Tier == 1 ? 8 : 6);
@@ -1320,6 +1364,7 @@ namespace
 		Surface.Amount = SnkMuscleAmount(Options);
 		Surface.ClothAmount = 0.35f;
 		Surface.Flush = 0.06f;
+		Surface.bDeltoid = true;
 		TArray<float> Hems;
 		if (bGloved) { Hems.Add(Cuff); }
 		Writer.VerticalPart(Rows, Tier, Radial, Side, 19.f * Side, 2.1f, Step, Hems, SectionAt, Inflate, NoLobe, Surface);
@@ -1339,53 +1384,64 @@ namespace
 		const int32 ArmPart = Writer.GetPart();
 		Writer.BeginPart(DigitPart + (bLeft ? 0 : 1));
 
-		// Thenar eminence: the ball of the thumb on the palm side.
+		// Thenar eminence: the ball of the thumb on the palm side, fuller when gripping so the handle
+		// seats flush against the palm with no gap.
 		if (Tier <= 1)
 		{
-			Writer.Ellipsoid(HandJoint + FVector3f(3.0f * HandK, PalmSign * 0.8f, -3.6f), AxisX, AxisY, AxisZ,
-				1.8f * HandK + Pad, 1.6f * HandK + Pad, 2.5f * HandK + Pad, Tier == 0 ? (bFine ? 7 : 4) : 3, Tier == 0 ? (bFine ? 16 : 8) : 6, HandKey, HandSection);
+			const float GripPalm = (Curl > 0.5f) ? 1.f : 0.f;
+			Writer.Ellipsoid(HandJoint + FVector3f(FMath::Lerp(3.0f, 2.4f, GripPalm) * HandK, PalmSign * FMath::Lerp(0.8f, 1.45f, GripPalm), FMath::Lerp(-3.6f, -5.2f, GripPalm)),
+				AxisX, AxisY, AxisZ,
+				FMath::Lerp(1.8f, 2.2f, GripPalm) * HandK + Pad, FMath::Lerp(1.6f, 1.95f, GripPalm) * HandK + Pad, FMath::Lerp(2.5f, 3.3f, GripPalm) * HandK + Pad,
+				Tier == 0 ? (bFine ? 7 : 4) : 3, Tier == 0 ? (bFine ? 16 : 8) : 6, HandKey, HandSection);
 		}
 		if (Tier == 0)
 		{
-			// Glove padding: a rib over each bone of the back of the hand, and a knuckle bar.
+			// Glove padding: smooth rounded silicone back-of-hand shield + knuckle bar (no sharp wedges).
 			if (bPadded)
 			{
-				for (const float RibX : { 2.7f, 0.9f, -0.9f, -2.7f })
-				{
-					Writer.Ellipsoid(HandJoint + FVector3f(RibX * HandK, -PalmSign * 1.55f * HandK, -5.4f), AxisX, AxisY, AxisZ,
-						0.85f * HandK, 0.85f, 3.2f * HandK, bFine ? 6 : 3, bFine ? 10 : 6, HandKey, SnkGlove);
-				}
-				Writer.Ellipsoid(HandJoint + FVector3f(0.4f, -PalmSign * 1.5f * HandK, -9.7f), AxisX, AxisY, AxisZ,
-					3.9f * HandK, 1.1f, 1.5f, bFine ? 6 : 3, bFine ? 16 : 8, HandKey, SnkGlove);
+				Writer.Ellipsoid(HandJoint + FVector3f(0.2f * HandK, -PalmSign * 1.45f * HandK, -5.8f), AxisX, AxisY, AxisZ,
+					3.5f * HandK, 1.05f, 3.4f * HandK, bFine ? 7 : 5, bFine ? 16 : 10, HandKey, SnkGlove);
+				Writer.Ellipsoid(HandJoint + FVector3f(0.3f, -PalmSign * 1.4f * HandK, -9.6f), AxisX, AxisY, AxisZ,
+					3.9f * HandK, 1.15f, 1.45f, bFine ? 6 : 5, bFine ? 16 : 10, HandKey, SnkGlove);
 			}
 
-			// Thumb: leans off the index side and folds toward the palm.
+			// Thumb: open when relaxed; when gripping, sits flush against the thenar pad and wraps over
+			// the outside of the curled index & middle fingers with zero gap and zero handle clipping.
 			{
-				const float C0 = FMath::DegreesToRadians(FMath::Lerp(20.f, 64.f, Curl));
-				const float C1 = FMath::DegreesToRadians(FMath::Lerp(40.f, 118.f, Curl));
-				Writer.Digit(HandJoint + FVector3f(3.6f * HandK, PalmSign * 1.2f, -2.6f),
-					FVector3f(0.45f, PalmSign * FMath::Sin(C0), -FMath::Cos(C0)), 4.0f * FingerK,
-					FVector3f(0.25f, PalmSign * FMath::Sin(C1), -FMath::Cos(C1)), 3.2f * FingerK,
-					2.0f * HandK + 2.f * Pad, 1.9f * HandK + 2.f * Pad, bFine ? 12 : 6, HandKey, HandSection);
+				const FVector3f D0Open(0.58f, PalmSign * FMath::Sin(FMath::DegreesToRadians(18.f)), -FMath::Cos(FMath::DegreesToRadians(18.f)));
+				const FVector3f D1Open(0.42f, PalmSign * FMath::Sin(FMath::DegreesToRadians(32.f)), -FMath::Cos(FMath::DegreesToRadians(32.f)));
+				const FVector3f D0Grip(-0.12f, PalmSign * 0.78f, -0.61f);
+				const FVector3f D1Grip(-0.94f, PalmSign * 0.12f, -0.32f);
+				const FVector3f D0 = FMath::Lerp(D0Open, D0Grip, Curl);
+				const FVector3f D1 = FMath::Lerp(D1Open, D1Grip, Curl);
+				const FVector3f ThumbRoot = HandJoint + FVector3f(FMath::Lerp(3.65f, 3.00f, Curl) * HandK, PalmSign * FMath::Lerp(1.40f, 2.05f, Curl), FMath::Lerp(-3.2f, -5.6f, Curl));
+				Writer.Digit(ThumbRoot, D0, FMath::Lerp(4.5f, 4.3f, Curl) * FingerK,
+					D1, FMath::Lerp(3.7f, 4.4f, Curl) * FingerK,
+					1.62f * HandK + 1.0f * Pad, 1.52f * HandK + 1.0f * Pad, bFine ? 12 : 6, HandKey, HandSection);
 			}
-			// Four fingers, index (+X) to little (-X), curling toward the palm about the hand's X axis.
-			const float FingerX[4]    = {  2.7f,  0.9f, -0.9f, -2.7f };
-			const float FingerLen0[4] = {  3.9f,  4.2f,  4.0f,  3.4f };
-			const float FingerLen1[4] = {  3.1f,  3.4f,  3.2f,  2.7f };
-			const float FingerW[4]    = {  1.8f,  1.85f, 1.75f, 1.55f };
-			const float C0 = FMath::DegreesToRadians(FMath::Lerp(14.f, 58.f, Curl));
-			const float C1 = FMath::DegreesToRadians(FMath::Lerp(30.f, 122.f, Curl));
-			// An open hand's fingers carry on from the back of the hand; a fist's start nearer the palm.
-			const float RootY = FMath::Lerp(-0.35f, 0.1f, Curl);
+			// Four distinctly separated fingers, index (+X) to little (-X): when gripping, segment 0 clears
+			// the bottom edge of the handle (Z ~ -13.0) and segment 1 wraps up the outer handle face
+			// (Y ~ PalmSign * 5.4, strictly outside the handle's Y = 4.2 surface -> zero clipping).
+			const float FingerX[4]     = {  2.85f,  0.95f, -0.95f, -2.75f };
+			const float FingerZRoot[4] = { -9.55f, -9.50f, -9.40f, -9.15f };
+			const float FingerSplay[4] = {  0.14f,  0.04f, -0.05f, -0.15f };
+			const float FingerLen0[4]  = {  4.2f,   4.4f,   4.2f,   3.7f };
+			const float FingerLen1[4]  = {  3.5f,   3.7f,   3.5f,   3.1f };
+			const float FingerW[4]     = {  1.38f,  1.42f,  1.34f,  1.20f };
+			const float C0 = FMath::DegreesToRadians(FMath::Lerp(14.f, 38.f, Curl));
+			const float C1 = FMath::DegreesToRadians(FMath::Lerp(28.f, 134.f, Curl));
+			const float RootY = FMath::Lerp(-0.35f, 0.70f, Curl);
 			for (int32 Finger = 0; Finger < 4; ++Finger)
 			{
-				Writer.Digit(HandJoint + FVector3f(FingerX[Finger] * HandK, PalmSign * RootY, -9.6f),
-					FVector3f(0.f, PalmSign * FMath::Sin(C0), -FMath::Cos(C0)), FingerLen0[Finger] * FingerK,
-					FVector3f(0.f, PalmSign * FMath::Sin(C1), -FMath::Cos(C1)), FingerLen1[Finger] * FingerK,
-					FingerW[Finger] * HandK + 2.f * Pad, 1.7f * HandK + 2.f * Pad, bFine ? 12 : 6, HandKey, HandSection);
+				const float Splay = FingerSplay[Finger] * (1.f - Curl * 0.90f);
+				const float GripTilt = (bPadded && Curl > 0.5f) ? (Finger == 0 ? 0.08f : (Finger == 3 ? -0.08f : 0.f)) : 0.f;
+				Writer.Digit(HandJoint + FVector3f(FingerX[Finger] * HandK, PalmSign * RootY, FingerZRoot[Finger]),
+					FVector3f(Splay, PalmSign * FMath::Sin(C0 - GripTilt), -FMath::Cos(C0 - GripTilt)), FingerLen0[Finger] * FingerK,
+					FVector3f(Splay * 0.6f, PalmSign * FMath::Sin(C1 - GripTilt), -FMath::Cos(C1 - GripTilt)), FingerLen1[Finger] * FingerK,
+					FingerW[Finger] * HandK + 1.0f * Pad, 1.38f * HandK + 1.0f * Pad, bFine ? 12 : 6, HandKey, HandSection);
 			}
 		}
-		if (Tier == 0) { Writer.WeldNormals(ArmPart, DigitPart + (bLeft ? 0 : 1), bFine ? 1.3f : 1.8f); }
+		if (Tier == 0) { Writer.WeldNormals(ArmPart, DigitPart + (bLeft ? 0 : 1), bFine ? 0.75f : 1.0f); }
 	}
 
 	void SnkBuildBodyMesh(const FSnkBodyBuildOptions& Options, FSnkBodyMesh& Out)
@@ -1430,8 +1486,10 @@ namespace
 			Surface.Brushes = bFemale ? &SnkTorsoBrushesFemale() : &SnkTorsoBrushes();
 			Surface.Amount = Muscle;
 			Surface.bSoftShoulders = true;
+			Surface.bCoarseShoulders = Tier == 2;
 			Writer.VerticalPart(TorsoRows, Tier, Radial, 1.f, 0.f, 2.4f, Step, Hems, SectionAt, Inflate, TorsoLobe, Surface,
 				UpperTorso == SnkSkin ? FSnkHemCurve() : FSnkHemCurve{ UpperTop, 10.f, 30.f, Options.bReferee ? &SnkShirtNeckline : &SnkSuitNeckline });
+			for (FSnkMeshSection& Section : Out.Sections) { Section.TorsoIndexCount = Section.Indices.Num(); }
 		}
 
 		// ---- limbs ----
@@ -1470,10 +1528,41 @@ namespace
 		if (Tier == 0)
 		{
 			const float Reach = bFine ? 2.6f : 4.f;
-			for (int32 Limb = ArmPart; Limb <= LegPart + 1; ++Limb) { Writer.WeldNormals(TorsoPart, Limb, Reach); }
+			for (int32 Limb = ArmPart; Limb <= LegPart + 1; ++Limb)
+			{
+				Writer.WeldNormals(TorsoPart, Limb, Limb < LegPart ? Reach * 1.35f : Reach);
+			}
 			Writer.WeldNormals(LegPart, LegPart + 1, Reach * 0.6f);
 		}
 	}
+}
+
+FSnkShoulderSkinPose FSnorkelerBodyMeshBuilder::MakeShoulderSkinPose(const FVector& Shift, const FVector& Outward, const FVector& Up, int32 Tier)
+{
+	const double Slide = SnkSmooth(0.f, 13.f, static_cast<float>(Shift.Size()));
+	const double Deltoid = Tier == 2 ? 7.0 : 4.0;
+	return { Shift, Shift + Outward * (Deltoid * Slide), Outward, Up, (-Outward * 4.0 - Up * 8.0) * Slide };
+}
+
+static FVector SnkSlideNormal(const FVector& Normal, const FVector& Gradient, const FVector& Slide)
+{
+	return (Normal * FMath::Max(0.1, 1.0 + FVector::DotProduct(Gradient, Slide))
+		- Gradient * FVector::DotProduct(Normal, Slide)).GetSafeNormal(1.e-8, Normal);
+}
+
+void FSnorkelerBodyMeshBuilder::ApplyShoulderSkin(const FSnkShoulderSkin& Skin, const FSnkShoulderSkinPose& Pose,
+	FVector& Position, FVector& Normal)
+{
+	Position += Pose.Support * Skin.Weight - Pose.Shift * Skin.PaletteWeight;
+	const FVector Gradient = Pose.Outward * Skin.AcrossSlope + Pose.Up * Skin.UpSlope;
+	Normal = SnkSlideNormal(Normal, Gradient, Pose.Support);
+}
+
+void FSnorkelerBodyMeshBuilder::ApplyShoulderCapSkin(const FSnkShoulderCapSkin& Skin, const FSnkShoulderSkinPose& Pose,
+	const FVector& ArmUp, FVector& Position, FVector& Normal)
+{
+	Position += Pose.Seat * Skin.Weight;
+	Normal = SnkSlideNormal(Normal, ArmUp * Skin.UpSlope, Pose.Seat);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1528,6 +1617,16 @@ FVector3f FSnorkelerBodyMeshBuilder::GetBindPosition(int32 Bone)
 	return Sum;
 }
 
+void FSnorkelerBodyMeshBuilder::GetFreeHandFloorBound(int32 Index, bool bLeftHand, FVector& Center, double& Radius)
+{
+	const FVector Centers[FreeHandFloorBoundCount] = {
+		FVector(0.5, 0.0, -4.5), FVector(0.5, 0.0, -13.0), FVector(5.5, bLeftHand ? 2.8 : -2.8, -8.5)
+	};
+	constexpr double Radii[FreeHandFloorBoundCount] = { 7.0, 7.5, 5.5 };
+	Center = Centers[Index];
+	Radius = Radii[Index];
+}
+
 FQuat FSnorkelerBodyMeshBuilder::PartialRotation(int32 Bone, const FQuat& Rotation, float Blend)
 {
 	// Axis and angle by hand rather than a Slerp from identity, because which way round matters here.
@@ -1557,7 +1656,7 @@ TSharedPtr<const FSnkBodyMesh> FSnorkelerBodyMeshBuilder::GetBody(const FSnkBody
 	const int32 Build = FMath::Clamp(Options.Build, 0, static_cast<int32>(ESnkBuild::Count) - 1);
 	const uint32 CacheKey = static_cast<uint32>(Tier) | (Options.bReferee ? 0x10u : 0u) | (Options.bSuitCoversTorso ? 0x20u : 0u)
 		| (Options.bFemale ? 0x40u : 0u) | (Options.bLeftHanded ? 0x80u : 0u)
-		| ((Options.bFine && Tier == 0) ? 0x100u : 0u) | (static_cast<uint32>(Build) << 12);
+		| ((Options.bFine && Tier == 0) ? 0x100u : 0u) | (Options.bCloseRightHand ? 0x200u : 0u) | (Options.bBareHands ? 0x400u : 0u) | (static_cast<uint32>(Build) << 12);
 	if (const TSharedPtr<const FSnkBodyMesh>* Found = Cache.Find(CacheKey)) { return *Found; }
 
 	TSharedRef<FSnkBodyMesh> Mesh = MakeShared<FSnkBodyMesh>();

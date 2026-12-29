@@ -35,8 +35,17 @@ def tileable_noise(size, octaves=5, persistence=0.55, seed=0):
     amp, freq, norm = 1.0, 4, 0.0
     for _ in range(octaves):
         g = r.random((freq, freq)).astype(np.float32)
-        img = Image.fromarray((g * 255).astype(np.uint8), "L").resize((size, size), Image.BICUBIC)
-        total += (np.asarray(img).astype(np.float32) / 255.0) * amp
+        pad = 2
+        gp = np.pad(g, pad, mode="wrap")
+        scale = max(1, size // freq)
+        big = (freq + 2 * pad) * scale
+        img = Image.fromarray((gp * 255).astype(np.uint8), "L").resize((big, big), Image.BICUBIC)
+        arr = np.asarray(img).astype(np.float32) / 255.0
+        off = pad * scale
+        crop = arr[off:off + size, off:off + size]
+        if crop.shape != (size, size):
+            crop = np.asarray(Image.fromarray((crop * 255).astype(np.uint8), "L").resize((size, size), Image.BICUBIC), np.float32) / 255.0
+        total += crop * amp
         norm += amp
         amp *= persistence
         freq *= 2
@@ -89,15 +98,58 @@ def make_deck(size=1024, name="T_Deck"):
 
 # ---------------------------------------------------------------- caustics (tileable, 512)
 def make_caustics(size=512, name="T_Caustics"):
-    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / size
+    # Physically-inspired periodic refracted-ray caustic network:
+    # refract a dense 2x-supersampled grid of sun rays through an isotropic periodic FFT wave surface
+    # and bilinear-splat irradiance onto the pool floor. 100% seamless tiling, real cellular filaments + cusps.
+    r = np.random.default_rng(29)
+    sim = size * 2
+    fx = np.fft.fftfreq(sim) * sim
+    fy = np.fft.fftfreq(sim) * sim
+    kx, ky = np.meshgrid(fx, fy)
+    k = np.sqrt(kx * kx + ky * ky)
+    spec = np.zeros((sim, sim), np.complex64)
+    mask = (k >= 3.0) & (k <= 22.0)
+    amp = np.zeros_like(k, dtype=np.float32)
+    amp[mask] = (k[mask] ** -1.65) * np.exp(-((k[mask] / 14.0) ** 2))
+    phase = r.uniform(0.0, 2.0 * np.pi, size=(sim, sim)).astype(np.float32)
+    spec[mask] = amp[mask] * np.exp(1j * phase[mask])
+    h = np.fft.ifft2(spec).real.astype(np.float32)
+    h = (h - h.mean()) / max(1e-6, float(h.std()))
+
+    # Periodic surface slopes (refraction deflection proportional to gradient)
+    gx = 0.5 * (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1))
+    gy = 0.5 * (np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0))
+    # Normalize slope RMS so focal depth D is predictable and produces crisp caustics without over-folding
+    g_rms = float(np.sqrt(np.mean(gx * gx + gy * gy))) + 1e-6
+    focal = 10.5 * (size / 512.0) / g_rms
+
+    yy, xx = np.mgrid[0:sim, 0:sim].astype(np.float32)
+    px = (xx * (size / float(sim)) + gx * focal) % size
+    py = (yy * (size / float(sim)) + gy * focal) % size
+
+    x0 = np.floor(px).astype(np.int32)
+    y0 = np.floor(py).astype(np.int32)
+    tx = px - x0
+    ty = py - y0
+    x1 = (x0 + 1) % size
+    y1 = (y0 + 1) % size
+
     acc = np.zeros((size, size), np.float32)
-    for k in range(1, 5):
-        ph = rng.random(4) * 6.28
-        a = np.sin(2 * np.pi * (k * xx + 0.3 * k * yy) + ph[0]) + np.sin(2 * np.pi * (k * yy - 0.7 * xx) + ph[1])
-        b = np.sin(2 * np.pi * (1.3 * k * xx - k * yy) + ph[2]) + np.sin(2 * np.pi * (0.5 * xx + 1.7 * k * yy) + ph[3])
-        acc += (1.0 - np.abs(a * b) / 4.0) ** 6 / k
-    acc = acc / acc.max()
-    acc = acc ** 2.2
+    np.add.at(acc, (y0, x0), (1.0 - tx) * (1.0 - ty))
+    np.add.at(acc, (y0, x1), tx * (1.0 - ty))
+    np.add.at(acc, (y1, x0), (1.0 - tx) * ty)
+    np.add.at(acc, (y1, x1), tx * ty)
+
+    # Mean irradiance is (sim/size)^2 = 4.0; normalize relative to mean and compress specular cusps cleanly
+    acc = acc / max(1e-6, float(acc.mean()))
+    # Map irradiance: dark cells < 0.7 -> near 0, bright filaments 1.2..4.5 -> 0.3..1.0
+    acc = np.clip((acc - 0.55) / 3.2, 0.0, 1.0) ** 1.15
+    # Subtle 1px periodic gaussian soften to remove single-pixel splat aliasing
+    pad = 3
+    ap = np.pad(acc, pad, mode="wrap")
+    ap = np.asarray(Image.fromarray((ap * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(0.8)), np.float32) / 255.0
+    acc = ap[pad:pad + size, pad:pad + size]
+    acc = acc / max(1e-6, float(acc.max()))
     save_rgb(np.stack([acc] * 3, -1), name + ".png")
 
 
@@ -214,17 +266,23 @@ def make_underwater_ambience(seconds=40):
 
 # ---------------------------------------------------------------- water surface ripples (tileable normal map, ~2m per texture)
 def make_water_normal(size=512, name="T_Water_N"):
-    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / size
-    h = np.zeros((size, size), np.float32)
-    r = np.random.default_rng(11)
-    for k in range(12):
-        # integer wave numbers keep the sum periodic -> seamless tiling
-        kx, ky = int(r.integers(1, 7)) * (1 if r.random() < 0.5 else -1), int(r.integers(1, 7)) * (1 if r.random() < 0.5 else -1)
-        amp = 1.0 / (abs(kx) + abs(ky))
-        h += amp * np.sin(2 * np.pi * (kx * xx + ky * yy) + r.random() * 6.28)
-    h += 0.6 * (tileable_noise(size, octaves=4, persistence=0.5, seed=5) - 0.5)
-    h = (h - h.min()) / (h.max() - h.min())
-    save_rgb(height_to_normal(h, 1.2), name + ".png")
+    # Isotropic periodic capillary-gravity wave spectrum via 2D FFT (100% seamless tiling).
+    r = np.random.default_rng(17)
+    fx = np.fft.fftfreq(size) * size
+    fy = np.fft.fftfreq(size) * size
+    kx, ky = np.meshgrid(fx, fy)
+    k = np.sqrt(kx * kx + ky * ky)
+    spec = np.zeros((size, size), np.complex64)
+    mask = (k >= 2.0) & (k <= 42.0)
+    # Power-law roll-off with gentle high-frequency damping for smooth organic pool facets
+    amp = np.zeros_like(k, dtype=np.float32)
+    amp[mask] = (k[mask] ** -2.05) * np.exp(-((k[mask] / 32.0) ** 2))
+    phase = r.uniform(0.0, 2.0 * np.pi, size=(size, size)).astype(np.float32)
+    gauss = r.standard_normal(size=(size, size)).astype(np.float32)
+    spec[mask] = amp[mask] * (0.65 + 0.35 * gauss[mask]) * np.exp(1j * phase[mask])
+    h = np.fft.ifft2(spec).real.astype(np.float32)
+    h = (h - h.min()) / max(1e-6, float(h.max() - h.min()))
+    save_rgb(height_to_normal(h, 2.4), name + ".png")
 
 
 if __name__ == "__main__":

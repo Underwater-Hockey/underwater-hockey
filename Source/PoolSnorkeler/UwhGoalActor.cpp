@@ -101,6 +101,7 @@ void AUwhGoalActor::RegisterGoal(APuckActor* Puck)
 	if (Now - LastGoalWorldTime < ReArmSeconds) { return; }
 	LastGoalWorldTime = Now;
 	LastScoringPuck = Puck;
+	Puck->PlayGoalLandingSound();
 
 	const EUwhTeam ScoringTeam = UwhOtherTeam(DefendingTeam);
 	if (ASnorkelerGameMode* GM = Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(World)))

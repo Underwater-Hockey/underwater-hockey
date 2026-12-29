@@ -539,6 +539,35 @@ def triplanar_sample(mat, texture, world_size_cm, x, y, is_normal=False):
     return l2
 
 
+_TILE_ROUGH_HLSL = r"""
+// Glossy glazed ceramic mosaic face (Roughness ~0.13) vs matte recessed cement grout (Roughness ~0.80).
+float lum = dot(TileRGB, float3(0.333, 0.333, 0.334));
+float isTile = smoothstep(0.66, 0.80, lum);
+return lerp(0.80, BaseRough, isTile);
+"""
+
+_DECK_WETNESS_HLSL = r"""
+// Organic wet splash patches & damp concrete sheen within ~5.2 m of the Olympic pool perimeter (0..5000, 0..2500).
+float dx = max(max(-WPos.x, WPos.x - 5000.0), 0.0);
+float dy = max(max(-WPos.y, WPos.y - 2500.0), 0.0);
+float edgeDist = length(float2(dx, dy));
+float zone = 1.0 - smoothstep(70.0, 520.0, edgeDist);
+float2 p = WPos.xy * 0.0085;
+float n1 = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 1.4)) * cos(p.y * 1.9 - cos(p.x * 1.2));
+float n2 = 0.5 + 0.5 * sin(p.x * 4.1 - p.y * 3.5 + 1.1) * cos(p.x * 2.9 + p.y * 4.7);
+float puddle = smoothstep(0.24, 0.58, zone * (0.60 + 0.65 * n1 + 0.30 * n2));
+float damp = zone * 0.42;
+return saturate(max(puddle, damp));
+"""
+
+_GOAL_STEEL_HLSL = r"""
+// Fine satin-brushed marine-grade 316L stainless steel roughness variation.
+float g1 = sin(WPos.y * 0.22 + WPos.x * 0.17) * 0.5 + 0.5;
+float g2 = sin(WPos.y * 0.71 - WPos.z * 0.43 + 1.4) * 0.5 + 0.5;
+return lerp(0.19, 0.31, g1 * 0.65 + g2 * 0.35);
+"""
+
+
 def build_tile_material(tex):
     mat = new_material("M_PoolTile")
     base = triplanar_sample(mat, tex["tile_d"], 100.0, -200, 0)
@@ -551,9 +580,12 @@ def build_tile_material(tex):
     if tex.get("tile_n"):
         nrm = triplanar_sample(mat, tex["tile_n"], 100.0, -200, 1200, is_normal=True)
         connect_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
-    rough = node(mat, unreal.MaterialExpressionScalarParameter, -400, 400, parameter_name="Roughness", default_value=0.22)
+    rbase = node(mat, unreal.MaterialExpressionScalarParameter, -400, 400, parameter_name="Roughness", default_value=0.14)
+    rough = custom_node(mat, -150, 380, _TILE_ROUGH_HLSL, ["TileRGB", "BaseRough"], "CMOT_FLOAT1", "TileGroutRoughness")
+    connect(base, "", rough, "TileRGB")
+    connect(rbase, "", rough, "BaseRough")
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    spec = node(mat, unreal.MaterialExpressionConstant, -400, 500, r=0.6)
+    spec = node(mat, unreal.MaterialExpressionConstant, -400, 500, r=0.72)
     connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
     finish(mat)
     return mat
@@ -562,22 +594,135 @@ def build_tile_material(tex):
 def build_deck_material(tex):
     mat = new_material("M_Deck")
     base = triplanar_sample(mat, tex["deck_d"], 200.0, -200, 0)
-    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -650, 300)
+    wet = custom_node(mat, -420, 300, _DECK_WETNESS_HLSL, ["WPos"], "CMOT_FLOAT1", "DeckWetness")
+    connect(wpos, "", wet, "WPos")
+    # Wet concrete darkens noticeably and turns glossy (low roughness catching sky reflections)
+    darken = node(mat, unreal.MaterialExpressionLinearInterpolate, -220, 160, const_a=1.0, const_b=0.48)
+    connect(wet, "", darken, "Alpha")
+    base_wet = node(mat, unreal.MaterialExpressionMultiply, -40, 40)
+    connect(base, "", base_wet, "A")
+    connect(darken, "", base_wet, "B")
+    connect_prop(base_wet, "", unreal.MaterialProperty.MP_BASE_COLOR)
     if tex.get("deck_n"):
         nrm = triplanar_sample(mat, tex["deck_n"], 200.0, -200, 1200, is_normal=True)
         connect_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
-    rough = node(mat, unreal.MaterialExpressionConstant, -400, 400, r=0.85)
+    rough = node(mat, unreal.MaterialExpressionLinearInterpolate, -220, 380, const_a=0.85, const_b=0.06)
+    connect(wet, "", rough, "Alpha")
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    spec = node(mat, unreal.MaterialExpressionLinearInterpolate, -220, 500, const_a=0.45, const_b=0.85)
+    connect(wet, "", spec, "Alpha")
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
     finish(mat)
     return mat
 
 
+_PUCK_PVC_HLSL = r"""
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+float rim = pow(1.0 - saturate(abs(dot(N, V))), 3.0);
+float scuff = 0.5 + 0.5 * sin(WPos.x * 3.7 + sin(WPos.y * 2.9)) * cos(WPos.y * 4.3 - WPos.x * 2.1);
+float r = lerp(0.18, 0.36, scuff) * (1.0 - 0.35 * rim);
+return clamp(r, 0.12, 0.42);
+"""
+
+_PUCK_RIM_HLSL = r"""
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+float rim = pow(1.0 - saturate(abs(dot(N, V))), 3.0);
+return BaseCol + float3(0.08, 0.095, 0.115) * rim;
+"""
+
+_COURTLINE_HLSL = r"""
+float w = 0.5 + 0.5 * sin(WPos.x * 0.19 + WPos.y * 0.13) * cos(WPos.x * 0.07 - WPos.y * 0.23);
+return lerp(0.16, 0.34, w);
+"""
+
+
+def build_puck_material():
+    mat = new_material("M_Puck")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.045, 0.050, 0.060, 1.0))
+    col3 = node(mat, unreal.MaterialExpressionComponentMask, -430, 0, r=True, g=True, b=True, a=False)
+    connect(col, "", col3, "Input")
+    base = custom_node(mat, -240, 0, _PUCK_RIM_HLSL, ["BaseCol"], "CMOT_FLOAT3", "PuckRimSheen")
+    connect(col3, "", base, "BaseCol")
+    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -550, 180)
+    rough = custom_node(mat, -240, 180, _PUCK_PVC_HLSL, ["WPos"], "CMOT_FLOAT1", "PuckScuffRough")
+    connect(wpos, "", rough, "WPos")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    met = node(mat, unreal.MaterialExpressionConstant, -350, 300, r=0.10)
+    connect_prop(met, "", unreal.MaterialProperty.MP_METALLIC)
+    spec = node(mat, unreal.MaterialExpressionConstant, -350, 380, r=0.82)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
+def build_courtline_material():
+    mat = new_material("M_CourtLine")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -450, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.95, 0.84, 0.07, 1.0))
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -550, 180)
+    rough = custom_node(mat, -240, 180, _COURTLINE_HLSL, ["WPos"], "CMOT_FLOAT1", "VinylTapeRough")
+    connect(wpos, "", rough, "WPos")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    spec = node(mat, unreal.MaterialExpressionConstant, -350, 300, r=0.68)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
+def build_goal_material():
+    """M_Goal: brushed marine-grade stainless steel for the CMAS underwater hockey goal troughs."""
+    mat = new_material("M_Goal")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -450, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.72, 0.76, 0.80, 1.0))
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -650, 180)
+    rough = custom_node(mat, -400, 180, _GOAL_STEEL_HLSL, ["WPos"], "CMOT_FLOAT1", "BrushedSteelRough")
+    connect(wpos, "", rough, "WPos")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    met = node(mat, unreal.MaterialExpressionConstant, -450, 300, r=0.92)
+    connect_prop(met, "", unreal.MaterialProperty.MP_METALLIC)
+    spec = node(mat, unreal.MaterialExpressionConstant, -450, 380, r=0.85)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
+_GRASS_MACRO_HLSL = r"""
+// Dual-scale rotated turf sampling + organic sunlit/shaded meadow patches so 200 m lawns never stripe.
+float2 uv1 = WPos.xy / 370.0;
+float c = 0.766044, s = 0.642788;
+float2 uv2 = float2(WPos.x * c - WPos.y * s, WPos.x * s + WPos.y * c) / 1130.0;
+float3 t1 = Texture2DSample(Tex, TexSampler, uv1).rgb;
+float3 t2 = Texture2DSample(Tex, TexSampler, uv2).rgb;
+float2 m = WPos.xy * 0.00065;
+float patch1 = 0.5 + 0.5 * sin(m.x * 1.9 + sin(m.y * 1.3)) * cos(m.y * 1.7 - cos(m.x * 1.1));
+float patch2 = 0.5 + 0.5 * sin(m.x * 4.7 - m.y * 3.9 + 1.4) * cos(m.x * 3.3 + m.y * 5.1);
+float3 turf = lerp(t1, t2, 0.48);
+float3 warm = float3(1.08, 1.04, 0.88);
+float3 lush = float3(0.82, 0.94, 0.80);
+float3 col = turf * lerp(lush, warm, patch1 * 0.70 + patch2 * 0.30);
+return col * (0.88 + 0.24 * patch2);
+"""
+
+
 def build_grass_material(tex):
     mat = new_material("M_Grass")
-    base = triplanar_sample(mat, tex["grass_d"], 400.0, -200, 0)
-    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    rough = node(mat, unreal.MaterialExpressionConstant, -400, 400, r=0.95)
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -650, 0)
+    gtex = node(mat, unreal.MaterialExpressionTextureObject, -650, 140, texture=tex["grass_d"])
+    grass = custom_node(mat, -350, 40, _GRASS_MACRO_HLSL, ["WPos", "Tex"], "CMOT_FLOAT3", "OrganicTurf")
+    connect(wpos, "", grass, "WPos")
+    connect(gtex, "", grass, "Tex")
+    connect_prop(grass, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = node(mat, unreal.MaterialExpressionConstant, -350, 260, r=0.92)
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    spec = node(mat, unreal.MaterialExpressionConstant, -350, 340, r=0.25)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
     finish(mat)
     return mat
 
@@ -622,12 +767,47 @@ if (Face.y > 0.5)
 return C;
 """
 _SKIN_ROUGHNESS_HLSL = """
-float R = clamp(Rough + (0.5 - Parameters.VertexColor.a) * 0.4, 0.15, 1.0);
-return (Face.y > 0.5) ? 0.1 : R;
+// Soft skin by default (submerged or dry on deck); wet gloss only when Wetness > 0 (above water after swimming).
+// Gloss/bead pattern uses body-anchored LocalPos so it stays locked to the swimmer as they move and turn.
+float R = clamp(Rough + (0.5 - Parameters.VertexColor.a) * 0.35, 0.15, 1.0);
+float bead = 0.5 + 0.5 * sin(LocalPos.x * 0.85 + LocalPos.y * 0.73) * cos(LocalPos.z * 0.91 - LocalPos.x * 0.47);
+float wetR = lerp(0.13, 0.24, bead);
+float finalR = lerp(R, min(R, wetR), saturate(Wetness));
+return (Face.y > 0.5) ? 0.08 : finalR;
 """
 _GLASS_FRESNEL_HLSL = """
-float C = saturate(dot(Parameters.WorldNormal, Parameters.CameraVector));
-return pow(1.0 - C, 5.0);
+// Water-to-air diving mask lens optics (n_water=1.333 -> n_air=1.0, TIR critical angle ~48.6 deg):
+// Nearly clear face-on (0 deg, lens ~14 deg), partial readable reflection on the near lens at 45 deg
+// (~30 deg off lens normal), strong gradient reflection on the far lens, near-mirror at 60..75+ deg.
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+if (dot(N, V) < 0.0) N = -N;
+float C = saturate(dot(N, V));
+float t = 1.0 - smoothstep(0.28, 0.955, C);
+return saturate(0.025 + 0.94 * pow(max(t, 0.0), 0.36));
+"""
+
+_GLASS_REFLECT_HLSL = """
+// Head-local reflected pool water gradient (deep teal pool floor -> luminous turquoise mid-water ->
+// bright sunlit Snell window overhead) + sun-side-only specular glint. No world-space crawling bands.
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+if (dot(N, V) < 0.0) N = -N;
+float3 R = reflect(-V, N);
+float3 S = normalize(SunDirWater);
+// LocalPos is in mask-lens local space (Z ~ -1.8 bottom to +4.5 top, Y ~ +/-1.0..6.5 across lens).
+float lensV = saturate((LocalPos.z + 1.8) / 6.3);
+float lensH = saturate((abs(LocalPos.y) - 0.8) / 5.8);
+float vGrad = saturate(lensV * 0.62 + (R.z * 0.5 + 0.5) * 0.48 - lensH * 0.14);
+float sunGrad = pow(saturate(dot(R, S) * 0.5 + 0.5), 2.2);
+float3 deepWater = float3(0.04, 0.22, 0.36);
+float3 midWater  = float3(0.18, 0.66, 0.82);
+float3 skySnell  = float3(0.92, 0.99, 1.00);
+float3 envCol = lerp(deepWater, midWater, smoothstep(0.08, 0.52, vGrad));
+envCol = lerp(envCol, skySnell, smoothstep(0.42, 0.92, saturate(vGrad * 0.82 + sunGrad * 0.38)));
+float sunSide = smoothstep(0.02, 0.18, dot(N, S));
+float glint = sunSide * pow(saturate(dot(R, S)), 64.0) * 2.2;
+return envCol * SheenColor * (Edge * 1.15) + float3(1.0, 0.98, 0.94) * glint;
 """
 
 
@@ -672,22 +852,31 @@ def build_skin_material():
     connect(vc, "", skin, "Paint")
     connect(stubble, "", skin, "Stubble")
     connect_prop(skin, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    rough = custom_node(mat, -800, 200, _SKIN_ROUGHNESS_HLSL, ["Rough", "Paint", "Face"], out_type="CMOT_FLOAT1", desc="SkinRoughness")
+    wpos_sk = node(mat, unreal.MaterialExpressionWorldPosition, -1400, 200)
+    lpos_sk = node(mat, unreal.MaterialExpressionTransformPosition, -1180, 200)
+    lpos_sk.set_editor_property("transform_source_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD)
+    lpos_sk.set_editor_property("transform_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL)
+    connect(wpos_sk, "", lpos_sk, "Input")
+    wet_p = node(mat, unreal.MaterialExpressionScalarParameter, -1180, 300, parameter_name="Wetness", default_value=0.0)
+    rough = custom_node(mat, -800, 200, _SKIN_ROUGHNESS_HLSL, ["Rough", "Paint", "Face", "LocalPos", "Wetness"], out_type="CMOT_FLOAT1", desc="SkinRoughness")
     connect(r, "", rough, "Rough")
     connect(vc, "", rough, "Paint")
     connect(face, "", rough, "Face")
+    connect(lpos_sk, "", rough, "LocalPos")
+    connect(wet_p, "", rough, "Wetness")
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    s = node(mat, unreal.MaterialExpressionConstant, -600, 300, r=0.4)
-    connect_prop(s, "", unreal.MaterialProperty.MP_SPECULAR)
+    spec_wet = node(mat, unreal.MaterialExpressionLinearInterpolate, -600, 300, const_a=0.40, const_b=0.78)
+    connect(wet_p, "", spec_wet, "Alpha")
+    connect_prop(spec_wet, "", unreal.MaterialProperty.MP_SPECULAR)
     tint = node(mat, unreal.MaterialExpressionVectorParameter, -600, 420, parameter_name="SubsurfaceTint",
-                default_value=unreal.LinearColor(1.0, 0.42, 0.28, 1))
+                default_value=unreal.LinearColor(1.0, 0.36, 0.22, 1))
     sss = node(mat, unreal.MaterialExpressionMultiply, -400, 420)
     connect(skin, "", sss, "A")
     connect(tint, "", sss, "B")
-    sss_gain = node(mat, unreal.MaterialExpressionMultiply, -250, 420, const_b=1.0)
+    sss_gain = node(mat, unreal.MaterialExpressionMultiply, -250, 420, const_b=1.15)
     connect(sss, "", sss_gain, "A")
     connect_prop(sss_gain, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
-    amount = node(mat, unreal.MaterialExpressionScalarParameter, -600, 560, parameter_name="Subsurface", default_value=0.3)
+    amount = node(mat, unreal.MaterialExpressionScalarParameter, -600, 560, parameter_name="Subsurface", default_value=0.42)
     connect_prop(amount, "", unreal.MaterialProperty.MP_OPACITY)
     finish(mat, instanced=False)
     return mat
@@ -709,18 +898,114 @@ def build_mask_glass_material():
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     edge = custom_node(mat, -600, 320, _GLASS_FRESNEL_HLSL, [], out_type="CMOT_FLOAT1", desc="GlassFresnel")
     sheen = node(mat, unreal.MaterialExpressionVectorParameter, -600, 440, parameter_name="SheenColor",
-                 default_value=unreal.LinearColor(0.30, 0.45, 0.52, 1))
-    glow = node(mat, unreal.MaterialExpressionMultiply, -300, 380)
-    connect(edge, "", glow, "A")
-    connect(sheen, "", glow, "B")
+                 default_value=unreal.LinearColor(1.0, 1.0, 1.0, 1))
+    sheen3 = node(mat, unreal.MaterialExpressionComponentMask, -430, 440, r=True, g=True, b=True, a=False)
+    connect(sheen, "", sheen3, "Input")
+    sundir = node(mat, unreal.MaterialExpressionVectorParameter, -600, 560, parameter_name="SunDirWater",
+                  default_value=unreal.LinearColor(-0.411, -0.288, 0.865, 1))
+    sundir3 = node(mat, unreal.MaterialExpressionComponentMask, -430, 560, r=True, g=True, b=True, a=False)
+    connect(sundir, "", sundir3, "Input")
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -780, 680)
+    lpos = node(mat, unreal.MaterialExpressionTransformPosition, -560, 680)
+    set_props(lpos, [("transform_source_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD),
+                     ("transform_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL)], "M_MaskGlass.LocalPos")
+    connect(wpos, "", lpos, "Input")
+    glow = custom_node(mat, -240, 380, _GLASS_REFLECT_HLSL, ["Edge", "SheenColor", "SunDirWater", "LocalPos"], "CMOT_FLOAT3", "GlassWaterReflect")
+    connect(edge, "", glow, "Edge")
+    connect(sheen3, "", glow, "SheenColor")
+    connect(sundir3, "", glow, "SunDirWater")
+    connect(lpos, "", glow, "LocalPos")
     connect_prop(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    clear = node(mat, unreal.MaterialExpressionScalarParameter, -600, 640, parameter_name="Opacity", default_value=0.12)
-    dense = node(mat, unreal.MaterialExpressionScalarParameter, -600, 720, parameter_name="EdgeOpacity", default_value=0.75)
+    clear = node(mat, unreal.MaterialExpressionScalarParameter, -600, 680, parameter_name="Opacity", default_value=0.06)
+    dense = node(mat, unreal.MaterialExpressionScalarParameter, -600, 760, parameter_name="EdgeOpacity", default_value=0.86)
     opacity = node(mat, unreal.MaterialExpressionLinearInterpolate, -300, 640)
     connect(clear, "", opacity, "A")
     connect(dense, "", opacity, "B")
     connect(edge, "", opacity, "Alpha")
     connect_prop(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat, instanced=False)
+    return mat
+
+
+_BUBBLE_OPTICS_HLSL = r"""
+// Air bubble in sunlit water: clear glassy core, bright silvery-cyan TIR Fresnel rim, sharp sun glint.
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+float c = saturate(abs(dot(V, N)));
+float fres = pow(1.0 - c, 2.2);
+float3 R = reflect(-V, N);
+float3 S = normalize(float3(-0.411, -0.288, 0.865));
+float glint = pow(saturate(dot(R, S)), 72.0) * 2.8 + pow(saturate(R.z), 4.0) * 0.45;
+float3 col = float3(0.86, 0.97, 1.0) * (0.38 + 1.95 * fres) + float3(1.0, 1.0, 0.98) * (glint * 1.4);
+return float4(col, lerp(0.26, 0.95, fres));
+"""
+
+_SPLASH_RING_HLSL = r"""
+// Expanding aerated foam ring on the pool surface; Age is 0..1 from PerInstanceCustomData[0].
+float2 p = UV - 0.5;
+float r = length(p) * 2.0;
+float ang = atan2(p.y, p.x);
+float wob = 0.045 * sin(ang * 7.0 + Age * 6.0) + 0.028 * cos(ang * 13.0 - Age * 4.5);
+float outer = exp(-pow((r - (0.74 + wob)) / 0.15, 2.0));
+float inner = 0.65 * exp(-pow((r - (0.44 - wob * 0.7)) / 0.13, 2.0));
+float burst = (1.0 - smoothstep(0.0, 0.48, Age)) * exp(-pow(r / 0.52, 2.0)) * 1.0;
+float edge = 1.0 - smoothstep(0.86, 1.0, r);
+float life = smoothstep(0.0, 0.07, Age) * pow(saturate(1.0 - Age), 1.35);
+return saturate((outer + inner + burst) * edge * life);
+"""
+
+
+def build_bubble_material():
+    """M_Bubble: translucent Fresnel air bubble for ASnorkelerWaterVfx instanced spheres."""
+    mat = new_material("M_Bubble")
+    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT),
+                    ("translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING),
+                    ("used_with_static_lighting", False),
+                    ("used_with_instanced_static_meshes", True)], "M_Bubble")
+    base = node(mat, unreal.MaterialExpressionConstant3Vector, -600, 0,
+                constant=unreal.LinearColor(0.82, 0.96, 1.0, 1))
+    connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = node(mat, unreal.MaterialExpressionConstant, -600, 140, r=0.02)
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    spec = node(mat, unreal.MaterialExpressionConstant, -600, 220, r=1.0)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    opt = custom_node(mat, -500, 320, _BUBBLE_OPTICS_HLSL, [], out_type="CMOT_FLOAT4", desc="BubbleOptics")
+    rgb = node(mat, unreal.MaterialExpressionComponentMask, -260, 300, r=True, g=True, b=True, a=False)
+    alpha = node(mat, unreal.MaterialExpressionComponentMask, -260, 420, r=False, g=False, b=False, a=True)
+    connect(opt, "", rgb, "Input")
+    connect(opt, "", alpha, "Input")
+    connect_prop(rgb, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    connect_prop(alpha, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat, instanced=False)
+    return mat
+
+
+def build_splash_ring_material():
+    """M_SplashRing: additive expanding foam/ripple ring on the water surface.
+
+    Additive (not translucent) so faint foam never darkens sunlit water from below or above in any venue."""
+    mat = new_material("M_SplashRing")
+    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_ADDITIVE),
+                    ("shading_model", unreal.MaterialShadingModel.MSM_UNLIT),
+                    ("two_sided", True),
+                    ("used_with_static_lighting", False),
+                    ("used_with_instanced_static_meshes", True)], "M_SplashRing")
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -700, 0)
+    age = node(mat, unreal.MaterialExpressionPerInstanceCustomData, -700, 140, data_index=0, const_default_value=0.25)
+    ring = custom_node(mat, -460, 60, _SPLASH_RING_HLSL, ["UV", "Age"], out_type="CMOT_FLOAT1", desc="SplashRing")
+    connect(uv, "", ring, "UV")
+    connect(age, "", ring, "Age")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -460, 220, parameter_name="FoamColor",
+               default_value=unreal.LinearColor(0.92, 0.98, 1.0, 1))
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -460, 360, parameter_name="FoamStrength",
+                    default_value=1.0)
+    ring_s = node(mat, unreal.MaterialExpressionMultiply, -260, 140)
+    connect(ring, "", ring_s, "A")
+    connect(strength, "", ring_s, "B")
+    emis = node(mat, unreal.MaterialExpressionMultiply, -80, 140)
+    connect(col, "", emis, "A")
+    connect(ring_s, "", emis, "B")
+    connect_prop(emis, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat, instanced=False)
     return mat
 
@@ -825,9 +1110,10 @@ const int N = 16;
     float3 P = float3(0, 0, CamZ) + D * s;          // XY relative to the camera
     float h = max(WaterZ - P.z, 0.0);               // depth of the sample below the surface
     float2 q = CamXY + P.xy + S.xy * (h / max(S.z, 0.25));
+    float2 qr = float2(q.x * 0.7986 - q.y * 0.6018, q.x * 0.6018 + q.y * 0.7986);
     float c1 = Tex.SampleLevel(TexSampler, q * ShaftScale + Time * float2(0.021, 0.013), ShaftMip).r;
-    float c2 = Tex.SampleLevel(TexSampler, q * ShaftScale * 0.71 + Time * float2(-0.017, 0.019), ShaftMip).r;
-    float c = saturate(c1 * c2 * 2.2 - 0.12);
+    float c2 = Tex.SampleLevel(TexSampler, qr * ShaftScale * 0.73 + Time * float2(-0.017, 0.019), ShaftMip).r;
+    float c = saturate(0.45 * (c1 + c2) + 1.4 * c1 * c2 - 0.05);
     acc += c * exp(-h / ShaftDepthFade) * exp(-s / ShaftFade);
 }
 acc *= L / (N * 100.0);                             // per metre of water crossed
@@ -846,6 +1132,13 @@ _WATER_TRANSMIT_HLSL = "return exp(-max(SceneZ - PixelZ, 0.0) / max(Clarity, 1.0
 _WATER_OPACITY_HLSL = "return clamp(1.0 - (1.0 - F) * T, 0.02, 1.0);"
 _WATER_EMISSIVE_HLSL = "return (Sky.rgb * F + Glitter.rgb) / A;"
 _WATER_BASE_HLSL = "return Water.rgb * ((1.0 - F) * (1.0 - T) / A);"
+_WATER_ROT_UV_HLSL = r"""
+float2 p = WXY / Scale;
+float c = cos(Angle);
+float s = sin(Angle);
+float2 r = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+return r + float2(SpeedX, SpeedY) * T;
+"""
 
 # M_CausticLight, the sun's light function. P is the lit pixel relative to the pool centre. Follow the
 # refracted sun ray from P back up to the surface and read the animated caustic pattern there (the
@@ -857,15 +1150,41 @@ float3 W = P + PoolCentre;
 float h = max(WaterZ - W.z, 0.0);
 float3 S = normalize(SunDirWater);
 float2 q = W.xy + S.xy * (h / max(S.z, 0.25));
-float c1 = Tex.Sample(TexSampler, q / CausticScale + Time * float2(0.035, 0.02)).r;
-float c2 = Tex.Sample(TexSampler, q / (CausticScale * 0.73) + Time * float2(-0.025, 0.03)).r;
-float lf = CausticBase + CausticGain * pow(c1 * c2, CausticSharpness);
+// Two rotated prime-ratio caustic layers so the cellular network never repeats across the 50 m pool.
+float2 uv1 = q / CausticScale + Time * float2(0.032, 0.019);
+float2 qr = float2(q.x * 0.7986 - q.y * 0.6018, q.x * 0.6018 + q.y * 0.7986);
+float2 uv2 = qr / (CausticScale * 0.73) + Time * float2(-0.023, 0.028);
+// Real focal-depth sharpening: soft just under the surface, razor-sharp around 1-2.2 m, gently softer at 3 m.
+float mip = lerp(1.3, 0.0, smoothstep(0.0, 75.0, h)) + 0.35 * smoothstep(200.0, 320.0, h);
+float c1 = Tex.SampleLevel(TexSampler, uv1, mip).r;
+float c2 = Tex.SampleLevel(TexSampler, uv2, mip).r;
+float web = 0.52 * c1 + 0.48 * c2 + 0.85 * (c1 * c2);
+float lf = CausticBase + CausticGain * pow(max(web, 0.0), CausticSharpness);
 float inPool = (abs(P.x) < PoolHalf.x + 5.0 && abs(P.y) < PoolHalf.y + 5.0) ? 1.0 : 0.0;
 float below = saturate((WaterZ - W.z) / 15.0) * inPool;
-float k = lerp(1.0, DeepContrast, saturate(h / 300.0)) * below;
+float focus = smoothstep(0.0, 45.0, h) * lerp(1.0, DeepContrast, saturate(h / 300.0));
+float k = focus * below;
 // the sun has crossed h / S.z of water to get here (grey Beer-Lambert: the atlas is greyscale)
 float absorb = lerp(1.0, exp(-h / max(S.z, 0.25) / SunAbsorbDistance), below);
 return max(1.0 + (lf - 1.0) * k, 0.0) * absorb;
+"""
+
+_UW_DISP_HLSL = r"""
+// Subtle prism chromatic dispersion along bright caustic filament edges (desktop only, zero net luminance).
+float h = max(WaterZ - WPos.z, 0.0);
+float3 S = normalize(SunDirWater);
+float2 q = WPos.xy + S.xy * (h / max(S.z, 0.25));
+float2 uv = q / 240.0 + Time * float2(0.032, 0.019);
+float2 d = S.xy * 0.0032;
+float cr = Tex.SampleLevel(TexSampler, uv + d, 0.2).r;
+float cg = Tex.SampleLevel(TexSampler, uv, 0.2).r;
+float cb = Tex.SampleLevel(TexSampler, uv - d, 0.2).r;
+float3 rgb = float3(cr, cg, cb);
+float avg = (cr + cg + cb) * 0.333333;
+float3 chroma = (rgb - avg);
+float dist = length(V);
+float fade = exp(-dist / 750.0) * smoothstep(0.0, 45.0, h);
+return Scene * chroma * (Mask * Dispersion * fade);
 """
 
 
@@ -883,6 +1202,20 @@ def custom_node(mat, x, y, code, inputs, out_type="CMOT_FLOAT3", desc="Custom"):
         ins.append(ci)
     n.set_editor_property("inputs", ins)
     return n
+
+
+_UW_MASK_OPTICS_HLSL = r"""
+float2 d = UV - float2(0.5, 0.5);
+float r = length(d) * 2.0;
+float edge = smoothstep(0.50, 1.25, r);
+float2 dir = d / max(length(d), 1e-4);
+float3 dC = ddx(Col) * dir.x + ddy(Col) * dir.y;
+float shift = edge * OpticsStrength * 2.4;
+float3 outCol = float3(Col.r + dC.r * shift, Col.g, Col.b - dC.b * shift);
+float vig = 1.0 - smoothstep(0.75, 1.45, r) * 0.24 * OpticsStrength;
+float3 glassTint = lerp(float3(1.0, 1.0, 1.0), float3(0.91, 0.99, 1.04), edge * 0.50 * OpticsStrength);
+return max(outCol * glassTint * vig, float3(0.0, 0.0, 0.0));
+"""
 
 
 def build_underwater_pp(tex):
@@ -1008,8 +1341,8 @@ def build_underwater_pp(tex):
                          ["V", "Path", "CamZ", "CamXY", "WaterZ", "SunDirWater", "Tex", "Time", "ShaftScale",
                           "ShaftMip", "ShaftMaxDistance", "ShaftFade", "ShaftDepthFade", "ShaftStrength", "ShaftColor"],
                          "CMOT_FLOAT3", "LightShafts")
-    for name, default in [("ShaftScale", 1.0 / 420.0), ("ShaftMip", 3.0), ("ShaftMaxDistance", 1800.0),
-                          ("ShaftFade", 1100.0), ("ShaftDepthFade", 260.0), ("ShaftStrength", 0.30)]:
+    for name, default in [("ShaftScale", 1.0 / 380.0), ("ShaftMip", 2.4), ("ShaftMaxDistance", 1900.0),
+                          ("ShaftFade", 1200.0), ("ShaftDepthFade", 280.0), ("ShaftStrength", 0.42)]:
         p = node(mat, unreal.MaterialExpressionScalarParameter, -500, 1600 + len(name), parameter_name=name,
                  default_value=default)
         connect(p, "", shafts, name)
@@ -1049,12 +1382,29 @@ def build_underwater_pp(tex):
     # in the scene colour - lit only where the sun reaches and visible from above the water too. Adding
     # them here as well would double them. ES3.1 keeps this screen-space version (the light function's
     # mobile branch is a constant 1).
-    no_caus = node(mat, unreal.MaterialExpressionConstant3Vector, -200, 600, constant=unreal.LinearColor(0, 0, 0, 1))
-    caus_sw = mobile_switch(mat, -50, 650, no_caus, caus_col, "PP_Underwater caustics")
+    disp_str = node(mat, unreal.MaterialExpressionScalarParameter, -350, 520,
+                    parameter_name="CausticDispersion", default_value=0.10)
+    disp = custom_node(mat, -200, 560, _UW_DISP_HLSL,
+                       ["Scene", "WPos", "V", "WaterZ", "SunDirWater", "Tex", "Time", "Mask", "Dispersion"],
+                       "CMOT_FLOAT3", "CausticDispersion")
+    for src_n, pin in [(scene_rgb, "Scene"), (wpos, "WPos"), (vray, "V"), (waterz, "WaterZ"),
+                       (sundir3, "SunDirWater"), (caus_tex, "Tex"), (ttime, "Time"),
+                       (mask, "Mask"), (disp_str, "Dispersion")]:
+        connect(src_n, "", disp, pin)
+    caus_sw = mobile_switch(mat, -50, 650, disp, caus_col, "PP_Underwater caustics")
     for src, pin in [(scene_rgb, "Scene"), (tint3, "Tint"), (caus_sw, "Caustic"), (vray, "V"), (path, "Path"),
                      (sundir3, "SunDirWater"), (shafts_sw, "Shafts")]:
         connect(src, "", fog, pin)
-    connect_prop(fog, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    scr_pos = node(mat, unreal.MaterialExpressionScreenPosition, 150, 260)
+    opt_str = node(mat, unreal.MaterialExpressionScalarParameter, 150, 360,
+                   parameter_name="MaskOpticsStrength", default_value=1.0)
+    mask_opt = custom_node(mat, 380, 120, _UW_MASK_OPTICS_HLSL,
+                           ["Col", "UV", "OpticsStrength"], "CMOT_FLOAT3", "MaskOptics")
+    connect(fog, "", mask_opt, "Col")
+    connect(scr_pos, "ViewportUV", mask_opt, "UV")
+    connect(opt_str, "", mask_opt, "OpticsStrength")
+    final_uw = mobile_switch(mat, 580, 60, mask_opt, fog, "PP_Underwater mask optics")
+    connect_prop(final_uw, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat, instanced=False)
     return mat
 
@@ -1108,9 +1458,9 @@ def build_caustic_light_function(tex):
     ctex = node(mat, unreal.MaterialExpressionTextureObject, -700, 420, texture=tex["caustics"])
     connect(ctex, "", lf, "Tex")
     connect(node(mat, unreal.MaterialExpressionTime, -700, 540), "", lf, "Time")
-    for i, (pname, default) in enumerate([("WaterZ", WATER_Z), ("CausticBase", 0.65), ("CausticGain", 45.0),
-                                          ("CausticSharpness", 2.5),
-                                          ("CausticScale", 200.0), ("DeepContrast", 0.85),
+    for i, (pname, default) in enumerate([("WaterZ", WATER_Z), ("CausticBase", 0.66), ("CausticGain", 2.65),
+                                          ("CausticSharpness", 1.35),
+                                          ("CausticScale", 240.0), ("DeepContrast", 0.90),
                                           ("SunAbsorbDistance", 1200.0)]):
         p = node(mat, unreal.MaterialExpressionScalarParameter, -700, 640 + 100 * i, parameter_name=pname,
                  default_value=default)
@@ -1194,36 +1544,46 @@ def build_water_material(tex):
             warn("M_Water: no property '%s' (%r)" % (prop, e))
 
     # ----------------------------------------------------------------- ripple normal
-    # two panned samples on world XY (2 m / 1.37 m tiling), blended
-    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1900, 0)
-    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1750, 0, r=True, g=True, b=False, a=False)
+    # Three rotated, prime-ratio octaves on world XY (4.30 m swell @ 0 deg, 1.93 m chop @ 37 deg,
+    # 0.89 m capillary sparkle @ -29 deg) so no periodic checkerboard/waffle grid appears across the 50 m pool.
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -1950, 0)
+    wxy = node(mat, unreal.MaterialExpressionComponentMask, -1800, 0, r=True, g=True, b=False, a=False)
     connect(wpos, "", wxy, "Input")
-    uv1 = node(mat, unreal.MaterialExpressionMultiply, -1600, -60, const_b=1.0 / 200.0)
-    uv2 = node(mat, unreal.MaterialExpressionMultiply, -1600, 120, const_b=1.0 / 137.0)
-    connect(wxy, "", uv1, "A")
-    connect(wxy, "", uv2, "A")
-    pan1 = node(mat, unreal.MaterialExpressionPanner, -1450, -60, speed_x=0.02, speed_y=0.013)
-    pan2 = node(mat, unreal.MaterialExpressionPanner, -1450, 120, speed_x=-0.017, speed_y=0.022)
-    connect(uv1, "", pan1, "Coordinate")
-    connect(uv2, "", pan2, "Coordinate")
-    n1 = node(mat, unreal.MaterialExpressionTextureSample, -1300, -60, texture=tex["water_n"])
-    n2 = node(mat, unreal.MaterialExpressionTextureSample, -1300, 120, texture=tex["water_n"])
-    for n in (n1, n2):
-        n.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
-    connect(pan1, "", n1, "UVs")
-    connect(pan2, "", n2, "UVs")
-    # Blend the two layers as SLOPES, not as vectors. Adding two tangent-space normals and then
-    # subtracting (0,0,1) - what this material used to do - leaves Z at ~0.98 instead of ~0, so the
-    # closing Normalize crushed the XY back down and the ripple was invisible: measured, the final
-    # normal deviated by under a degree. Mask the summed XY, scale it, and append a fresh Z=1.
-    nadd = node(mat, unreal.MaterialExpressionAdd, -1100, 0)
-    connect(n1, "RGB", nadd, "A")
-    connect(n2, "RGB", nadd, "B")
-    nxy = node(mat, unreal.MaterialExpressionComponentMask, -950, 0, r=True, g=True, b=False, a=False)
-    connect(nadd, "", nxy, "Input")
-    # T_Water_N is a very gentle map (per-channel slope std ~0.015, peak ~0.15), so RippleStrength
-    # has to be >> 1 to make a pool that reads as "swum in". 2.5 gives roughly 8-12 deg facets.
-    nstr = node(mat, unreal.MaterialExpressionScalarParameter, -950, 150, parameter_name="RippleStrength", default_value=2.5)
+    wtime = node(mat, unreal.MaterialExpressionTime, -1800, 160)
+    layer_specs = [
+        (430.0,  0.0,    0.011,  0.007, 0.50, -140),
+        (193.0,  0.646, -0.016,  0.019, 0.38,   60),
+        ( 89.0, -0.506,  0.023, -0.018, 0.24,  260),
+    ]
+    weighted_xy = []
+    for idx, (sc, ang, sx, sy, wt, yp) in enumerate(layer_specs):
+        uvn = custom_node(mat, -1620, yp, _WATER_ROT_UV_HLSL,
+                          ["WXY", "T", "Scale", "Angle", "SpeedX", "SpeedY"],
+                          "CMOT_FLOAT2", "WaterRotUV%d" % idx)
+        connect(wxy, "", uvn, "WXY")
+        connect(wtime, "", uvn, "T")
+        connect(node(mat, unreal.MaterialExpressionConstant, -1760, yp - 20, r=sc), "", uvn, "Scale")
+        connect(node(mat, unreal.MaterialExpressionConstant, -1760, yp + 10, r=ang), "", uvn, "Angle")
+        connect(node(mat, unreal.MaterialExpressionConstant, -1760, yp + 40, r=sx), "", uvn, "SpeedX")
+        connect(node(mat, unreal.MaterialExpressionConstant, -1760, yp + 70, r=sy), "", uvn, "SpeedY")
+        ns = node(mat, unreal.MaterialExpressionTextureSample, -1420, yp, texture=tex["water_n"])
+        ns.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        connect(uvn, "", ns, "UVs")
+        # Rotate the sampled tangent-space XY slope back by -Angle into world XY so each wave octave
+        # perturbs the surface along its own rotated wave crests, then weight by octave amplitude.
+        ns_xy = node(mat, unreal.MaterialExpressionComponentMask, -1260, yp, r=True, g=True, b=False, a=False)
+        connect(ns, "RGB", ns_xy, "Input")
+        ns_w = node(mat, unreal.MaterialExpressionMultiply, -1120, yp, const_b=wt)
+        connect(ns_xy, "", ns_w, "A")
+        weighted_xy.append(ns_w)
+    nadd0 = node(mat, unreal.MaterialExpressionAdd, -1020, -40)
+    connect(weighted_xy[0], "", nadd0, "A")
+    connect(weighted_xy[1], "", nadd0, "B")
+    nxy = node(mat, unreal.MaterialExpressionAdd, -940, 40)
+    connect(nadd0, "", nxy, "A")
+    connect(weighted_xy[2], "", nxy, "B")
+    # T_Water_N is a gentle FFT wave map (slope std ~0.014); 2.2 across 3 octaves gives crisp ~7-11 deg facets.
+    nstr = node(mat, unreal.MaterialExpressionScalarParameter, -950, 150, parameter_name="RippleStrength", default_value=3.2)
     nmul = node(mat, unreal.MaterialExpressionMultiply, -800, 0)
     connect(nxy, "", nmul, "A")
     connect(nstr, "", nmul, "B")
@@ -1323,11 +1683,11 @@ def build_water_material(tex):
     connect(sunn, "", sdot, "B")
     ssat = node(mat, unreal.MaterialExpressionSaturate, 680, 1400)
     connect(sdot, "", ssat, "Input")
-    gsharp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1520, parameter_name="GlitterSharpness", default_value=300.0)
-    spow = node(mat, unreal.MaterialExpressionPower, 820, 1400, const_exponent=300.0)
+    gsharp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1520, parameter_name="GlitterSharpness", default_value=380.0)
+    spow = node(mat, unreal.MaterialExpressionPower, 820, 1400, const_exponent=380.0)
     connect(ssat, "", spow, "Base")
     connect(gsharp, "", spow, "Exp")
-    gstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 1540, parameter_name="GlitterStrength", default_value=3.0)
+    gstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 1540, parameter_name="GlitterStrength", default_value=3.8)
     gmul = node(mat, unreal.MaterialExpressionMultiply, 960, 1400)
     connect(spow, "", gmul, "A")
     connect(gstr, "", gmul, "B")
@@ -1355,7 +1715,7 @@ def build_water_material(tex):
     connect(f0, "", fres, "F0")
     sdepth = node(mat, unreal.MaterialExpressionSceneDepth, 1240, 1100)
     pdepth = node(mat, unreal.MaterialExpressionPixelDepth, 1240, 1180)
-    clarity = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1260, parameter_name="ClarityDistance", default_value=700.0)
+    clarity = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1260, parameter_name="ClarityDistance", default_value=1800.0)
     trans = custom_node(mat, 1400, 1120, _WATER_TRANSMIT_HLSL, ["SceneZ", "PixelZ", "Clarity"], "CMOT_FLOAT1", "WaterTransmittance")
     connect(sdepth, "", trans, "SceneZ")
     connect(pdepth, "", trans, "PixelZ")
@@ -1369,7 +1729,7 @@ def build_water_material(tex):
     connect(fres, "", femis, "F")
     connect(fopac, "", femis, "A")
     wcol = node(mat, unreal.MaterialExpressionVectorParameter, 1400, 1300, parameter_name="WaterColor",
-                default_value=unreal.LinearColor(0.03, 0.24, 0.34, 1))
+                default_value=unreal.LinearColor(0.02, 0.30, 0.44, 1))
     fbase = custom_node(mat, 1720, 1300, _WATER_BASE_HLSL, ["Water", "F", "T", "A"], "CMOT_FLOAT3", "WaterBody")
     connect(wcol, "", fbase, "Water")
     connect(fres, "", fbase, "F")
@@ -1388,7 +1748,7 @@ def build_water_material(tex):
     # window read as a shimmering disc instead of a vague bright patch. Inside the rim a little
     # SnellColor lifts the (see-through) sky; outside it the TIR colour takes over.
     snelle = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1640, parameter_name="SnellEdge", default_value=0.64)
-    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.06)
+    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.045)
     wsub = node(mat, unreal.MaterialExpressionSubtract, 680, 1680)
     connect(cview, "", wsub, "A")
     connect(snelle, "", wsub, "B")
@@ -1407,7 +1767,7 @@ def build_water_material(tex):
     notwin = node(mat, unreal.MaterialExpressionOneMinus, 960, 1860)
     connect(wmask, "", notwin, "Input")
     tircol = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1950, parameter_name="TirColor",
-                  default_value=unreal.LinearColor(0.55, 0.78, 0.80, 1))
+                  default_value=unreal.LinearColor(0.58, 0.84, 0.88, 1))
     tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 2070, parameter_name="TirStrength", default_value=1.6)
     tirf = node(mat, unreal.MaterialExpressionMultiply, 980, 1950)
     connect(tircol, "", tirf, "A")
@@ -1427,7 +1787,7 @@ def build_water_material(tex):
     connect(tirmax, "", tirt, "A")
     connect(notwin, "", tirt, "B")
     snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1600, parameter_name="SnellColor",
-                    default_value=unreal.LinearColor(0.62, 0.82, 0.98, 1))
+                    default_value=unreal.LinearColor(0.68, 0.88, 1.0, 1))
     snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=1.6)
     snellm = node(mat, unreal.MaterialExpressionMultiply, 1120, 1700)
     connect(window, "", snellm, "A")
@@ -1554,7 +1914,7 @@ def build_water_material(tex):
     connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
     iorb = node(mat, unreal.MaterialExpressionScalarParameter, 240, 480, parameter_name="IOR", default_value=1.33)
-    rdist = node(mat, unreal.MaterialExpressionScalarParameter, 240, 560, parameter_name="RefractionDistortion", default_value=1.0)
+    rdist = node(mat, unreal.MaterialExpressionScalarParameter, 240, 560, parameter_name="RefractionDistortion", default_value=0.50)
     rdm = node(mat, unreal.MaterialExpressionMultiply, 400, 520)
     connect(rmag, "", rdm, "A")
     connect(rdist, "", rdm, "B")
@@ -1567,7 +1927,7 @@ def build_water_material(tex):
     # view keeps all of it.
     iorm1 = node(mat, unreal.MaterialExpressionSubtract, 680, 500, const_b=1.0)
     connect(ior0, "", iorm1, "A")
-    arscale = node(mat, unreal.MaterialExpressionScalarParameter, 540, 620, parameter_name="AboveRefractionScale", default_value=0.2)
+    arscale = node(mat, unreal.MaterialExpressionScalarParameter, 540, 620, parameter_name="AboveRefractionScale", default_value=0.16)
     arlerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 680, 620, const_b=1.0)
     connect(arscale, "", arlerp, "A")
     connect(backmask, "", arlerp, "Alpha")
@@ -1611,13 +1971,16 @@ def build_materials(tex):
                      ("deck", lambda: build_deck_material(tex)),
                      ("grass", lambda: build_grass_material(tex)),
                      ("plastic", lambda: build_simple("M_Plastic", (0.8, 0.8, 0.8, 1), 0.45)),
-                     ("puck", lambda: build_simple("M_Puck", (0.02, 0.02, 0.02, 1), 0.5)),
-                     ("metal", lambda: build_simple("M_Metal", (0.86, 0.87, 0.88, 1), 0.28, metallic=1.0)),
-                     ("courtline", lambda: build_simple("M_CourtLine", (0.95, 0.86, 0.08, 1), 0.30)),
-                     ("goal", lambda: build_simple("M_Goal", (0.05, 0.05, 0.06, 1), 0.35, metallic=0.6)),
+                     ("puck", build_puck_material),
+                     ("metal", lambda: build_simple("M_Metal", (0.88, 0.90, 0.92, 1), 0.18, metallic=1.0)),
+                     ("courtline", build_courtline_material),
+                     ("goal", build_goal_material),
+                     ("kerb", lambda: build_simple("M_Kerb", (0.11, 0.13, 0.15, 1), 0.55, metallic=0.05)),
                      ("grate", build_grate_material),
                      ("skin", build_skin_material),
                      ("mask_glass", build_mask_glass_material),
+                     ("bubble", build_bubble_material),
+                     ("splash_ring", build_splash_ring_material),
                      ("pp", lambda: build_underwater_pp(tex)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex)),
                      ("water", lambda: build_water_material(tex)),
@@ -1668,10 +2031,10 @@ def build_uwh_court(mats):
     SPOT_D = 30.0                                # centre / penalty spot diameter
 
     GOAL_LEN = 300.0                             # 3 m trough
-    GOAL_H = 18.0                                # 180 mm ramp crest and back plate
+    GOAL_H = 6.0                                 # ~2.35 in low-profile trough lip & back wall
     TROUGH_D = 12.0                              # 120 mm trough, front to back
-    RAMP_RUN = 18.0                              # 45 deg ramp -> ~300 mm footprint
-    PLATE_T = 3.0                                # 2 mm steel, thickened so it reads on screen
+    RAMP_RUN = 18.0                              # ~18 deg gentle ramp -> ~340 mm footprint
+    PLATE_T = 2.0                                # slim stainless steel plate
 
     GOAL_ARC_R, PEN_ARC_R, CORNER_R = 300.0, 600.0, 100.0
 
@@ -1771,7 +2134,7 @@ def build_uwh_court(mats):
     # the kerb inner face is at 1214 / 3786). Swimmers on the bottom collide with it and have to
     # rise to cross; the puck is clamped to the same box by ASnorkelerGameMode::ArenaBounds.
     KERB_H, KERB_T = 40.0, 8.0
-    kerb_mat = goal_mat
+    kerb_mat = mats.get("kerb") or goal_mat
     KX0, KX1 = X0 - 36.0, X1 + 36.0                               # 1214 .. 3786 (inner faces)
     for tag, ky in (("South", Y0), ("North", Y1)):
         sgn = -1.0 if tag == "South" else 1.0
@@ -1877,9 +2240,13 @@ def build_level(mats):
     spawn(unreal.VolumetricCloud, (0, 0, 0), label="VolumetricCloud")
     fog = spawn(unreal.ExponentialHeightFog, (0, 0, -200), label="HeightFog")
     fc = fog.get_component_by_class(unreal.ExponentialHeightFogComponent)
-    fc.set_editor_property("fog_density", 0.004)
-    fc.set_editor_property("fog_height_falloff", 0.15)
-    fc.set_editor_property("start_distance", 3000.0)
+    fc.set_editor_property("fog_density", 0.009)
+    fc.set_editor_property("fog_height_falloff", 0.22)
+    fc.set_editor_property("start_distance", 2200.0)
+    try:
+        fc.set_editor_property("fog_inscattering_luminance", unreal.LinearColor(0.58, 0.72, 0.86, 1.0))
+    except Exception:
+        pass
     try:
         fc.set_editor_property("volumetric_fog", True)
         fc.set_editor_property("volumetric_fog_scattering_distribution", 0.4)

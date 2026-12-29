@@ -1,10 +1,13 @@
 #include "UwhDeckRefereeStation.h"
 #include "PoolSnorkeler.h"
 #include "PuckActor.h"
+#include "SnorkelerBodyMesh.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerLocalization.h"
 #include "SnorkelerSettings.h"
 #include "UwhSignalSynth.h"
+
+#include "ProceduralMeshComponent.h"
 
 #include "Components/AudioComponent.h"
 #include "Components/SceneComponent.h"
@@ -46,7 +49,12 @@ namespace
 	constexpr float StationStrikerDiameter = 3.4f; // 1 in pipe
 	constexpr float StationStrikerGrip = 5.f;      // held this far from its butt end
 
-	const FVector StationButtonTop(42.f, StationSeatY + 2.f, 84.f);
+	// Control stand & buzzer positioned forward toward the pool, just outside the referee's left knee
+	// (left knee is at X=11, Y=SY+38=-17, outer thigh ~X=18.5; pipe is on the opposite side at X=-28).
+	constexpr float StationStandX = 36.f;
+	constexpr float StationStandY = StationSeatY + 39.f;   // -16 cm (just outside left knee)
+	constexpr float StationStandTopZ = 71.f;
+	const FVector StationButtonTop(32.f, StationSeatY + 45.f, StationStandTopZ + 9.f); // (32, -10, 80)
 	constexpr float StationSpeakerX = 38.f;
 	constexpr float StationSpeakerDepth = 110.f;   // below the water surface
 
@@ -108,14 +116,14 @@ AUwhDeckRefereeStation::AUwhDeckRefereeStation()
 	Segment(TEXT("ChairUprightR"), Cyl, EPartColor::ChairFrame, FVector(-20.f, SY - 27.f, 43.f), FVector(-20.f, SY - 31.f, 88.f), 2.5f, 2.5f, false);
 	Segment(TEXT("ChairUprightL"), Cyl, EPartColor::ChairFrame, FVector(20.f, SY - 27.f, 43.f), FVector(20.f, SY - 31.f, 88.f), 2.5f, 2.5f, false);
 
-	// ---- control stand, on the referee's left ---------------------------------------------------
+	// ---- control stand, forward on the referee's left just outside the left knee ----------------
 	// Deliberately NOT a table: the officials' table proper is ASnorkelerRefTable (docs/ref_table.md)
 	// with its own scoreboard and its two officials, and its reserved deck box is left alone. This is
-	// the small stand beside the chair that the buzzer's control box sits on, within reach of the
-	// seated chief referee. Its top is Z 75, which is what the box and the button heights assume.
-	MakePart(TEXT("StandTop"), Cube, EPartColor::TableTop, nullptr, FVector(46.f, SY - 4.f, 73.5f), NoRot, FVector(38.f, 34.f, 3.f));
-	Segment(TEXT("StandPost"), Cyl, EPartColor::ChairFrame, FVector(46.f, SY - 4.f, 2.f), FVector(46.f, SY - 4.f, 72.f), 5.f, 5.f, false);
-	MakePart(TEXT("StandFoot"), Cube, EPartColor::ChairFrame, nullptr, FVector(46.f, SY - 4.f, 1.5f), NoRot, FVector(30.f, 26.f, 3.f));
+	// the small stand beside the chair that the buzzer's control box sits on, within natural forward
+	// forearm reach of the seated chief referee (elbow down & back by the ribs, 90-120 deg bend).
+	MakePart(TEXT("StandTop"), Cube, EPartColor::TableTop, nullptr, FVector(StationStandX, StationStandY, StationStandTopZ - 1.5f), NoRot, FVector(30.f, 30.f, 3.f));
+	Segment(TEXT("StandPost"), Cyl, EPartColor::ChairFrame, FVector(StationStandX, StationStandY, 2.f), FVector(StationStandX, StationStandY, StationStandTopZ - 3.f), 5.f, 5.f, false);
+	MakePart(TEXT("StandFoot"), Cube, EPartColor::ChairFrame, nullptr, FVector(StationStandX, StationStandY, 1.5f), NoRot, FVector(26.f, 26.f, 3.f));
 
 	// ---- the seated deck referee: white polo, navy shorts and cap, sunglasses -------------------------
 	MakePart(TEXT("RefHips"), Cube, EPartColor::Shorts, nullptr, FVector(0.f, SY - 6.f, 55.f), NoRot, FVector(36.f, 28.f, 18.f));
@@ -141,7 +149,11 @@ AUwhDeckRefereeStation::AUwhDeckRefereeStation()
 	MakePart(TEXT("RefHead"), Ball, EPartColor::Skin, HeadPivot, FVector(0.f, 1.f, 12.f), NoRot, FVector(19.f, 21.f, 23.f));
 	MakePart(TEXT("RefCapCrown"), Cyl, EPartColor::Cap, HeadPivot, FVector(0.f, 1.f, 21.f), NoRot, FVector(21.f, 21.f, 7.f));
 	MakePart(TEXT("RefCapVisor"), Cube, EPartColor::Cap, HeadPivot, FVector(0.f, 13.f, 18.5f), NoRot, FVector(17.f, 12.f, 1.2f));
-	MakePart(TEXT("RefGlasses"), Cube, EPartColor::Dark, HeadPivot, FVector(0.f, 11.f, 13.f), NoRot, FVector(14.f, 1.5f, 4.f));
+	MakePart(TEXT("RefGlassL"),      Ball, EPartColor::Dark, HeadPivot, FVector( 3.6f, 10.6f, 13.0f), FRotator(0.f, -14.f, 0.f), FVector(5.6f, 1.2f, 3.8f));
+	MakePart(TEXT("RefGlassR"),      Ball, EPartColor::Dark, HeadPivot, FVector(-3.6f, 10.6f, 13.0f), FRotator(0.f,  14.f, 0.f), FVector(5.6f, 1.2f, 3.8f));
+	MakePart(TEXT("RefGlassBridge"), Cube, EPartColor::Dark, HeadPivot, FVector( 0.0f, 11.1f, 13.5f), NoRot,                     FVector(2.8f, 1.0f, 0.9f));
+	MakePart(TEXT("RefGlassArmL"),   Cube, EPartColor::Dark, HeadPivot, FVector( 7.3f,  5.5f, 13.5f), FRotator(0.f,  -8.f, 0.f), FVector(0.9f, 10.5f, 0.9f));
+	MakePart(TEXT("RefGlassArmR"),   Cube, EPartColor::Dark, HeadPivot, FVector(-7.3f,  5.5f, 13.5f), FRotator(0.f,   8.f, 0.f), FVector(0.9f, 10.5f, 0.9f));
 
 	// Arms: posed every tick by UpdateReferee (short sleeves: white upper arm, bare forearm).
 	RightUpper = MakePart(TEXT("RefUpperArmR"), Cyl, EPartColor::Shirt, nullptr, FVector::ZeroVector, NoRot, FVector(9.f));
@@ -161,16 +173,16 @@ AUwhDeckRefereeStation::AUwhDeckRefereeStation()
 	Striker = MakePart(TEXT("SignalStriker"), Cyl, EPartColor::StrikerSteel, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
 	PipeParts.Add(Striker);
 
-	// ---- buzzer mode: control box on the table, cable down the wall, underwater speaker ---------------
+	// ---- buzzer mode: control box on the stand, cable down the post & wall, underwater speaker ----
 	BuzzerParts.Add(MakePart(TEXT("BuzzerBox"), Cube, EPartColor::BuzzerBox, nullptr,
-		FVector(StationButtonTop.X, StationButtonTop.Y, 78.5f), NoRot, FVector(12.f, 9.f, 7.f)));
+		FVector(StationButtonTop.X, StationButtonTop.Y, StationStandTopZ + 3.5f), NoRot, FVector(11.f, 9.f, 7.f)));
 	BuzzerParts.Add(MakePart(TEXT("BuzzerButton"), Cyl, EPartColor::Button, nullptr,
 		FVector(StationButtonTop.X, StationButtonTop.Y, StationButtonTop.Z - 1.f), NoRot, FVector(4.5f, 4.5f, 2.f)));
-	// Down the stand's post, then across the deck and the grate to the wall.
+	// Down the stand's post, then across the deck to the coping and down the wall.
 	BuzzerParts.Add(Segment(TEXT("BuzzerCableDesk"), Cyl, EPartColor::Cable,
-		FVector(StationButtonTop.X, SY + 4.f, 75.f), FVector(44.f, SY - 6.f, 4.f), 1.2f, 1.2f, false));
+		FVector(StationButtonTop.X + 4.f, StationButtonTop.Y - 4.f, StationStandTopZ), FVector(StationStandX + 2.f, StationStandY - 2.f, 3.f), 1.2f, 1.2f, false));
 	BuzzerParts.Add(Segment(TEXT("BuzzerCableDeck"), Cyl, EPartColor::Cable,
-		FVector(44.f, SY - 6.f, 4.f), FVector(StationSpeakerX + 2.f, -36.f, 1.f), 1.2f, 1.2f, false));
+		FVector(StationStandX + 2.f, StationStandY - 2.f, 3.f), FVector(StationSpeakerX + 1.f, -8.f, 1.5f), 1.2f, 1.2f, false));
 	CableCoping = MakePart(TEXT("BuzzerCableCoping"), Cyl, EPartColor::Cable, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
 	CableDrop = MakePart(TEXT("BuzzerCableDrop"), Cyl, EPartColor::Cable, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
 	SpeakerBody = MakePart(TEXT("UnderwaterSpeaker"), Cyl, EPartColor::Speaker, nullptr, FVector::ZeroVector, NoRot, FVector(1.f));
@@ -256,7 +268,7 @@ void AUwhDeckRefereeStation::LayoutWaterParts()
 		StationPipeDiameter, StationPipeDiameter, false);
 
 	const float SpeakerZ = WaterZ - StationSpeakerDepth;
-	PlaceSegment(CableCoping, FVector(StationSpeakerX + 2.f, -36.f, 1.f), FVector(StationSpeakerX, 5.f, 5.f), 1.2f, 1.2f, false);
+	PlaceSegment(CableCoping, FVector(StationSpeakerX + 1.f, -8.f, 1.5f), FVector(StationSpeakerX, 5.f, 5.f), 1.2f, 1.2f, false);
 	PlaceSegment(CableDrop, FVector(StationSpeakerX, 6.f, 5.f), FVector(StationSpeakerX, 9.f, SpeakerZ + 13.f), 1.2f, 1.2f, false);
 	PlaceSegment(SpeakerBody, FVector(StationSpeakerX, 5.f, SpeakerZ), FVector(StationSpeakerX, 17.f, SpeakerZ), 26.f, 26.f, false);
 	PlaceSegment(SpeakerGrille, FVector(StationSpeakerX, 17.f, SpeakerZ), FVector(StationSpeakerX, 17.8f, SpeakerZ), 20.f, 20.f, false);
@@ -275,6 +287,7 @@ void AUwhDeckRefereeStation::BeginPlay()
 	Super::BeginPlay();
 
 	ApplyMaterials();
+	BuildGeneratedReferee();
 	LayoutWaterParts();
 	if (AirAudio)
 	{
@@ -373,6 +386,37 @@ void AUwhDeckRefereeStation::Tick(float DeltaSeconds)
 		ShownMode = Wanted;
 		ApplyModeVisibility(ShownMode);
 		bModeApplied = true;
+		// Swap right-hand mesh between open relaxed hand (Buzzer) and closed striker grip (Pipe).
+		if (RefBodyMesh)
+		{
+			FSnkBodyBuildOptions BodyOpts;
+			BodyOpts.Tier = 0;
+			BodyOpts.bFine = false;
+			BodyOpts.bReferee = true;
+			BodyOpts.bFemale = false;
+			BodyOpts.bBareHands = true;
+			BodyOpts.bCloseRightHand = (ShownMode == EUwhSignalMode::Pipe);
+			if (TSharedPtr<const FSnkBodyMesh> NewData = FSnorkelerBodyMeshBuilder::GetBody(BodyOpts))
+			{
+				RefBodyData = NewData;
+				for (int32 SecIdx = 0; SecIdx < RefBodyData->Sections.Num(); ++SecIdx)
+				{
+					const FSnkMeshSection& Sec = RefBodyData->Sections[SecIdx];
+					if (Sec.Positions.IsEmpty()) { RefBodyMesh->ClearMeshSection(SecIdx); continue; }
+					TArray<FVector> Verts; Verts.SetNum(Sec.Positions.Num());
+					TArray<FVector> Norms; Norms.SetNum(Sec.Normals.Num());
+					for (int32 i = 0; i < Sec.Positions.Num(); ++i)
+					{
+						Verts[i] = FVector(Sec.Positions[i]);
+						Norms[i] = FVector(Sec.Normals[i]);
+					}
+					TArray<FVector2D> EmptyUV;
+					TArray<FProcMeshTangent> EmptyTan;
+					RefBodyMesh->CreateMeshSection(SecIdx, Verts, Sec.Indices, Norms, EmptyUV, Sec.Colors, EmptyTan, false);
+				}
+				bRefSkinInitialized = false;
+			}
+		}
 		if (bHasSignal && !bStarted)
 		{
 			ActiveMode = ShownMode;
@@ -707,54 +751,140 @@ void AUwhDeckRefereeStation::UpdateReferee(float DeltaSeconds)
 		}
 	}
 
-	// ---- right arm: the striker, resting along the thigh until it is needed -----------------------------
+	// Exact generated-body shoulder positions in station space (RefBodyRoot + Spine pitched -6 deg).
+	FVector ShR = StationShoulderR;
+	FVector ShL = StationShoulderL;
+	if (RefBodyRoot)
 	{
-		const float Reach = StationStrikerLength - StationStrikerGrip;
-		const FVector Away = StationHorizontal(StationShoulderR - FVector(StationPipeX, StationPipeY, 0.f));
-		const FVector Contact = FVector(StationPipeX, StationPipeY, WaterSurfaceLocalZ + StationPipeLength * 0.5f - StationContactBelowTop)
-			+ Away * (StationPipeDiameter + StationStrikerDiameter) * 0.5f;
-		const FVector ToPipe = StationHorizontal(Contact - StationShoulderR);
-		const FVector ContactDir = (ToPipe + FVector(0.0, 0.0, -0.25)).GetSafeNormal();
-		const FVector RaisedTip = Contact + FVector(0.0, -16.0, 40.0);
-		const FVector RaisedDir = (ToPipe * 0.35 + FVector(0.0, 0.0, 1.0)).GetSafeNormal();
-		const FVector RestWrist(-15.0, StationSeatY + 22.0, 62.0);
-		const FVector RestDir = FVector(0.15, 1.0, -0.15).GetSafeNormal();
-		const FVector RestTip = RestWrist + RestDir * Reach;
-
-		const float Hold = bPipeMode ? Ready : 0.f;
-		const float Hit = bPipeMode ? Strike : 0.f;
-		FVector Tip = FMath::Lerp(RestTip, RaisedTip, Hold);
-		FVector Dir = FMath::Lerp(RestDir, RaisedDir, Hold).GetSafeNormal();
-		Tip = FMath::Lerp(Tip, Contact, Hit);
-		Dir = FMath::Lerp(Dir, ContactDir, Hit).GetSafeNormal();
-
-		// Keep the tip on target: if the wrist would be out of reach, swing the striker toward the
-		// shoulder-to-tip line until it is not (the arm straightens into the blow).
-		const double ArmMax = (StationUpperArm + StationForearm) * 0.985;
-		FVector Wrist = Tip - Dir * Reach;
-		for (int32 Step = 0; Step < 12 && FVector::Dist(Wrist, StationShoulderR) > ArmMax; ++Step)
-		{
-			Dir = FMath::Lerp(Dir, (Tip - StationShoulderR).GetSafeNormal(), 0.3).GetSafeNormal();
-			Wrist = Tip - Dir * Reach;
-		}
-		const FVector Reached = PoseArm(StationShoulderR, Wrist, FVector(-1.0, -0.2, -0.8),
-			RightUpper, RightFore, RightHand, Dir);
-		PlaceSegment(Striker, Reached - Dir * StationStrikerGrip, Reached + Dir * Reach,
-			StationStrikerDiameter, StationStrikerDiameter, false);
+		const FQuat SpineQ = FRotator(-6.f, 0.f, 0.f).Quaternion();
+		const FVector3f PelvisB = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::Pelvis));
+		const FVector3f ShRB    = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::ShoulderR));
+		const FVector3f ShLB    = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::ShoulderL));
+		const FTransform RootXf(RefBodyRoot->GetRelativeRotation(), RefBodyRoot->GetRelativeLocation());
+		ShR = RootXf.TransformPosition(FVector(PelvisB) + SpineQ.RotateVector(FVector(ShRB - PelvisB)));
+		ShL = RootXf.TransformPosition(FVector(PelvisB) + SpineQ.RotateVector(FVector(ShLB - PelvisB)));
 	}
 
-	// ---- left arm: forearm on the table edge, over to the buzzer button when a blast is due ------------
+	// ---- right arm: striker in pipe mode, open hand relaxed on the right thigh in buzzer mode ----------
 	{
-		// Forearm resting on the control stand beside the chair.
-		const FVector RestWrist(36.0, StationSeatY - 6.0, 78.0);
-		const FVector RestDir = FVector(0.4, 0.9, -0.1).GetSafeNormal();
-		const FVector PressDir = (StationHorizontal(StationButtonTop - StationShoulderL) * 0.6 + FVector(0.0, 0.0, -0.8)).GetSafeNormal();
-		const FVector Fingertip = FMath::Lerp(StationButtonTop + FVector(0.0, 0.0, 6.0), StationButtonTop + FVector(0.0, 0.0, 0.5),
-			bPipeMode ? 0.f : Press);
-		const float Hold = bPipeMode ? 0.f : Ready;
-		const FVector Wrist = FMath::Lerp(RestWrist, Fingertip - PressDir * StationHandLength, Hold);
-		const FVector HandDir = FMath::Lerp(RestDir, PressDir, Hold).GetSafeNormal();
-		PoseArm(StationShoulderL, Wrist, FVector(1.0, -0.3, -1.0), LeftUpper, LeftFore, LeftHand, HandDir);
+		constexpr double FistAlongFore = 11.2; // wrist-to-grip-pocket distance along hand -Z
+		constexpr double FistPalmShift = 3.1;  // palm offset into the wrapped fingers/thumb pocket
+		const float Reach = StationStrikerLength - StationStrikerGrip;
+		const FVector Away = StationHorizontal(ShR - FVector(StationPipeX, StationPipeY, 0.f));
+		// Striker arrives end-on: pipe radius + 0.1 cm clearance (no striker radius) so the flat end visibly meets the pipe.
+		const FVector Contact = FVector(StationPipeX, StationPipeY, WaterSurfaceLocalZ + StationPipeLength * 0.5f - StationContactBelowTop)
+			+ Away * (StationPipeDiameter * 0.5f + 0.1f);
+		const FVector ToPipe = StationHorizontal(Contact - ShR);
+		const FVector ContactDir = (ToPipe + FVector(0.0, 0.0, -0.22)).GetSafeNormal();
+		const FVector RaisedTip = Contact + FVector(0.0, -16.0, 38.0);
+		const FVector RaisedDir = (ToPipe * 0.35 + FVector(0.0, 0.0, 1.0)).GetSafeNormal();
+		const FVector RestFist(-15.0, StationSeatY + 30.0, 62.0);
+		const FVector RestDir = FVector(0.10, 1.0, -0.10).GetSafeNormal();
+		const FVector RestTip = RestFist + RestDir * Reach;
+
+		const FVector ArmPole(-0.85, -0.35, -0.85);
+		if (!bPipeMode)
+		{
+			// Buzzer mode: right hand holds nothing, so relax it naturally on the right thigh.
+			const FVector ThighDir = FVector(0.08, 0.96, -0.26).GetSafeNormal();
+			const FVector ThighWrist(-14.5, StationSeatY + 25.0, 62.0);
+			PoseArm(ShR, ThighWrist, ArmPole, RightUpper, RightFore, RightHand, ThighDir);
+		}
+		else
+		{
+			const float Hold = Ready;
+			const float Hit = Strike;
+			FVector Tip = FMath::Lerp(RestTip, RaisedTip, Hold);
+			FVector Dir = FMath::Lerp(RestDir, RaisedDir, Hold).GetSafeNormal();
+			Tip = FMath::Lerp(Tip, Contact, Hit);
+			Dir = FMath::Lerp(Dir, ContactDir, Hit).GetSafeNormal();
+
+			// Helper matching SkinSeatedReferee's HandR palm (-Y) direction in station space so the
+			// striker shaft sits dead-center inside the wrapped fingers & thumb (0, -3.1, -11.2).
+			auto CalcFist = [&](const FVector& W, const FVector& ForeD, const FVector& StickD) -> FVector
+			{
+				const FVector HandZ = -ForeD;
+				const FVector HandX = (StickD - HandZ * FVector::DotProduct(StickD, HandZ)).GetSafeNormal();
+				const FVector HandY = FVector::CrossProduct(HandZ, HandX).GetSafeNormal(); // +Y = back of hand, -Y = palm
+				return W + ForeD * FistAlongFore - HandY * FistPalmShift;
+			};
+
+			const double ArmMax = (StationUpperArm + StationForearm) * 0.985;
+			FVector TargetFist = Tip - Dir * Reach;
+			FVector ForeGuess = (TargetFist - ShR).GetSafeNormal();
+			FVector Wrist = TargetFist - ForeGuess * FistAlongFore;
+			for (int32 Step = 0; Step < 14 && FVector::Dist(Wrist, ShR) > ArmMax; ++Step)
+			{
+				Dir = FMath::Lerp(Dir, (Tip - ShR).GetSafeNormal(), 0.25).GetSafeNormal();
+				TargetFist = Tip - Dir * Reach;
+				ForeGuess = (TargetFist - ShR).GetSafeNormal();
+				Wrist = TargetFist - ForeGuess * FistAlongFore;
+			}
+			FVector Reached = Wrist;
+			FVector RightForeDir = ForeGuess;
+			for (int32 Iter = 0; Iter < 4; ++Iter)
+			{
+				Reached = PoseArm(ShR, Wrist, ArmPole, RightUpper, RightFore, RightHand, Dir);
+				const FVector Elbow = RightUpper ? (RightUpper->GetRelativeLocation() * 2.0 - ShR) : (ShR + FVector(0.0, 0.0, -29.0));
+				RightForeDir = (Reached - Elbow).GetSafeNormal();
+				const FVector ActualFist = CalcFist(Reached, RightForeDir, Dir);
+				const FVector Err = TargetFist - ActualFist;
+				if (Err.SizeSquared() < 1e-4) { break; }
+				Wrist += Err;
+				if (FVector::Dist(Wrist, ShR) > ArmMax)
+				{
+					Wrist = ShR + (Wrist - ShR).GetSafeNormal() * ArmMax;
+				}
+			}
+			Reached = PoseArm(ShR, Wrist, ArmPole, RightUpper, RightFore, RightHand, Dir);
+			const FVector Elbow = RightUpper ? (RightUpper->GetRelativeLocation() * 2.0 - ShR) : (ShR + FVector(0.0, 0.0, -29.0));
+			RightForeDir = (Reached - Elbow).GetSafeNormal();
+			const FVector FistCentre = CalcFist(Reached, RightForeDir, Dir);
+			const FVector StrikerDir = (Hit > 0.01f || Hold > 0.01f) ? (Tip - FistCentre).GetSafeNormal() : Dir;
+			PlaceSegment(Striker, FistCentre - StrikerDir * StationStrikerGrip, FistCentre + StrikerDir * Reach,
+				StationStrikerDiameter, StationStrikerDiameter, false);
+		}
+	}
+
+	// ---- left arm: upper arm close to ribs, elbow down & back, forearm reaching forward --------
+	{
+		constexpr double GenHandTipLen = 15.0; // wrist to fingertip on generated Tier 0 hand
+		const FVector LeftPole(0.18, -0.78, -0.85); // elbow down and back close to ribs
+		if (bPipeMode)
+		{
+			// In pipe mode the left hand rests naturally on the left thigh.
+			const FVector ThighDir = FVector(-0.08, 0.96, -0.26).GetSafeNormal();
+			const FVector ThighWrist(14.5, StationSeatY + 25.0, 62.0);
+			PoseArm(ShL, ThighWrist, LeftPole, LeftUpper, LeftFore, LeftHand, ThighDir);
+		}
+		else
+		{
+			// Rest: hand resting on the stand beside the yellow box; Raised: poised above red button
+			// with minimal wrist bend; Pressed: fingertips resting on top of the red button cap.
+			const FVector RestTip(StationStandX + 7.5, StationStandY - 1.0, StationStandTopZ + 2.2);
+			const FVector RaisedTip = StationButtonTop + FVector(0.0, 2.2, 4.5);
+			const FVector PressTip  = StationButtonTop + FVector(0.0, 2.2, 1.9);
+
+			const FVector RestDir   = FVector(0.28, 0.94, -0.18).GetSafeNormal();
+			const FVector RaisedDir = FVector(0.16, 0.97, -0.18).GetSafeNormal();
+			const FVector PressDir  = FVector(0.14, 0.95, -0.28).GetSafeNormal();
+
+			FVector Tip = FMath::Lerp(RestTip, RaisedTip, Ready);
+			Tip = FMath::Lerp(Tip, PressTip, Press);
+			FVector HandDir = FMath::Lerp(RestDir, RaisedDir, Ready);
+			HandDir = FMath::Lerp(HandDir, PressDir, Press).GetSafeNormal();
+			const FVector Wrist = Tip - HandDir * GenHandTipLen;
+			PoseArm(ShL, Wrist, LeftPole, LeftUpper, LeftFore, LeftHand, HandDir);
+		}
+	}
+
+	if (RefBodyMesh && RefBodyData.IsValid())
+	{
+		const FVector RElbow = RightUpper ? (RightUpper->GetRelativeLocation() * 2.0 - ShR) : (ShR + FVector(0.0, 0.0, -29.0));
+		const FVector RWrist = RightFore ? (RightFore->GetRelativeLocation() * 2.0 - RElbow) : (RElbow + FVector(0.0, 20.0, 0.0));
+		const FVector LElbow = LeftUpper ? (LeftUpper->GetRelativeLocation() * 2.0 - ShL) : (ShL + FVector(0.0, 0.0, -29.0));
+		const FVector LWrist = LeftFore ? (LeftFore->GetRelativeLocation() * 2.0 - LElbow) : (LElbow + FVector(0.0, 20.0, 0.0));
+		SkinSeatedReferee(RElbow, RWrist, LElbow, LWrist);
 	}
 
 	// ---- head: follows the puck, glances at the pipe while striking ---------------------------------
@@ -781,5 +911,258 @@ void AUwhDeckRefereeStation::UpdateReferee(float DeltaSeconds)
 		const float Wanted = FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(FromHead.Y, FromHead.X)) - 90.f, -70.f, 70.f);
 		HeadYaw = (DeltaSeconds > 0.f) ? FMath::FInterpTo(HeadYaw, Wanted, DeltaSeconds, 4.f) : Wanted;
 		HeadPivot->SetRelativeRotation(FRotator(0.f, HeadYaw, 0.f));
+	}
+}
+
+void AUwhDeckRefereeStation::BuildGeneratedReferee()
+{
+	if (!FApp::CanEverRender()) { return; }
+
+	FSnkBodyBuildOptions BodyOpts;
+	BodyOpts.Tier = 0;
+	BodyOpts.bReferee = true;
+	BodyOpts.bFine = false;
+	BodyOpts.Build = static_cast<int32>(ESnkBuild::Athletic);
+	BodyOpts.bBareHands = true;
+	BodyOpts.bCloseRightHand = (USnorkelerSettings::GetSignalMode() == EUwhSignalMode::Pipe);
+	RefBodyData = FSnorkelerBodyMeshBuilder::GetBody(BodyOpts);
+	if (!RefBodyData.IsValid()) { return; }
+
+	const FVector3f PelvisBind = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::Pelvis));
+	const FVector3f HeadBind   = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::Head));
+	// With Spine pitched +6 deg forward (+Y in station space), place RefBodyRoot so the skinned Head
+	// bone lands directly at HeadPivot + (0, 1, 12) = (0, StationSeatY + 7, 132), seating the head flush on the neck.
+	const float SpineRad = FMath::DegreesToRadians(6.f);
+	const float TorsoLen = HeadBind.Z - PelvisBind.Z;
+	const float HeadFwd  = TorsoLen * FMath::Sin(SpineRad);
+	const float HeadUp   = PelvisBind.Z + TorsoLen * FMath::Cos(SpineRad);
+	RefBodyRoot = NewObject<USceneComponent>(this, TEXT("RefGenBodyRoot"));
+	RefBodyRoot->SetupAttachment(Root);
+	RefBodyRoot->SetRelativeLocation(FVector(0.0, (StationSeatY + 7.0) - HeadFwd, 132.0 - HeadUp));
+	RefBodyRoot->SetRelativeRotation(FRotator(0.f, 90.f, 0.f));
+	RefBodyRoot->RegisterComponent();
+
+	RefBodyMesh = NewObject<UProceduralMeshComponent>(this, TEXT("RefGenBody"));
+	RefBodyMesh->SetupAttachment(RefBodyRoot);
+	RefBodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+#if PLATFORM_IOS || PLATFORM_ANDROID
+	const bool bShadow = false;
+#else
+	const bool bShadow = (!GetWorld() || GetWorld()->GetFeatureLevel() > ERHIFeatureLevel::ES3_1);
+#endif
+	RefBodyMesh->SetCastShadow(bShadow);
+	RefBodyMesh->RegisterComponent();
+
+	UMaterialInterface* SkinMatBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_Skin.M_Skin"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UMaterialInstanceDynamic* SkinMid = SkinMatBase ? UMaterialInstanceDynamic::Create(SkinMatBase, this) : nullptr;
+	if (SkinMid)
+	{
+		SkinMid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.62f, 0.42f, 0.30f));
+		SkinMid->SetScalarParameterValue(TEXT("Roughness"), 0.50f);
+		SkinMid->SetScalarParameterValue(TEXT("Wetness"), 0.0f);
+	}
+	UMaterialInterface* SkinMat = SkinMid ? static_cast<UMaterialInterface*>(SkinMid) : ColorMaterials[static_cast<int32>(EPartColor::Skin)].Get();
+	UMaterialInterface* ShortsMat = ColorMaterials[static_cast<int32>(EPartColor::Shorts)];
+	UMaterialInterface* ShirtMat = ColorMaterials[static_cast<int32>(EPartColor::Shirt)];
+
+	for (int32 SecIdx = 0; SecIdx < RefBodyData->Sections.Num(); ++SecIdx)
+	{
+		const FSnkMeshSection& Sec = RefBodyData->Sections[SecIdx];
+		if (Sec.Positions.IsEmpty()) { continue; }
+		TArray<FVector> Verts; Verts.SetNum(Sec.Positions.Num());
+		TArray<FVector> Norms; Norms.SetNum(Sec.Normals.Num());
+		for (int32 i = 0; i < Sec.Positions.Num(); ++i)
+		{
+			Verts[i] = FVector(Sec.Positions[i]);
+			Norms[i] = FVector(Sec.Normals[i]);
+		}
+		TArray<FVector2D> EmptyUV;
+		TArray<FProcMeshTangent> EmptyTan;
+		RefBodyMesh->CreateMeshSection(SecIdx, Verts, Sec.Indices, Norms, EmptyUV, Sec.Colors, EmptyTan, false);
+		UMaterialInterface* Mat = SkinMat;
+		if (SecIdx == static_cast<int32>(ESnkBodySection::Suit)) { Mat = ShortsMat; }
+		else if (SecIdx == static_cast<int32>(ESnkBodySection::Top)) { Mat = ShirtMat; }
+		RefBodyMesh->SetMaterial(SecIdx, Mat);
+	}
+
+	FSnkHeadOptions HeadOpts;
+	HeadOpts.Tier = 0;
+	HeadOpts.bFine = false;
+	HeadOpts.bFemale = false;
+	HeadOpts.bBare = true;
+	HeadOpts.Face = 1;
+	if (TSharedPtr<const FSnkBodyMesh> HeadData = FSnorkelerBodyMeshBuilder::GetHead(HeadOpts))
+	{
+		if (HeadData->Sections.Num() > 0 && !HeadData->Sections[0].Positions.IsEmpty())
+		{
+			const FSnkMeshSection& Sec = HeadData->Sections[0];
+			RefHeadMesh = NewObject<UProceduralMeshComponent>(this, TEXT("RefGenHead"));
+			RefHeadMesh->SetupAttachment(HeadPivot);
+			RefHeadMesh->SetRelativeLocation(FVector(0.0, 1.0, 12.0));
+			RefHeadMesh->SetRelativeRotation(FRotator(0.f, 90.f, 0.f));
+			RefHeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			RefHeadMesh->SetCastShadow(bShadow);
+			RefHeadMesh->RegisterComponent();
+
+			TArray<FVector> Verts; Verts.SetNum(Sec.Positions.Num());
+			TArray<FVector> Norms; Norms.SetNum(Sec.Normals.Num());
+			for (int32 i = 0; i < Sec.Positions.Num(); ++i)
+			{
+				Verts[i] = FVector(Sec.Positions[i]);
+				Norms[i] = FVector(Sec.Normals[i]);
+			}
+			TArray<FProcMeshTangent> EmptyTan;
+			RefHeadMesh->CreateMeshSection(0, Verts, Sec.Indices, Norms, Sec.Paint, Sec.Colors, EmptyTan, false);
+			RefHeadMesh->SetMaterial(0, SkinMat);
+		}
+	}
+
+	for (UStaticMeshComponent* Part : Parts)
+	{
+		if (!Part) { continue; }
+		const FString N = Part->GetName();
+		if (N == TEXT("RefHips") || N.StartsWith(TEXT("RefThigh")) || N.StartsWith(TEXT("RefShin"))
+			|| N == TEXT("RefTorso") || N.StartsWith(TEXT("RefShoulder")) || N == TEXT("RefNeck")
+			|| N == TEXT("RefHead") || N.StartsWith(TEXT("RefUpperArm")) || N.StartsWith(TEXT("RefForearm"))
+			|| N.StartsWith(TEXT("RefHand")))
+		{
+			Part->SetVisibility(false, false);
+		}
+	}
+}
+
+void AUwhDeckRefereeStation::SkinSeatedReferee(const FVector& RightElbow, const FVector& RightWrist,
+	const FVector& LeftElbow, const FVector& LeftWrist)
+{
+	if (!RefBodyMesh || !RefBodyData.IsValid() || !RefBodyRoot) { return; }
+
+	// Re-skin only when the referee's pose actually changed.
+	if (bRefSkinInitialized
+		&& FVector::DistSquared(RightElbow, LastSkinRightElbow) < 1e-4
+		&& FVector::DistSquared(RightWrist, LastSkinRightWrist) < 1e-4
+		&& FVector::DistSquared(LeftElbow,  LastSkinLeftElbow)  < 1e-4
+		&& FVector::DistSquared(LeftWrist,  LastSkinLeftWrist)  < 1e-4
+		&& FMath::Abs(HeadYaw - LastSkinHeadYaw) < 1e-2f)
+	{
+		return;
+	}
+	bRefSkinInitialized = true;
+	LastSkinRightElbow = RightElbow;
+	LastSkinRightWrist = RightWrist;
+	LastSkinLeftElbow  = LeftElbow;
+	LastSkinLeftWrist  = LeftWrist;
+	LastSkinHeadYaw    = HeadYaw;
+
+	constexpr int32 NumBones = static_cast<int32>(ESnkBodyBone::Count);
+	FQuat LocalRot[NumBones];
+	for (int32 b = 0; b < NumBones; ++b) { LocalRot[b] = FQuat::Identity; }
+
+	auto PitchQ = [](float Deg) { return FRotator(Deg, 0.f, 0.f).Quaternion(); };
+	LocalRot[static_cast<int32>(ESnkBodyBone::Spine)]  = PitchQ(-6.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::HipL)]   = PitchQ(84.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::HipR)]   = PitchQ(84.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::KneeL)]  = PitchQ(-82.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::KneeR)]  = PitchQ(-82.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::AnkleL)] = PitchQ(-2.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::AnkleR)] = PitchQ(-2.f);
+	LocalRot[static_cast<int32>(ESnkBodyBone::Head)]   = FRotator(0.f, HeadYaw, 0.f).Quaternion();
+
+	auto ToBodyDir = [](const FVector& D) -> FVector { return FVector(D.Y, -D.X, D.Z).GetSafeNormal(); };
+	const FQuat SpineQ = LocalRot[static_cast<int32>(ESnkBodyBone::Spine)];
+
+	const FVector3f PelvisB = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::Pelvis));
+	const FVector3f ShRB    = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::ShoulderR));
+	const FVector3f ShLB    = FSnorkelerBodyMeshBuilder::GetBindPosition(static_cast<int32>(ESnkBodyBone::ShoulderL));
+	const FTransform RootXf(RefBodyRoot->GetRelativeRotation(), RefBodyRoot->GetRelativeLocation());
+	const FVector GenShR = RootXf.TransformPosition(FVector(PelvisB) + SpineQ.RotateVector(FVector(ShRB - PelvisB)));
+	const FVector GenShL = RootXf.TransformPosition(FVector(PelvisB) + SpineQ.RotateVector(FVector(ShLB - PelvisB)));
+
+	{
+		const FVector UpperDir = ToBodyDir(RightElbow - GenShR);
+		const FVector ForeDir  = ToBodyDir(RightWrist - RightElbow);
+		const FQuat ShWorld = FQuat::FindBetweenNormals(FVector(0.0, 0.0, -1.0), UpperDir);
+		LocalRot[static_cast<int32>(ESnkBodyBone::ShoulderR)] = SpineQ.Inverse() * ShWorld;
+		// Orient the forearm itself to the hand's roll (palm down in buzzer mode, grip-aligned in pipe mode)
+		// so LocalRot[HandR] stays near identity with zero 180-deg forearm twist pinch.
+		FQuat ForeWorld;
+		if (Striker && ShownMode == EUwhSignalMode::Pipe)
+		{
+			const FVector StrikerAxisBody = ToBodyDir(Striker->GetRelativeRotation().RotateVector(FVector::UpVector));
+			ForeWorld = FRotationMatrix::MakeFromZX(-ForeDir, StrikerAxisBody).ToQuat();
+		}
+		else
+		{
+			ForeWorld = FRotationMatrix::MakeFromZY(-ForeDir, FVector(0.0, 0.0, 1.0)).ToQuat();
+		}
+		LocalRot[static_cast<int32>(ESnkBodyBone::ElbowR)] = ShWorld.Inverse() * ForeWorld;
+		LocalRot[static_cast<int32>(ESnkBodyBone::HandR)]  = FQuat::Identity;
+	}
+	{
+		const FVector UpperDir = ToBodyDir(LeftElbow - GenShL);
+		const FVector ForeDir  = ToBodyDir(LeftWrist - LeftElbow);
+		const FQuat ShWorld = FQuat::FindBetweenNormals(FVector(0.0, 0.0, -1.0), UpperDir);
+		LocalRot[static_cast<int32>(ESnkBodyBone::ShoulderL)] = SpineQ.Inverse() * ShWorld;
+		// Orient the forearm itself palm-down (+Y -> -Z) so LocalRot[HandL] only carries the small
+		// wrist pitch (0..15 deg), never a 180-deg twist pinch across the forearm rings.
+		const FQuat ForeWorld = FRotationMatrix::MakeFromZY(-ForeDir, FVector(0.0, 0.0, -1.0)).ToQuat();
+		LocalRot[static_cast<int32>(ESnkBodyBone::ElbowL)] = ShWorld.Inverse() * ForeWorld;
+		FVector TargetHandDir = ForeDir;
+		if (ShownMode == EUwhSignalMode::Buzzer)
+		{
+			const FVector ToBtn = StationButtonTop - LeftWrist;
+			if (ToBtn.Size() < 22.0)
+			{
+				const double BtnBlend = (LeftWrist.Z < StationButtonTop.Z + 3.0) ? 0.50 : 0.20;
+				TargetHandDir = FMath::Lerp(ForeDir, ToBodyDir(ToBtn), BtnBlend).GetSafeNormal();
+			}
+			else
+			{
+				TargetHandDir = FMath::Lerp(ForeDir, ToBodyDir(FVector(0.28, 0.94, -0.18)), 0.35).GetSafeNormal();
+			}
+		}
+		const FQuat HandWorld = FRotationMatrix::MakeFromZY(-TargetHandDir, FVector(0.0, 0.0, -1.0)).ToQuat();
+		LocalRot[static_cast<int32>(ESnkBodyBone::HandL)] = ForeWorld.Inverse() * HandWorld;
+	}
+
+	FTransform BoneBody[NumBones];
+	BoneBody[0] = FTransform::Identity;
+	for (int32 b = 1; b < NumBones; ++b)
+	{
+		const int32 Parent = FSnorkelerBodyMeshBuilder::GetParent(b);
+		const FTransform Local(LocalRot[b], FVector(FSnorkelerBodyMeshBuilder::GetBindOffset(b)));
+		BoneBody[b] = Local * BoneBody[Parent];
+	}
+
+	const int32 NumKeys = RefBodyData->Keys.Num();
+	TArray<FTransform> Palette;
+	Palette.SetNum(NumKeys);
+	for (int32 k = 0; k < NumKeys; ++k)
+	{
+		const FSnkSkinKey Key = RefBodyData->Keys[k];
+		const int32 Bone = Key.Bone;
+		const int32 Parent = FSnorkelerBodyMeshBuilder::GetParent(Bone);
+		const FVector BindPos(FSnorkelerBodyMeshBuilder::GetBindPosition(Bone));
+		const FQuat PartRot = (Bone > 0) ? FSnorkelerBodyMeshBuilder::PartialRotation(Bone, LocalRot[Bone], Key.Blend) : FQuat::Identity;
+		const FTransform ParentT = (Parent >= 0) ? BoneBody[Parent] : FTransform::Identity;
+		const FTransform JointT(PartRot, FVector(FSnorkelerBodyMeshBuilder::GetBindOffset(Bone)));
+		const FTransform WorldJ = JointT * ParentT;
+		Palette[k] = FTransform(FQuat::Identity, -BindPos) * WorldJ;
+	}
+
+	for (int32 SecIdx = 0; SecIdx < RefBodyData->Sections.Num(); ++SecIdx)
+	{
+		const FSnkMeshSection& Sec = RefBodyData->Sections[SecIdx];
+		if (Sec.Positions.IsEmpty()) { continue; }
+		TArray<FVector> Verts; Verts.SetNum(Sec.Positions.Num());
+		TArray<FVector> Norms; Norms.SetNum(Sec.Normals.Num());
+		for (int32 i = 0; i < Sec.Positions.Num(); ++i)
+		{
+			const FTransform& T = Palette[Sec.KeyIndex[i]];
+			Verts[i] = T.TransformPosition(FVector(Sec.Positions[i]));
+			Norms[i] = T.TransformVectorNoScale(FVector(Sec.Normals[i]));
+		}
+		TArray<FVector2D> EmptyUV;
+		TArray<FProcMeshTangent> EmptyTan;
+		RefBodyMesh->UpdateMeshSection(SecIdx, Verts, Norms, EmptyUV, Sec.Colors, EmptyTan);
 	}
 }

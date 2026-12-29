@@ -92,17 +92,76 @@ static bool InsideAlong(const FVector3f& P, const std::vector<FVector>& Pts, con
 	return Hits & 1;
 }
 
+static int CheckShoulderSeat(const FSnkBodyMesh& Mesh, const FCase& Case)
+{
+	const bool bLeft = Case.O.bLeftHanded;
+	const double Side = bLeft ? -1.0 : 1.0;
+	const int32 Shoulder = (int32)(bLeft ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR);
+	Pose P = MakePose("rest");
+	P.Local[Shoulder] = Rot(177, 0, -12 * Side);
+	const FVector Shift = FVector(0.0, 0.0, 9.0) + P.Local[Shoulder].Dir(FVector(0.0, 0.0, -8.0));
+	P.Local[Shoulder].T = FVector(Builder::GetBindOffset(Shoulder)) + Shift;
+	const FSnkShoulderSkinPose Support = Builder::MakeShoulderSkinPose(Shift, FVector(0.0, Side, 0.0), FVector(0.0, 0.0, 1.0), Case.O.Tier);
+	const std::vector<Xf> Palette = MakePalette(Mesh, P);
+	const FVector ArmUp = P.Local[Shoulder].Dir(FVector(0.0, 0.0, 1.0));
+	std::vector<FVector> Torso, Uncompensated, Cap, UncompensatedCap;
+	std::vector<int32> Tris;
+	for (const FSnkMeshSection& S : Mesh.Sections)
+	{
+		const int32 Start = (int32)Torso.size();
+		for (int32 V = 0; V < S.Positions.Num(); ++V)
+		{
+			Torso.push_back(Palette[S.KeyIndex[V]].Point(FVector(S.Positions[V])));
+		}
+		Uncompensated.insert(Uncompensated.end(), Torso.begin() + Start, Torso.end());
+		for (int32 I = 0; I < S.TorsoIndexCount; ++I) { Tris.push_back(Start + S.Indices[I]); }
+		for (const FSnkShoulderSkin& Skin : S.ShoulderSkin)
+		{
+			if (Skin.bLeft != bLeft) { continue; }
+			FVector Normal = Palette[S.KeyIndex[Skin.Vertex]].Dir(FVector(S.Normals[Skin.Vertex]));
+			Builder::ApplyShoulderSkin(Skin, Support, Torso[Start + Skin.Vertex], Normal);
+		}
+		for (const FSnkShoulderCapSkin& Skin : S.ShoulderCapSkin)
+		{
+			if (Skin.bLeft != bLeft) { continue; }
+			FVector Normal = Palette[S.KeyIndex[Skin.Vertex]].Dir(FVector(S.Normals[Skin.Vertex]));
+			Builder::ApplyShoulderCapSkin(Skin, Support, ArmUp, Torso[Start + Skin.Vertex], Normal);
+		}
+		for (const int32 V : S.ShoulderRootVertices)
+		{
+			if (S.Positions[V].Y * Side > 0.0)
+			{
+				Cap.push_back(Torso[Start + V]);
+				UncompensatedCap.push_back(Uncompensated[Start + V]);
+			}
+		}
+	}
+	int Outside = 0, OutsideUncompensated = 0;
+	const FVector Ray(1.0, 0.234, -0.171);
+	for (size_t I = 0; I < Cap.size(); ++I)
+	{
+		Outside += !InsideAlong(FVector3f(Cap[I]), Torso, Tris, Ray);
+		OutsideUncompensated += !InsideAlong(FVector3f(UncompensatedCap[I]), Uncompensated, Tris, Ray);
+	}
+	EXPECT(Cap.size() > 4 && !Tris.empty(), "%s shoulder samples missing", Case.Name.c_str());
+	EXPECT(Outside == 0, "%s: %d / %d shifted deltoid-root vertices outside (old skin %d)",
+		Case.Name.c_str(), Outside, (int)Cap.size(), OutsideUncompensated);
+	return OutsideUncompensated;
+}
+
 static int RunChecks()
 {
 	const std::vector<FCase> Cases = AllCases();
 	double Slowest = 0;
 	int32 Most[4] = { 0, 0, 0, 0 };
+	int UnseatedWithoutSupport = 0;
 	for (const FCase& C : Cases)
 	{
 		const auto T0 = std::chrono::steady_clock::now();
 		const TSharedPtr<const FSnkBodyMesh> Body = Builder::GetBody(C.O);
 		Slowest = FMath::Max(Slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count());
 		CheckSurface(*Body, C.Name);
+		UnseatedWithoutSupport += CheckShoulderSeat(*Body, C);
 		const int Level = C.O.bFine ? 0 : C.O.Tier + 1;
 		Most[Level] = FMath::Max(Most[Level], Body->NumTriangles());
 		EXPECT(Body->NumDrawnSections() <= 4, "%s", C.Name.c_str());
@@ -129,6 +188,32 @@ static int RunChecks()
 			}
 		}
 		EXPECT(Out == 0, "%s: %d foot vertices poke through the fin pocket", C.Name.c_str(), Out);
+
+		if (!C.O.bReferee)
+		{
+			const int32 FreeHand = (int32)(C.O.bLeftHanded ? ESnkBodyBone::HandR : ESnkBodyBone::HandL);
+			const FVector3f Wrist = Builder::GetBindPosition(FreeHand);
+			int OutsideFloorBounds = 0;
+			for (const FSnkMeshSection& S : Body->Sections)
+			{
+				for (int32 V = 0; V < S.Positions.Num(); ++V)
+				{
+					const FSnkSkinKey& K = Body->Keys[S.KeyIndex[V]];
+					if (K.Bone != FreeHand || K.Blend < 0.999f) { continue; }
+					const FVector P(S.Positions[V] - Wrist);
+					bool bCovered = false;
+					for (int32 Index = 0; Index < Builder::FreeHandFloorBoundCount; ++Index)
+					{
+						FVector Center;
+						double Radius;
+						Builder::GetFreeHandFloorBound(Index, !C.O.bLeftHanded, Center, Radius);
+						bCovered |= (P - Center).Size() <= Radius;
+					}
+					if (!bCovered) { ++OutsideFloorBounds; }
+				}
+			}
+			EXPECT(OutsideFloorBounds == 0, "%s: %d free hand vertices outside the turn floor guard", C.Name.c_str(), OutsideFloorBounds);
+		}
 	}
 
 	double SlowestHead = 0;
@@ -207,6 +292,8 @@ static int RunChecks()
 		}
 	} } }
 	EXPECT((int)Noses.size() == 2 * FSnkHeadOptions::NumFaces, "%d different faces", (int)Noses.size());
+
+	printf("Shoulder seat: %d cap vertices outside with the old translation weights\n", UnseatedWithoutSupport);
 
 	// Budgets (docs/ios_rendering.md 0.2): up to 16 pawns at tier 0, a few of them close enough for fine.
 	EXPECT(Most[0] < 24000, "fine body %d tris", Most[0]);
