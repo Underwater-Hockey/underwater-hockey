@@ -162,6 +162,7 @@ struct FSnkDiveSurfaceState
 	float KneeFlexDeg = 0.f,       KneeFlexVel = 0.f;
 	float AnklePitchDeg = 0.f,     AnklePitchVel = 0.f;
 	float StickArmLeadWeight = 0.f, StickArmLeadVel = 0.f;
+	float DiveLiftZCm = 0.f,       DiveLiftZVel = 0.f;
 	float DolphinPhase = 0.f;
 
 	void Reset()
@@ -183,6 +184,7 @@ struct FSnkDiveSurfaceState
 		KneeFlexDeg = KneeFlexVel = 0.f;
 		AnklePitchDeg = AnklePitchVel = 0.f;
 		StickArmLeadWeight = StickArmLeadVel = 0.f;
+		DiveLiftZCm = DiveLiftZVel = 0.f;
 		DolphinPhase = 0.f;
 	}
 
@@ -196,7 +198,8 @@ struct FSnkDiveSurfaceState
 			&& FMath::Abs(NeckHeadPitchDeg) < Eps
 			&& FMath::Abs(HipFlexDeg) < Eps
 			&& FMath::Abs(KneeFlexDeg) < Eps
-			&& StickArmLeadWeight < Eps;
+			&& StickArmLeadWeight < Eps
+			&& FMath::Abs(DiveLiftZCm) < Eps;
 	}
 };
 
