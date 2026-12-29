@@ -246,6 +246,11 @@ namespace
 		float MaxWristBendDeg = 0.f;
 		float MaxElbowBendDeg = 0.f;
 		float MinElbowBendDeg = 180.f;
+		float MaxHipExtDeg = 0.f;
+		float MaxHipAbdDeg = 0.f;
+		float MaxHipFlexDeg = 0.f;
+		float MaxHipAddDeg = 0.f;
+		float MaxKneeDeg = 0.f;
 		FString MaxJointStepName;
 	};
 
@@ -256,6 +261,99 @@ namespace
 		const double Deg = VecDeg.Size();
 		if (Deg < 1e-3) { return FQuat::Identity; }
 		return FQuat(VecDeg / Deg, FMath::DegreesToRadians(Deg));
+	}
+
+	FVector QuatToAxisAngleVecDeg(const FQuat& QIn)
+	{
+		FQuat Q = QIn.GetNormalized();
+		if (Q.W < 0.0) { Q = -Q; }
+		FVector Axis = FVector::UpVector;
+		float AngleRad = 0.f;
+		Q.ToAxisAndAngle(Axis, AngleRad);
+		if (AngleRad < 1e-4f) { return FVector::ZeroVector; }
+		return Axis * static_cast<double>(FMath::RadiansToDegrees(AngleRad));
+	}
+
+	// Measure hip thigh swing in Pelvis local space (rest thigh = -Z; +X = forward flexion, -X = backward extension,
+	// outward = -Y for left leg (Side==0), +Y for right leg (Side==1)).
+	void MeasureHipSwingDeg(const FQuat& HipLocalQ, int32 Side, double& OutFlexDeg, double& OutAbdDeg)
+	{
+		const double OutSign = (Side == 0) ? -1.0 : 1.0;
+		const FVector D = HipLocalQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+		const double TotalAngleDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(-D.Z, -1.0, 1.0)));
+		const double DOut = D.Y * OutSign;
+		const double HorizLen = FMath::Sqrt(D.X * D.X + DOut * DOut);
+		if (HorizLen > 1e-6)
+		{
+			OutFlexDeg = TotalAngleDeg * (D.X / HorizLen);
+			OutAbdDeg  = TotalAngleDeg * (DOut / HorizLen);
+		}
+		else
+		{
+			OutFlexDeg = 0.0;
+			OutAbdDeg  = 0.0;
+		}
+	}
+
+	// Human directional hip cone counting existing kick/turn pose + added separation:
+	// backward extension <= 25 deg, outward abduction <= 40 deg, forward flexion <= 95 deg, inward adduction <= 20 deg.
+	// Never makes a pose worse than BaseHipLocalQ.
+	FQuat ClampHipLocalRotation(const FQuat& BaseHipLocalQ, const FQuat& CandidateHipLocalQ, int32 Side, double* OutExcessDeg = nullptr)
+	{
+		double BaseFlex = 0.0, BaseAbd = 0.0;
+		MeasureHipSwingDeg(BaseHipLocalQ, Side, BaseFlex, BaseAbd);
+
+		const double LimFlex = FMath::Max(95.0,  BaseFlex);
+		const double LimExt  = FMath::Max(25.0, -BaseFlex);
+		const double LimAbd  = FMath::Max(40.0,  BaseAbd);
+		const double LimAdd  = FMath::Max(20.0, -BaseAbd);
+
+		const double BaseRx = (BaseFlex >= 0.0) ? LimFlex : LimExt;
+		const double BaseRy = (BaseAbd  >= 0.0) ? LimAbd  : LimAdd;
+		const double EllMax = FMath::Max(1.0, FMath::Sqrt(FMath::Square(BaseFlex / BaseRx) + FMath::Square(BaseAbd / BaseRy)));
+
+		double CandFlex = 0.0, CandAbd = 0.0;
+		MeasureHipSwingDeg(CandidateHipLocalQ, Side, CandFlex, CandAbd);
+
+		const double CandRx = (CandFlex >= 0.0) ? LimFlex : LimExt;
+		const double CandRy = (CandAbd  >= 0.0) ? LimAbd  : LimAdd;
+		const double R = FMath::Sqrt(FMath::Square(CandFlex / CandRx) + FMath::Square(CandAbd / CandRy));
+		if (R <= EllMax)
+		{
+			if (OutExcessDeg) { *OutExcessDeg = 0.0; }
+			return CandidateHipLocalQ;
+		}
+
+		const double Scale = EllMax / R;
+		const double ClampedFlex = CandFlex * Scale;
+		const double ClampedAbd  = CandAbd  * Scale;
+		if (OutExcessDeg)
+		{
+			*OutExcessDeg = FMath::Sqrt(FMath::Square(CandFlex - ClampedFlex) + FMath::Square(CandAbd - ClampedAbd));
+		}
+
+		const double OutSign = (Side == 0) ? -1.0 : 1.0;
+		const double ClampedAngDeg = FMath::Sqrt(ClampedFlex * ClampedFlex + ClampedAbd * ClampedAbd);
+		FVector DClamped(0.0, 0.0, -1.0);
+		if (ClampedAngDeg > 1e-4)
+		{
+			const double Rad = FMath::DegreesToRadians(ClampedAngDeg);
+			const double S = FMath::Sin(Rad);
+			DClamped = FVector(
+				(ClampedFlex / ClampedAngDeg) * S,
+				OutSign * (ClampedAbd / ClampedAngDeg) * S,
+				-FMath::Cos(Rad)).GetSafeNormal();
+		}
+		const FVector DCand = CandidateHipLocalQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+		const FQuat FixSwing = FQuat::FindBetweenNormals(DCand, DClamped);
+		return (FixSwing * CandidateHipLocalQ).GetNormalized();
+	}
+
+	// Positive angle = normal anatomical backward knee flexion (heel toward glute).
+	float MeasureKneeFlexDeg(const FQuat& KneeLocalQ)
+	{
+		const FVector Shin = KneeLocalQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+		return FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(-Shin.X), static_cast<float>(-Shin.Z)));
 	}
 
 	FVector ClampVecLen(const FVector& V, double MaxLen)
@@ -747,7 +845,7 @@ namespace
 			BoneBody[HaIdx] = BoneLocal[HaIdx] * BoneBody[ElIdx];
 		}
 
-		// 5. Leg & fin separation (L=0, R=1)
+		// 5. Leg & fin separation (L=0, R=1) with human directional hip cone + total knee cap
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			if (!S.LegHipRotVecDeg[Side].IsNearlyZero(0.05) || FMath::Abs(S.LegKneeDeg[Side]) > 0.05f || FMath::Abs(S.LegAnkleDeg[Side]) > 0.05f)
@@ -755,16 +853,23 @@ namespace
 				const int32 HipIdx   = static_cast<int32>(Side == 0 ? ESnkBodyBone::HipL   : ESnkBodyBone::HipR);
 				const int32 KneeIdx  = static_cast<int32>(Side == 0 ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR);
 				const int32 AnkleIdx = static_cast<int32>(Side == 0 ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
+				const FQuat BaseHipLocalQ = BoneLocal[HipIdx].GetRotation();
 				const FQuat HipQ = AxisAngleVecDegToQuat(S.LegHipRotVecDeg[Side]);
-				BoneBody[HipIdx].SetRotation((HipQ * BoneBody[HipIdx].GetRotation()).GetNormalized());
-				BoneLocal[HipIdx] = BoneBody[HipIdx] * BoneBody[PelvisIdx].Inverse();
-				BoneBody[KneeIdx] = BoneLocal[KneeIdx] * BoneBody[HipIdx];
-				if (FMath::Abs(S.LegKneeDeg[Side]) > 0.05f)
+				const FQuat CandHipBodyQ = (HipQ * BoneBody[HipIdx].GetRotation()).GetNormalized();
+				const FQuat CandHipLocalQ = (BoneBody[PelvisIdx].GetRotation().Inverse() * CandHipBodyQ).GetNormalized();
+				const FQuat ClampedHipLocalQ = ClampHipLocalRotation(BaseHipLocalQ, CandHipLocalQ, Side);
+				BoneLocal[HipIdx].SetRotation(ClampedHipLocalQ);
+				BoneBody[HipIdx] = BoneLocal[HipIdx] * BoneBody[PelvisIdx];
+
+				const float BaseKneeDeg = MeasureKneeFlexDeg(BoneLocal[KneeIdx].GetRotation());
+				const float MaxKneeTotal = FMath::Max(125.f, BaseKneeDeg);
+				const float ClampedAddKnee = FMath::Clamp(S.LegKneeDeg[Side], 0.f, FMath::Max(0.f, MaxKneeTotal - BaseKneeDeg));
+				if (ClampedAddKnee > 0.05f)
 				{
-					const FQuat KneeQ(FVector::RightVector, FMath::DegreesToRadians(S.LegKneeDeg[Side]));
+					const FQuat KneeQ(FVector::RightVector, FMath::DegreesToRadians(ClampedAddKnee));
 					BoneLocal[KneeIdx].SetRotation((BoneLocal[KneeIdx].GetRotation() * KneeQ).GetNormalized());
-					BoneBody[KneeIdx] = BoneLocal[KneeIdx] * BoneBody[HipIdx];
 				}
+				BoneBody[KneeIdx] = BoneLocal[KneeIdx] * BoneBody[HipIdx];
 				BoneBody[AnkleIdx] = BoneLocal[AnkleIdx] * BoneBody[KneeIdx];
 				if (FMath::Abs(S.LegAnkleDeg[Side]) > 0.05f)
 				{
@@ -1315,15 +1420,30 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 				if (Axis.SizeSquared() < 0.04) { Axis = FVector::RightVector; }
 			}
 			Axis.Normalize();
-			const float DeltaDeg = FMath::Clamp(ResLegMaxDepth[Side] * 3.4f, 0.f, 38.f);
-			TargetLegRotVec[Side] = ClampVecLen(State.LegHipRotVecDeg[Side] + Axis * DeltaDeg, 68.0);
-			if (ResLegDistalDepth[Side] > 0.f || ResLegMaxDepth[Side] > 3.f)
+			const int32 PelvisIdx = static_cast<int32>(ESnkBodyBone::Pelvis);
+			const int32 KneeIdx   = static_cast<int32>(Side == 0 ? ESnkBodyBone::KneeL : ESnkBodyBone::KneeR);
+			const float DeltaDeg  = FMath::Clamp(ResLegMaxDepth[Side] * 3.4f, 0.f, 38.f);
+			const FVector CandRotVec = ClampVecLen(State.LegHipRotVecDeg[Side] + Axis * DeltaDeg, 95.0);
+
+			const FQuat PelvisQ = BoneBody[PelvisIdx].GetRotation();
+			const FQuat BaseHipBodyQ = (PelvisQ * BaseLocal[HipIdx].GetRotation()).GetNormalized();
+			const FQuat CandHipBodyQ = (AxisAngleVecDegToQuat(CandRotVec) * BaseHipBodyQ).GetNormalized();
+			const FQuat CandHipLocalQ = (PelvisQ.Inverse() * CandHipBodyQ).GetNormalized();
+			double ExcessHipDeg = 0.0;
+			const FQuat ClampedHipLocalQ = ClampHipLocalRotation(BaseLocal[HipIdx].GetRotation(), CandHipLocalQ, Side, &ExcessHipDeg);
+			const FQuat FeasibleDeltaQ = (PelvisQ * ClampedHipLocalQ * BaseHipBodyQ.Inverse()).GetNormalized();
+			TargetLegRotVec[Side] = QuatToAxisAngleVecDeg(FeasibleDeltaQ);
+
+			if (ResLegDistalDepth[Side] > 0.f || ResLegMaxDepth[Side] > 2.f || ExcessHipDeg > 0.5)
 			{
-				const float KD = FMath::Max(ResLegDistalDepth[Side], ResLegMaxDepth[Side] * 0.7f);
-				TargetLegKnee[Side] = FMath::Clamp(State.LegKneeDeg[Side] + KD * 4.2f, 0.f, 88.f);
+				const float BaseKneeDeg = MeasureKneeFlexDeg(BaseLocal[KneeIdx].GetRotation());
+				const float MaxAddKnee = FMath::Max(0.f, FMath::Max(125.f, BaseKneeDeg) - BaseKneeDeg);
+				const float KD = FMath::Max(ResLegDistalDepth[Side], ResLegMaxDepth[Side] * 0.85f);
+				const float KneeBoost = static_cast<float>(ExcessHipDeg) * 1.25f;
+				TargetLegKnee[Side] = FMath::Clamp(State.LegKneeDeg[Side] + KD * 5.2f + KneeBoost, 0.f, MaxAddKnee);
 				if (ResLegFinDepth[Side] > 0.f)
 				{
-					TargetLegAnkle[Side] = FMath::Clamp(State.LegAnkleDeg[Side] + ResLegFinDepth[Side] * 3.0f, 0.f, 34.f);
+					TargetLegAnkle[Side] = FMath::Clamp(State.LegAnkleDeg[Side] + ResLegFinDepth[Side] * 3.4f, 0.f, 38.f);
 				}
 			}
 		}
@@ -1404,7 +1524,7 @@ void FSnorkelerPackContact::DumpMeasurement(const TCHAR* Reason)
 {
 	const double Sec = FMath::Max(GOverlap.PlaySeconds, 1e-6);
 	UE_LOG(LogTemp, Display,
-		TEXT("[PackOverlapSummary] reason=%s play_s=%.2f frames=%lld total_pair_cm_per_s=%.3f total_cap_cm_per_s=%.3f pairs_gt5cm_samples=%lld pairs_gt5cm_sec=%.3f pairs_gt5cm_per_s=%.3f worst_cm=%.2f worst_parts=%s worst_t=%.2f upright_bottom_s=%.2f upright(surf=%.2f pack=%.2f other=%.2f) max_joint_step_deg=%.2f max_joint=%s max_joint_speed_deg_s=%.1f max_shift_step_cm=%.2f max_shift_speed_cm_s=%.1f max_shift_used_cm=%.2f max_wrist_deg=%.2f max_elbow_deg=%.2f min_elbow_deg=%.2f buckets(tt=%.2f tl=%.2f ll=%.2f arm=%.2f)"),
+		TEXT("[PackOverlapSummary] reason=%s play_s=%.2f frames=%lld total_pair_cm_per_s=%.3f total_cap_cm_per_s=%.3f pairs_gt5cm_samples=%lld pairs_gt5cm_sec=%.3f pairs_gt5cm_per_s=%.3f worst_cm=%.2f worst_parts=%s worst_t=%.2f upright_bottom_s=%.2f upright(surf=%.2f pack=%.2f other=%.2f) max_joint_step_deg=%.2f max_joint=%s max_joint_speed_deg_s=%.1f max_shift_step_cm=%.2f max_shift_speed_cm_s=%.1f max_shift_used_cm=%.2f max_wrist_deg=%.2f max_elbow_deg=%.2f min_elbow_deg=%.2f hip_max_deg(ext=%.2f abd=%.2f flex=%.2f add=%.2f) max_knee_deg=%.2f buckets(tt=%.2f tl=%.2f ll=%.2f arm=%.2f)"),
 		Reason ? Reason : TEXT("dump"),
 		GOverlap.PlaySeconds,
 		GOverlap.TotalFrames,
@@ -1429,6 +1549,11 @@ void FSnorkelerPackContact::DumpMeasurement(const TCHAR* Reason)
 		GOverlap.MaxWristBendDeg,
 		GOverlap.MaxElbowBendDeg,
 		(GOverlap.MinElbowBendDeg <= 180.f) ? GOverlap.MinElbowBendDeg : 0.f,
+		GOverlap.MaxHipExtDeg,
+		GOverlap.MaxHipAbdDeg,
+		GOverlap.MaxHipFlexDeg,
+		GOverlap.MaxHipAddDeg,
+		GOverlap.MaxKneeDeg,
 		GOverlap.BucketTorsoTorso / Sec,
 		GOverlap.BucketTorsoLeg / Sec,
 		GOverlap.BucketLegLeg / Sec,
@@ -1480,6 +1605,22 @@ void FSnorkelerPackContact::RecordFinalPoseForMeasurement(
 		GOverlap.MaxWristBendDeg = FMath::Max(GOverlap.MaxWristBendDeg, WristDeg);
 		GOverlap.MaxElbowBendDeg = FMath::Max(GOverlap.MaxElbowBendDeg, ElbowDeg);
 		GOverlap.MinElbowBendDeg = FMath::Min(GOverlap.MinElbowBendDeg, ElbowDeg);
+
+		const FQuat PelvisInvQ = BoneBody[static_cast<int32>(ESnkBodyBone::Pelvis)].GetRotation().Inverse();
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const int32 HipIdx  = static_cast<int32>(Side == 0 ? ESnkBodyBone::HipL  : ESnkBodyBone::HipR);
+			const int32 KneeIdx = static_cast<int32>(Side == 0 ? ESnkBodyBone::KneeL : ESnkBodyBone::KneeR);
+			const FQuat HipLocalQ = (PelvisInvQ * BoneBody[HipIdx].GetRotation()).GetNormalized();
+			double FlexDeg = 0.0, AbdDeg = 0.0;
+			MeasureHipSwingDeg(HipLocalQ, Side, FlexDeg, AbdDeg);
+			GOverlap.MaxHipExtDeg  = FMath::Max(GOverlap.MaxHipExtDeg,  static_cast<float>(-FlexDeg));
+			GOverlap.MaxHipFlexDeg = FMath::Max(GOverlap.MaxHipFlexDeg, static_cast<float>( FlexDeg));
+			GOverlap.MaxHipAbdDeg  = FMath::Max(GOverlap.MaxHipAbdDeg,  static_cast<float>( AbdDeg));
+			GOverlap.MaxHipAddDeg  = FMath::Max(GOverlap.MaxHipAddDeg,  static_cast<float>(-AbdDeg));
+			const FQuat KneeLocalQ = (BoneBody[HipIdx].GetRotation().Inverse() * BoneBody[KneeIdx].GetRotation()).GetNormalized();
+			GOverlap.MaxKneeDeg = FMath::Max(GOverlap.MaxKneeDeg, MeasureKneeFlexDeg(KneeLocalQ));
+		}
 
 		const USnorkelerMovementComponent* MC = Swimmer->GetSnorkelerMovement();
 		if (MC && MC->bHasWater)
