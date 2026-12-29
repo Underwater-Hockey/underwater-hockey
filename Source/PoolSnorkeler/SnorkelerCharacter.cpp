@@ -2658,7 +2658,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			return FVector(76.0, 0.0, -21.524);
 		};
 		FSnorkelerPackContact::RecordFinalPoseForMeasurement(this, BoneBody, BodyWorld,
-			ComputeMeasureFinTip(true), ComputeMeasureFinTip(false), DeltaSeconds);
+			ComputeMeasureFinTip(true), ComputeMeasureFinTip(false), DeltaSeconds, bLeftStick);
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;

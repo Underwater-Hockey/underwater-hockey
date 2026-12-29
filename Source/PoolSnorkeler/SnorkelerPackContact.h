@@ -48,28 +48,48 @@ struct FSnkBodyCapsules
 struct FSnkPackSepState
 {
 	FVector TorsoShiftWorld = FVector::ZeroVector;
+	FVector TorsoShiftVel = FVector::ZeroVector; // cm/s
 	float UprightFixDeg = 0.f;
+	float UprightFixVel = 0.f;                   // deg/s
 	float TorsoPitchDeg = 0.f;
+	float TorsoPitchVel = 0.f;                   // deg/s
 	float TorsoYawDeg = 0.f;
+	float TorsoYawVel = 0.f;                     // deg/s
 	FVector FreeArmRotVecDeg = FVector::ZeroVector; // axis-angle vector in body space (deg)
+	FVector FreeArmRotVel = FVector::ZeroVector;    // deg/s
 	float FreeElbowDeg = 0.f;
+	float FreeElbowVel = 0.f;                    // deg/s
 	float StickElbowSwivelDeg = 0.f;
+	float StickElbowSwivelVel = 0.f;             // deg/s
 	FVector LegHipRotVecDeg[2] = { FVector::ZeroVector, FVector::ZeroVector }; // axis-angle vector in body space (deg)
+	FVector LegHipRotVel[2] = { FVector::ZeroVector, FVector::ZeroVector };    // deg/s
 	float LegKneeDeg[2] = { 0.f, 0.f };
+	float LegKneeVel[2] = { 0.f, 0.f };          // deg/s
 	float LegAnkleDeg[2] = { 0.f, 0.f };
+	float LegAnkleVel[2] = { 0.f, 0.f };         // deg/s
 
 	void Reset()
 	{
 		TorsoShiftWorld = FVector::ZeroVector;
+		TorsoShiftVel = FVector::ZeroVector;
 		UprightFixDeg = 0.f;
+		UprightFixVel = 0.f;
 		TorsoPitchDeg = 0.f;
+		TorsoPitchVel = 0.f;
 		TorsoYawDeg = 0.f;
+		TorsoYawVel = 0.f;
 		FreeArmRotVecDeg = FVector::ZeroVector;
+		FreeArmRotVel = FVector::ZeroVector;
 		FreeElbowDeg = 0.f;
+		FreeElbowVel = 0.f;
 		StickElbowSwivelDeg = 0.f;
+		StickElbowSwivelVel = 0.f;
 		LegHipRotVecDeg[0] = LegHipRotVecDeg[1] = FVector::ZeroVector;
+		LegHipRotVel[0] = LegHipRotVel[1] = FVector::ZeroVector;
 		LegKneeDeg[0] = LegKneeDeg[1] = 0.f;
+		LegKneeVel[0] = LegKneeVel[1] = 0.f;
 		LegAnkleDeg[0] = LegAnkleDeg[1] = 0.f;
+		LegAnkleVel[0] = LegAnkleVel[1] = 0.f;
 	}
 
 	bool IsNearlyZero() const
@@ -135,7 +155,8 @@ public:
 		const FTransform& BodyWorld,
 		const FVector& RealFinTipL,
 		const FVector& RealFinTipR,
-		float DeltaSeconds);
+		float DeltaSeconds,
+		bool bLeftStick = false);
 
 	static void ResetMeasurement();
 	static void DumpMeasurement(const TCHAR* Reason = TEXT("dump"));
