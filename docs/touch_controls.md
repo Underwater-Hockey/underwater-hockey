@@ -189,7 +189,7 @@ layout. Nothing is drawn under 11 pt, and every touch target is at least 44 pt.
 
 Safe-area insets come from `ASnorkelerPlayerController::GetUiSafeArea()`: the platform's own
 `FDisplayMetrics::RebuildDisplayMetrics().TitleSafePaddingSize` (via `GetSafeAreaPadding()`, scaled
-from display to viewport pixels and cached against the viewport size), floored at 16 pt left / right
+from display to viewport pixels and cached against the viewport size; on Android re-read every 0.5 s, because a display-cutout inset moves to the other edge when the phone is turned over and can arrive after the first frame, and the touch cluster is relaid whenever it changes), floored at 16 pt left / right
 and 10 pt top / bottom. A desktop window reports no safe zone, so there it is just those floors.
 
 The score plate sits at the top of the safe area, the AIR gauge beside MENU, the thumb cluster in the

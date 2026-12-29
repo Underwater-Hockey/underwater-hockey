@@ -178,6 +178,9 @@ namespace UwhExpr
 
 	namespace
 	{
+		constexpr size_t MaxSourceLength = 4096;
+		constexpr int MaxNestingDepth = 64;
+
 		class Parser
 		{
 		public:
@@ -252,8 +255,11 @@ namespace UwhExpr
 			{
 				if (Peek().T == Tok::Name && Peek().Text == "not")
 				{
-					Take();
+					const Token& t = Take();
+					if (Depth >= MaxNestingDepth) { return Fail("expression nested too deeply", t.Pos); }
+					++Depth;
 					std::shared_ptr<Node> inner = ParseNot();
+					--Depth;
 					if (!inner) { return nullptr; }
 					std::shared_ptr<Node> n = std::make_shared<Node>();
 					n->K = Node::Kind::Not;
@@ -359,7 +365,10 @@ namespace UwhExpr
 					// Unary minus, so a play can write "side < -200" as well as "0 - 200". Folded into
 					// a Sum node with a zero left side rather than a node kind of its own.
 					Take();
+					if (Depth >= MaxNestingDepth) { return Fail("expression nested too deeply", t.Pos); }
+					++Depth;
 					std::shared_ptr<Node> inner = ParseTerm();
+					--Depth;
 					if (!inner) { return nullptr; }
 					std::shared_ptr<Node> zero = std::make_shared<Node>();
 					zero->K = Node::Kind::Number;
@@ -382,7 +391,10 @@ namespace UwhExpr
 				if (t.T == Tok::LParen)
 				{
 					Take();
+					if (Depth >= MaxNestingDepth) { return Fail("expression nested too deeply", t.Pos); }
+					++Depth;
 					std::shared_ptr<Node> inner = ParseExpr();
+					--Depth;
 					if (!inner) { return nullptr; }
 					if (Peek().T != Tok::RParen)
 					{
@@ -435,8 +447,14 @@ namespace UwhExpr
 			// "(" (arg ("," arg)*)? ")"   with   arg := number | ref-text
 			bool ParseArgs(std::vector<Arg>& out)
 			{
-				Take();   // the '('
-				if (Peek().T == Tok::RParen) { Take(); return true; }
+				const Token& lp = Take();   // the '('
+				if (Depth >= MaxNestingDepth)
+				{
+					Fail("expression nested too deeply", lp.Pos);
+					return false;
+				}
+				++Depth;
+				if (Peek().T == Tok::RParen) { Take(); --Depth; return true; }
 				for (;;)
 				{
 					const Token& t = Peek();
@@ -452,20 +470,22 @@ namespace UwhExpr
 						// A ref inside an argument list is NOT evaluated: it is checked for shape and
 						// handed on as the raw text between its first and last token.
 						const size_t start = t.Pos;
-						if (!ParseRef()) { return false; }
+						if (!ParseRef()) { --Depth; return false; }
 						const size_t end = Toks[Index - 1].EndPos;
 						a.Ref = Src.substr(start, end - start);
 					}
 					else
 					{
 						Fail("expected an argument (number or name) but got " + Describe(t), t.Pos);
+						--Depth;
 						return false;
 					}
 					out.push_back(a);
 
 					if (Peek().T == Tok::Comma) { Take(); continue; }
-					if (Peek().T == Tok::RParen) { Take(); return true; }
+					if (Peek().T == Tok::RParen) { Take(); --Depth; return true; }
 					Fail("expected ',' or ')' in an argument list but got " + Describe(Peek()), Peek().Pos);
+					--Depth;
 					return false;
 				}
 			}
@@ -474,6 +494,7 @@ namespace UwhExpr
 			const std::string& Src;
 			const std::vector<Token>& Toks;
 			size_t Index = 0;
+			int Depth = 0;
 		};
 	}
 
@@ -483,6 +504,13 @@ namespace UwhExpr
 		out.Src = source;
 		error.clear();
 		errorPos = 0;
+
+		if (source.size() > MaxSourceLength)
+		{
+			error = "expression too long";
+			errorPos = MaxSourceLength;
+			return false;
+		}
 
 		// Checked before tokenizing: "" and "   " are a common authoring slip ("when": "") and
 		// deserve their own message rather than "expected a number ... but got end of expression".
@@ -519,6 +547,7 @@ namespace UwhExpr
 	{
 		outPath.clear();
 		outArgs.clear();
+		if (text.size() > MaxSourceLength) { return false; }
 		std::vector<Token> toks;
 		std::string error;
 		size_t errorPos = 0;

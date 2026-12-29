@@ -32,7 +32,8 @@ def pct(values, p):
 
 
 def score(path, pan_limit=120.0, tilt_min=-60.0, tilt_max=30.0, max_zoom=3.0, belt_max=100.0):
-    run = json.load(open(path, encoding='utf-8'))
+    with open(path, encoding='utf-8') as f:
+        run = json.load(f)
     rows = run.get('rows', [])
     rig_rows = [r for r in rows if isinstance(r.get('rig'), dict)]
     ok = True
@@ -45,6 +46,12 @@ def score(path, pan_limit=120.0, tilt_min=-60.0, tilt_max=30.0, max_zoom=3.0, be
     tracked = [r for r in auto_rows if r['rig'].get('tracked')]
     playing = [r for r in tracked if r.get('phase', 'Playing') == 'Playing']
     print('   auto on: %d / %d rows, tracked: %d, of which live play: %d' % (len(auto_rows), len(rig_rows), len(tracked), len(playing)))
+    if not auto_rows:
+        print('   FAIL: AUTO never on')
+        return False
+    if not tracked:
+        print('   FAIL: no tracked rows')
+        return False
 
     belt_err, aim_err, in_frame, in_frame_h = [], [], 0, 0
     pans, tilts, zooms, speeds = [], [], [], []
@@ -88,8 +95,6 @@ def score(path, pan_limit=120.0, tilt_min=-60.0, tilt_max=30.0, max_zoom=3.0, be
         print('   FAIL: zoom outside 1..%.0f' % max_zoom); ok = False
     if max(speeds) > belt_max + 0.5:
         print('   FAIL: belt faster than %.0f cm/s' % belt_max); ok = False
-    if not auto_rows:
-        print('   FAIL: AUTO never on'); ok = False
     return ok
 
 

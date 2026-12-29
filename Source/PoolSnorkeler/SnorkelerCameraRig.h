@@ -84,7 +84,7 @@ struct FSnorkelerRigStatus
  *                    swimmer's look sign conventions (read ASnorkelerCharacter::Input_Look and
  *                    BuildInputAssets), scaled by 1 / Zoom so a zoomed picture moves at the same
  *                    apparent rate.
- *   - RigZoomAction  Axis1D: E (+1) / Q (-1), MouseWheelAxis, Gamepad_RightTrigger (+) /
+ *   - RigZoomAction  Axis1D: E (+1) / Q (-1), Gamepad_RightTrigger (+) /
  *                    Gamepad_LeftTrigger (-): a zoom RATE of ZoomPerSecond at full deflection.
  *   - RigAutoAction  Boolean (Started only): SpaceBar, Gamepad_FaceButton_Bottom - toggles AUTO.
  * Any belt, pan/tilt or zoom input past a small threshold switches AUTO off (cruise-control style).
@@ -144,10 +144,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rig|Head") float ZoomPerSecond = 1.f;
 	/** The lens motor: the displayed zoom eases toward the commanded zoom at this rate (1/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rig|Head") float ZoomInterpSpeed = 6.f;
-	/** MouseWheelAxis is a per-frame delta (one notch = 1 on the frame it turns), not a held rate like
-	    Q / E, so on its own it would zoom by ZoomPerSecond * one frame per notch. This scalar on the
-	    wheel mapping makes a notch roughly a quarter of a zoom step at 60 Hz. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rig|Head") float WheelZoomScale = 15.f;
+	/** Commanded zoom change per mouse-wheel notch (in x). The wheel has its own action because a notch
+	    is one frame of input: fed into the RigZoomAction RATE it zoomed by ZoomPerSecond * one frame,
+	    so a notch went half as far at 120 Hz as at 60 Hz. 0.25 is what a notch gave at 60 Hz before. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rig|Head") float WheelZoomPerNotch = 0.25f;
 
 	// ---- AUTO tracking ---------------------------------------------------------------------------
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rig|Auto") float AutoLeadSeconds = 0.3f;
@@ -224,12 +224,21 @@ protected:
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> RigMappingContext;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigMoveAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigLookAction;
+	/** Gamepad_Right2D only: a deflection (a rate), so the AUTO takeover test reads the stick itself and
+	    only the pan / tilt is scaled by the frame time (see Input_StickLook). */
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RigStickLookAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigZoomAction;
+	/** MouseWheelAxis only: a per-notch step, not a rate (see WheelZoomPerNotch). */
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RigWheelZoomAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RigAutoAction;
 	void BuildInputAssets();
 	void Input_Move(const FInputActionValue& Value);
 	void Input_Look(const FInputActionValue& Value);
+	void Input_StickLook(const FInputActionValue& Value);
+	/** Pan / tilt by look units (mouse counts, or stick deflection x 60 x frame time), divided by the zoom. */
+	void ApplyLook(const FVector2D& Units);
 	void Input_Zoom(const FInputActionValue& Value);
+	void Input_WheelZoom(const FInputActionValue& Value);
 	void Input_AutoStarted(const FInputActionValue& Value);
 
 	// ---- state -----------------------------------------------------------------------------------

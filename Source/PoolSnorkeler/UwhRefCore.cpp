@@ -938,6 +938,7 @@ namespace UwhRef
 			{
 				const Side Team = S.TimeoutTeam;
 				S.TimeoutTeam = Side::None;
+				S.TimeoutEventId = 0;
 				AddEvent(EventKind::TimeoutEnd, Team, 0, 0, 0, "");
 				Raise(AlertKind::TimeoutOver, AlertLevel::Critical,
 					std::string("TIME-OUT OVER - ") + SideName(Team) + " - restart play", Team);
@@ -1043,6 +1044,7 @@ namespace UwhRef
 		S.TimeoutsUsed[0] = 0;
 		S.TimeoutsUsed[1] = 0;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
 		S.RefTimeout = false;
 		S.GoalRestartActive = false;
 		ResetPeriodFlags();
@@ -1074,6 +1076,7 @@ namespace UwhRef
 		S.Live = false;
 		S.Stop = StopReason::PeriodEnd;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
 		S.RefTimeout = false;
 		S.GoalRestartActive = false;
 		AddEvent(EventKind::PeriodEnd, Side::None, 0, static_cast<int>(Ended), bManual ? 1 : 0, PeriodName(Ended));
@@ -1129,6 +1132,7 @@ namespace UwhRef
 		S.Live = false;
 		S.Stop = StopReason::PeriodEnd;
 		S.TimeoutTeam = Side::None;
+		S.TimeoutEventId = 0;
 		S.RefTimeout = false;
 		S.Shot = ShotState::None;
 		S.GoalRestartActive = false;
@@ -1271,6 +1275,7 @@ namespace UwhRef
 			{
 				AddEvent(EventKind::TimeoutEnd, S.TimeoutTeam, 0, 1, 0, "ended early");
 				S.TimeoutTeam = Side::None;
+				S.TimeoutEventId = 0;
 			}
 			S.RefTimeout = false;
 			S.GoalRestartActive = false;
@@ -1403,7 +1408,7 @@ namespace UwhRef
 			S.TimeoutElapsedMs = 0;
 			S.TimeoutWarned = R.TimeoutMs <= R.TimeoutWarningMs;
 			++S.TimeoutsUsed[TeamIdx];
-			AddEvent(EventKind::TeamTimeout, Cmd.Team, 0, static_cast<int>(S.Per), 0, "");
+			S.TimeoutEventId = AddEvent(EventKind::TeamTimeout, Cmd.Team, 0, static_cast<int>(S.Per), 0, "");
 			Raise(AlertKind::TimeoutStarted, AlertLevel::Major,
 				std::string("TIME-OUT ") + SideName(Cmd.Team) + " - " + FormatClock(R.TimeoutMs, false), Cmd.Team);
 			return true;
@@ -1560,7 +1565,16 @@ namespace UwhRef
 				}
 				break;
 			case EventKind::TeamTimeout:
-				if (S.TimeoutTeam == Target->Team) { S.TimeoutTeam = Side::None; }
+				if (S.TimeoutTeam == Target->Team && S.TimeoutEventId == Target->Id)
+				{
+					S.TimeoutTeam = Side::None;
+					S.TimeoutEventId = 0;
+					if (S.Stop == StopReason::TeamTimeout)
+					{
+						S.Stop = S.RefTimeout ? StopReason::RefereeTimeout
+							: (S.GoalRestartActive ? StopReason::Goal : StopReason::Infringement);
+					}
+				}
 				if (static_cast<Period>(Target->A) == S.Per && S.TimeoutsUsed[SideIndex(Target->Team)] > 0) { --S.TimeoutsUsed[SideIndex(Target->Team)]; }
 				break;
 			case EventKind::PenaltyShotAwarded:
@@ -1917,6 +1931,16 @@ namespace UwhRef
 				KV.Get("label", Loaded.Label);
 				KV.Get("tournament", Loaded.TournamentName);
 				KV.Get("fixture", Loaded.FixtureId);
+				if (!Loaded.Id.empty() && !IsValidId(Loaded.Id))
+				{
+					if (OutError) { *OutError = "invalid match id"; }
+					return false;
+				}
+				if (!Loaded.FixtureId.empty() && !IsValidId(Loaded.FixtureId))
+				{
+					if (OutError) { *OutError = "invalid fixture id"; }
+					return false;
+				}
 				KV.Get("white", Loaded.WhiteName);
 				KV.Get("black", Loaded.BlackName);
 				KV.Get("knockout", Loaded.NeedsWinner);
@@ -2134,6 +2158,11 @@ namespace UwhRef
 				KV.Get("haptics", Loaded.HapticsEnabled);
 				KV.Get("flash", Loaded.FlashEnabled);
 				KV.Get("current", Loaded.CurrentMatchId);
+				if (!Loaded.CurrentMatchId.empty() && !IsValidId(Loaded.CurrentMatchId))
+				{
+					if (OutError) { *OutError = "invalid current match id"; }
+					return false;
+				}
 			}
 			else if (Tokens[0] == "rules")
 			{
@@ -2177,6 +2206,16 @@ namespace UwhRef
 				KV.Get("result", Result);
 				KV.Get("winner", Winner);
 				KV.Get("match", Game.MatchId);
+				if (!Game.Id.empty() && !IsValidId(Game.Id))
+				{
+					if (OutError) { *OutError = "invalid fixture id"; }
+					return false;
+				}
+				if (!Game.MatchId.empty() && !IsValidId(Game.MatchId))
+				{
+					if (OutError) { *OutError = "invalid match id"; }
+					return false;
+				}
 				Game.Status = static_cast<FixtureStatus>(std::max(0, std::min(2, Status)));
 				Game.Result = static_cast<ResultKind>(std::max(0, std::min(6, Result)));
 				Game.Winner = static_cast<Side>(std::max(0, std::min(2, Winner)));
@@ -2184,6 +2223,21 @@ namespace UwhRef
 			}
 		}
 		Out = Loaded;
+		return true;
+	}
+
+	bool IsValidId(const std::string& Id)
+	{
+		if (Id.empty() || Id.size() > 64) { return false; }
+		for (const char Ch : Id)
+		{
+			const unsigned char U = static_cast<unsigned char>(Ch);
+			const bool bOk = (U >= 'A' && U <= 'Z')
+				|| (U >= 'a' && U <= 'z')
+				|| (U >= '0' && U <= '9')
+				|| U == '_' || U == '-';
+			if (!bOk) { return false; }
+		}
 		return true;
 	}
 }

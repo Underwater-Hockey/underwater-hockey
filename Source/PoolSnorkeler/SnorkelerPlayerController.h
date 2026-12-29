@@ -251,6 +251,9 @@ struct FSnorkelerMenuState
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") FVector2D StatsSize = FVector2D::ZeroVector;
 	/** Viewport pixels per point (ASnorkelerPlayerController::GetPointScale). */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float PointScale = 1.f;
+	/** Gamepad focus: the index into Items the D-pad / left stick has selected, INDEX_NONE when the menu is
+	    being used by touch or mouse (the HUD then draws no focus ring). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") int32 FocusIndex = INDEX_NONE;
 };
 
 /** Everything ASnorkelerHUD needs to draw the touch overlay. Rebuilt every PlayerTick, all in
@@ -506,6 +509,9 @@ public:
 	    margin on a desktop monitor, which reports no safe zone at all. Static and cached, so the HUD
 	    can call it for the scoreboard without going through a controller cast. */
 	static FSnorkelerSafeArea GetSafeAreaPadding(int32 ViewportX, int32 ViewportY, float FallbackFraction);
+	/** Changes whenever GetSafeAreaPadding sees the platform insets change at runtime (Android re-reads
+	    them twice a second: a cutout moves to the other edge when the phone is turned over). */
+	static uint32 GetSafeAreaRevision();
 
 	/** Viewport pixels per point. On iOS it is measured from the game view's frame (which is in points),
 	    so 11 pt text is 11 pt on every iPhone whatever r.MobileContentScaleFactor renders at; elsewhere
@@ -715,6 +721,25 @@ protected:
 	void OnMenuBack();
 	void OnMenuMouseClick();
 
+	/** Gamepad menu navigation: D-pad / left stick move a focus ring between items (nearest item in that
+	    direction), A chooses the focused item, B goes back. Left / right on the GAME SPEED slider step it. */
+	void OnMenuPadUp();
+	void OnMenuPadDown();
+	void OnMenuPadLeft();
+	void OnMenuPadRight();
+	void OnMenuPadAccept();
+	void OnMenuPadBack();
+	void MoveMenuFocus(const FVector2D& Direction);
+	/** Re-finds the focused item after a layout rebuild (by its action) and writes MenuState.FocusIndex. */
+	void ResolveMenuFocus();
+	/** A gamepad focus ring is showing (false while touch / mouse is in use). Kept apart from the action,
+	    because RESUME's action is -1 = INDEX_NONE. */
+	bool bMenuFocusActive = false;
+	/** The focused item's action (valid while bMenuFocusActive). */
+	int32 MenuFocusAction = INDEX_NONE;
+	/** The focused item's style, so the GAME SPEED slider (whose action is shared by nothing) is found again. */
+	bool bMenuFocusOnSlider = false;
+
 	/** The venue actor (weak: the world owns it). */
 	TWeakObjectPtr<class ASnorkelerVenue> VenueActor;
 
@@ -739,6 +764,12 @@ protected:
 	double EndGameArmedUntil = 0.0;
 	/** The finger (or SnorkelerMenuMousePointer) dragging the GAME SPEED slider; INDEX_NONE when none is. */
 	int32 MenuSliderPointer = INDEX_NONE;
+	/** Real time of the last menu press by a finger and by the mouse. With mouse-as-touch on (forced touch
+	    controls in PIE, a Windows touchscreen) one click arrives as BOTH a touch and a LeftMouseButton
+	    press; the second of the pair is dropped (SnorkelerMenuDuplicatePressSeconds); before that a single click
+	    armed and fired END GAME at once, toggled SIGNAL twice (no change) and BACK went two pages. */
+	double LastMenuTouchPressSeconds = -1.0;
+	double LastMenuMousePressSeconds = -1.0;
 
 	TArray<FSnorkelerTouchPoint> Touches;
 	bool bTouchControlsEnabled = false;
@@ -756,6 +787,8 @@ protected:
 	/** Viewport size the current layout was built for. */
 	int32 LayoutViewportX = 0;
 	int32 LayoutViewportY = 0;
+	/** GetSafeAreaRevision() the current layout was built for. */
+	uint32 LayoutSafeAreaRevision = 0;
 	/** The layout was built for the camera rig (AUTO + ZOOM) rather than the swimmer's cluster; the pawn
 	    class changing under the controller (EnterCameraRig / LeaveCameraRig) forces a relayout. */
 	bool bLayoutForCameraRig = false;

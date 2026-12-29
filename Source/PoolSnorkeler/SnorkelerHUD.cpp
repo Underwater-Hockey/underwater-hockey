@@ -332,7 +332,9 @@ void ASnorkelerHUD::DrawScorePlate(const ASnorkelerGameMode& GM)
 
 	// The game being played, as a caption under the plate, plus the game speed whenever it is not normal
 	// ("3 v 3   SLOW MOTION x0.50"), so a slowed match never looks like a stutter.
-	const float GameSpeed = USnorkelerPlayerProfile::GetGameSpeed();
+	// The speed the world is actually running at (the saved GAME SPEED, or a coach play's own speed while one
+	// owns the dilation), so the caption can never disagree with the picture.
+	const float GameSpeed = UGameplayStatics::GetGlobalTimeDilation(this);
 	const bool bOffSpeed = !FMath::IsNearlyEqual(GameSpeed, 1.f, 0.001f) && !bPhotoSession;
 	if (GM.HasChosenSetup() || bOffSpeed)
 	{
@@ -1157,6 +1159,16 @@ void ASnorkelerHUD::DrawSetupMenu(const FSnorkelerMenuState& Menu)
 	{
 		DrawMenuItem(Item);
 	}
+	// Gamepad focus: a chalk ring just outside the focused item (the yellow outline already means "current").
+	if (Menu.Items.IsValidIndex(Menu.FocusIndex))
+	{
+		const FSnorkelerMenuItem& Focus = Menu.Items[Menu.FocusIndex];
+		const FVector2D FocusCentre = Focus.Centre - CanvasOrigin;
+		const float RingW = static_cast<float>(Focus.HalfSize.X) * 2.f + Pt(8.f);
+		const float RingH = static_cast<float>(Focus.HalfSize.Y) * 2.f + Pt(8.f);
+		DrawPlateOutline(static_cast<float>(FocusCentre.X) - RingW * 0.5f, static_cast<float>(FocusCentre.Y) - RingH * 0.5f,
+			RingW, RingH, FMath::Min(Pt(14.f), RingH * 0.5f), Pt(3.f), UiTextColor);
+	}
 
 	// PLAYER page: this game's skills, one column per value.
 	if (Menu.Stats.Num() > 0 && Menu.StatsSize.X > 0.0 && Menu.StatsSize.Y > 0.0)
@@ -1879,14 +1891,38 @@ void ASnorkelerHUD::DrawThickLine(const FVector2D& From, const FVector2D& To, fl
 void ASnorkelerHUD::DrawChevron(const FVector2D& Centre, const FVector2D& Direction, float HalfSize, float Thickness, const FLinearColor& ChevronColor)
 {
 	const FVector2D Forward = Direction.GetSafeNormal();
-	if (Forward.IsNearlyZero()) { return; }
+	if (Forward.IsNearlyZero() || HalfSize <= 0.f || ChevronColor.A <= 0.f) { return; }
 	const FVector2D Side(-Forward.Y, Forward.X);
 	const FVector2D Tip = Centre + Forward * (HalfSize * 0.5f);
 	const FVector2D Back = Centre - Forward * (HalfSize * 0.5f);
-	// Each arm runs a little past the tip so the two meet in a closed point.
-	const FVector2D Overrun = Forward * (Thickness * 0.35f);
-	DrawThickLine(Back + Side * HalfSize, Tip + Overrun, Thickness, ChevronColor);
-	DrawThickLine(Back - Side * HalfSize, Tip + Overrun, Thickness, ChevronColor);
+	const float Half = FMath::Max(0.5f, Thickness * 0.5f);
+
+	// One triangle list whose triangles only share edges, like every other shape here. It used to be two
+	// DrawThickLine arms that overlapped past the tip, which doubled a translucent colour there (the
+	// DIVE / RISE chevrons dimmed on auto-pilot showed a bright dot at the point). The arms now meet
+	// in a mitre on the axis: both edges of each arm, offset by Half, cross the axis at
+	// Tip +/- Forward * Half / sin(angle between the arm and the axis).
+	const FVector2D ArmA = Back + Side * HalfSize;
+	const FVector2D ArmB = Back - Side * HalfSize;
+	const FVector2D AlongA = (Tip - ArmA).GetSafeNormal();
+	const float SinToAxis = FMath::Max(0.2f, static_cast<float>(FMath::Abs(FVector2D::CrossProduct(AlongA, Forward))));
+	const FVector2D MitreOuter = Tip + Forward * (Half / SinToAxis);
+	const FVector2D MitreInner = Tip - Forward * (Half / SinToAxis);
+
+	auto AddArm = [&](const FVector2D& Start)
+	{
+		const FVector2D Along = (Tip - Start).GetSafeNormal();
+		FVector2D Normal(-Along.Y, Along.X);
+		// Pair each end of the arm with the mitre point on the same edge.
+		if (FVector2D::DotProduct(MitreOuter - Tip, Normal) < 0.0) { Normal = -Normal; }
+		const FVector2D StartOuter = Start + Normal * Half;
+		const FVector2D StartInner = Start - Normal * Half;
+		AddShapeTri(StartOuter, MitreOuter, MitreInner, ChevronColor);
+		AddShapeTri(StartOuter, MitreInner, StartInner, ChevronColor);
+	};
+	AddArm(ArmA);
+	AddArm(ArmB);
+	FlushShapes();
 }
 
 void ASnorkelerHUD::DrawTeamPip(const FVector2D& Centre, float Radius, bool bWhiteTeam, bool bYou)

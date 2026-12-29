@@ -515,10 +515,54 @@ namespace
 		E.Do(CommandKind::StartPlay);
 		E.Do(CommandKind::TeamTimeout, Side::White);
 		const int TimeoutEvent = E.M.Events().back().Id;
+		EXPECT_TRUE(!E.M.ClockRunning());
 		EXPECT_TRUE(E.Do(CommandKind::VoidEvent, Side::None, 0, TimeoutEvent));
 		EXPECT_EQ(E.M.TimeoutsLeft(Side::White), 1);   // refunded
+		EXPECT_EQ(static_cast<int>(E.M.State().Stop), static_cast<int>(StopReason::Infringement));
+		EXPECT_TRUE(E.M.ClockRunning());   // running-time half resumes counting after voiding the timeout
 		EXPECT_TRUE(E.Do(CommandKind::SwapEnds));
 		EXPECT_TRUE(!E.M.State().WhiteOnLeft);
+
+		// Voiding a timeout called during a goal stoppage preserves StopReason::Goal and keeps the clock stopped.
+		Rules GoalStopRules = CmasChampionshipRules();
+		GoalStopRules.GoalStopsClock = true;
+		Desk G(GoalStopRules);
+		G.Do(CommandKind::StartPlay);
+		G.Do(CommandKind::Goal, Side::White, 4);
+		EXPECT_EQ(static_cast<int>(G.M.State().Stop), static_cast<int>(StopReason::Goal));
+		EXPECT_TRUE(!G.M.ClockRunning());
+		G.Do(CommandKind::TeamTimeout, Side::Black);
+		const int GoalTimeoutEvent = G.M.Events().back().Id;
+		EXPECT_TRUE(G.Do(CommandKind::VoidEvent, Side::None, 0, GoalTimeoutEvent));
+		EXPECT_EQ(static_cast<int>(G.M.State().Stop), static_cast<int>(StopReason::Goal));
+		EXPECT_TRUE(!G.M.ClockRunning());
+
+		// Voiding an earlier half's timeout must not cancel a currently active timeout for the same team.
+		Desk H(CmasChampionshipRules());
+		H.Do(CommandKind::StartPlay);
+		H.Do(CommandKind::TeamTimeout, Side::White);
+		const int FirstHalfTimeout = H.M.Events().back().Id;
+		H.Do(CommandKind::StartPlay);
+		H.Do(CommandKind::EndPeriod);   // -> HalfTime
+		H.Do(CommandKind::StartPlay);   // -> SecondHalf
+		H.Do(CommandKind::TeamTimeout, Side::White);
+		EXPECT_TRUE(H.Do(CommandKind::VoidEvent, Side::None, 0, FirstHalfTimeout));
+		EXPECT_EQ(static_cast<int>(H.M.State().TimeoutTeam), static_cast<int>(Side::White));
+		EXPECT_EQ(static_cast<int>(H.M.State().Stop), static_cast<int>(StopReason::TeamTimeout));
+		EXPECT_TRUE(!H.M.ClockRunning());
+
+		// Back-to-back team timeouts without resuming play: voiding both still clears StopReason::TeamTimeout.
+		Desk J(CmasChampionshipRules());
+		J.Do(CommandKind::StartPlay);
+		J.Do(CommandKind::TeamTimeout, Side::White);
+		const int FirstTo = J.M.Events().back().Id;
+		J.Wait(MinutesMs(1) + SecondsMs(1));   // first timeout expires while play stays stopped
+		J.Do(CommandKind::TeamTimeout, Side::Black);
+		const int SecondTo = J.M.Events().back().Id;
+		EXPECT_TRUE(J.Do(CommandKind::VoidEvent, Side::None, 0, FirstTo));
+		EXPECT_TRUE(J.Do(CommandKind::VoidEvent, Side::None, 0, SecondTo));
+		EXPECT_EQ(static_cast<int>(J.M.State().Stop), static_cast<int>(StopReason::Infringement));
+		EXPECT_TRUE(J.M.ClockRunning());
 	}
 
 	void TestUndoReplayAndSaveFile()
@@ -761,6 +805,79 @@ namespace
 		EXPECT_EQ(A.Count(AlertKind::CountdownTick), B.Count(AlertKind::CountdownTick));
 		EXPECT_EQ(A.M.DisplayMs(), MinutesMs(2));   // stopped at 2:13 left, then stopped by the window at 2:00
 	}
+
+	void TestIdValidation()
+	{
+		std::string Error;
+		for (const char* Bad : { "../x", "a/b", "a\\b", "C:x", "..", "a.b", "m 1" })
+		{
+			{
+				Tournament T;
+				T.CurrentMatchId = Bad;
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				Tournament T;
+				Fixture F;
+				F.Id = Bad;
+				T.Fixtures.push_back(F);
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				Tournament T;
+				Fixture F;
+				F.Id = "F1";
+				F.MatchId = Bad;
+				T.Fixtures.push_back(F);
+				Tournament Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Tournament::Deserialize(T.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				MatchSetup Setup;
+				Setup.Id = Bad;
+				const Match Game(Setup);
+				Match Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Match::Deserialize(Game.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+			{
+				MatchSetup Setup;
+				Setup.Id = "M1";
+				Setup.FixtureId = Bad;
+				const Match Game(Setup);
+				Match Loaded;
+				Error.clear();
+				EXPECT_TRUE(!Match::Deserialize(Game.Serialize(), Loaded, &Error));
+				EXPECT_TRUE(!Error.empty());
+			}
+		}
+
+		// Standard generated and alphanumeric IDs still round-trip cleanly.
+		{
+			MatchSetup Setup;
+			Setup.Id = "M170000000000001";
+			Setup.FixtureId = "F170000000000002";
+			const Match Game(Setup);
+			Match Loaded;
+			EXPECT_TRUE(Match::Deserialize(Game.Serialize(), Loaded, &Error));
+			EXPECT_STR(Loaded.GetSetup().Id, Setup.Id);
+			EXPECT_STR(Loaded.GetSetup().FixtureId, Setup.FixtureId);
+		}
+
+		// Length boundaries for IsValidId (1..64 characters).
+		EXPECT_TRUE(!IsValidId(""));
+		EXPECT_TRUE(IsValidId(std::string(64, 'a')));
+		EXPECT_TRUE(!IsValidId(std::string(65, 'a')));
+	}
 }
 
 int main()
@@ -783,6 +900,7 @@ int main()
 	Run("tournament", TestTournament);
 	Run("rules round trip", TestRulesRoundTrip);
 	Run("step independence", TestStepIndependence);
+	Run("id validation", TestIdValidation);
 	std::printf("\n%d checks, %d failures\n", GChecks, GFailures);
 	return GFailures == 0 ? 0 : 1;
 }

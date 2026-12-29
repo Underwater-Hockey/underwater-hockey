@@ -102,10 +102,10 @@ public:
 	/** How far the puck carries on after a flick touches down (12 in): still on its edge, one small
 		bounce and a decaying wobble, then it tips over flat. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideDistance = 30.5f;
-	/** Height of the single bounce at touchdown (cm). */
 	/** The landing skid stops within this many seconds even when the touchdown was slow (it then simply
 	    skids less far than LandingSlideDistance). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingSlideSeconds = 0.5f;
+	/** Height of the single bounce at touchdown (cm). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingBounceHeight = 5.f;
 	/** Peak side-to-side wobble while it skids on its edge (deg), decaying to nothing by the end. */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float LandingWobbleDegrees = 18.f;
