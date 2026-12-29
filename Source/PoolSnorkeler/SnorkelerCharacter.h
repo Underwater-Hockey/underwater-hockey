@@ -7,6 +7,7 @@
 #include "UwhTypes.h"
 #include "BreathComponent.h"
 #include "SnorkelerBodyMesh.h"
+#include "SnorkelerPackContact.h"
 #include "SnorkelerCharacter.generated.h"
 
 class USpringArmComponent;
@@ -730,6 +731,7 @@ protected:
 	/** SetAmbienceMuted: UpdateAmbience leaves the beds alone while this is set. */
 	bool bAmbienceMuted = false;
 	void SetFinVisualParent(bool bUseVisualRoot);
+	void SetHeadVisualParent(bool bUseVisualRoot);
 
 	float CurrentTilt = 0.f;
 	float CurrentTurnDrive = 0.f;
@@ -807,6 +809,9 @@ protected:
 	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootL;
 	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootR;
 	bool bFinsOnVisualRoot = false;
+	UPROPERTY() TObjectPtr<USceneComponent> HeadVisualRoot;
+	bool bHeadOnVisualRoot = false;
+	FSnkPackSepState PackSepState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;

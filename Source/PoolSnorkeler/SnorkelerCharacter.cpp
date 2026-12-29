@@ -7,6 +7,7 @@
 #include "SnorkelerWaterAudio.h"
 #include "SnorkelerStickMesh.h"
 #include "SnorkelerGearMesh.h"
+#include "SnorkelerPackContact.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -1038,6 +1039,7 @@ void ASnorkelerCharacter::BuildBody()
 	FootGearR   = MakeJoint(this, TEXT("FootGearR"),   JointKneeR, FVector(0.f, 0.f, -40.f));
 	FinVisualRootL = MakeJoint(this, TEXT("FinVisualRootL"), BodyRoot, FVector::ZeroVector);
 	FinVisualRootR = MakeJoint(this, TEXT("FinVisualRootR"), BodyRoot, FVector::ZeroVector);
+	HeadVisualRoot = MakeJoint(this, TEXT("HeadVisualRoot"), BodyRoot, FVector::ZeroVector);
 
 	JointShoulderL = MakeJoint(this, TEXT("JointShoulderL"), JointChest, FVector(0.f, -19.f, 0.f));
 	JointShoulderR = MakeJoint(this, TEXT("JointShoulderR"), JointChest, FVector(0.f,  19.f, 0.f));
@@ -1635,6 +1637,37 @@ void ASnorkelerCharacter::SetFinVisualParent(bool bUseVisualRoot)
 	bFinsOnVisualRoot = bUseVisualRoot;
 }
 
+void ASnorkelerCharacter::SetHeadVisualParent(bool bUseVisualRoot)
+{
+	if (bHeadOnVisualRoot == bUseVisualRoot || !HeadVisualRoot || !HeadGear)
+	{
+		return;
+	}
+	const FAttachmentTransformRules Rules = FAttachmentTransformRules::KeepRelativeTransform;
+	USceneComponent* Target = bUseVisualRoot ? HeadVisualRoot.Get() : HeadGear.Get();
+	if (HeadSkin)
+	{
+		HeadSkin->AttachToComponent(Target, Rules);
+	}
+	for (UStaticMeshComponent* Part : GearMeshes)
+	{
+		if (!Part) { continue; }
+		// SnorkelTop is a gameplay anchor read by UBreathComponent; never move it off HeadGear.
+		// Hide only its tiny tip sphere while HeadVisualRoot is offset so it never floats off SnorkelTube.
+		if (Part->GetFName() == FName(TEXT("SnorkelTop")))
+		{
+			Part->SetVisibility(!bUseVisualRoot && !IsHiddenByDetailTier(Part));
+			continue;
+		}
+		USceneComponent* Parent = Part->GetAttachParent();
+		if (Parent == HeadGear || Parent == HeadVisualRoot)
+		{
+			Part->AttachToComponent(Target, Rules);
+		}
+	}
+	bHeadOnVisualRoot = bUseVisualRoot;
+}
+
 void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 {
 	if (!SkinnedBody || !SkinnedBodyMesh.IsValid() || bHasSkeletalBody) { return; }
@@ -1724,6 +1757,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByFloor = false;
 		TurnGirdleOffset = FVector::ZeroVector;
 		SetFinVisualParent(false);
+		SetHeadVisualParent(false);
+		PackSepState.Reset();
 		for (int32 Bone = 1; Bone < NumBones; ++Bone)
 		{
 			BoneBody[Bone] = UnrolledBody[Bone];
@@ -2537,11 +2572,30 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
-		// Sync visual-only fin roots to skinned ankles so feet stay 0.0 cm locked in fin pockets while
-		// two-part blade flex and drawn-fin bubbles continue working untouched.
+		// Visual-only pack contact separation and upright-in-pack pose fix (never runs in FPV or
+		// during referee signals; keeps StickHandB locked to UnrolledBody[StickHandB]).
+		if (!bHoldSignalPose && FSnorkelerPackContact::IsSeparationEnabled())
+		{
+			FSnorkelerPackContact::ApplyVisualSeparation(
+				this, bLeftStick, CurrentTilt, UnderwaterIdleTilt, PoseDt,
+				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR, PackSepState);
+		}
+		else
+		{
+			PackSepState.Reset();
+		}
+
+		// Sync visual-only fin and head roots to skinned joints while keeping gameplay anchors
+		// (FootGearL/R, HeadGear, FirstPersonCamera, SnorkelTop, StickRoot) untouched.
 		SetFinVisualParent(true);
 		if (FinVisualRootL) { FinVisualRootL->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)]); }
 		if (FinVisualRootR) { FinVisualRootR->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)]); }
+		const bool bHeadOffsetActive = !PackSepState.IsNearlyZero();
+		SetHeadVisualParent(bHeadOffsetActive);
+		if (bHeadOffsetActive && HeadVisualRoot)
+		{
+			HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
+		}
 	}
 
 	if (bSampleVisualTurn)
@@ -2589,6 +2643,22 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			VisualTurnAnchorPositions.Add(AnchorsAfter[Index]);
 			VisualTurnAnchorDeltas.Add(static_cast<float>(FVector::Distance(AnchorsBefore[Index], AnchorsAfter[Index])));
 		}
+	}
+
+	if (FSnorkelerPackContact::IsOverlapLogEnabled())
+	{
+		auto ComputeMeasureFinTip = [&](bool bLeft) -> FVector
+		{
+			const UStaticMeshComponent* Prox = bLeft ? CachedFinBladeAL.Get() : CachedFinBladeAR.Get();
+			const UStaticMeshComponent* Dist = bLeft ? CachedFinBladeBL.Get() : CachedFinBladeBR.Get();
+			if (Prox && Dist && Dist->GetAttachParent() == Prox)
+			{
+				return (Dist->GetRelativeTransform() * Prox->GetRelativeTransform()).TransformPosition(FVector(32.0, 0.0, -9.951));
+			}
+			return FVector(76.0, 0.0, -21.524);
+		};
+		FSnorkelerPackContact::RecordFinalPoseForMeasurement(this, BoneBody, BodyWorld,
+			ComputeMeasureFinTip(true), ComputeMeasureFinTip(false), DeltaSeconds);
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;
