@@ -107,6 +107,31 @@ struct FSnkPackSepState
 	}
 };
 
+/** Per-swimmer smoothed visual-only bottom posture state.
+    All values are visual offsets applied only to BoneBody[] inside UpdateSkinnedBody(). */
+struct FSnkBottomPostureState
+{
+	float Weight = 0.f;           // 0..1 eased settle weight (0.3-0.5 s ease-out)
+	float DropCm = 0.f;           // smoothed downward world Z offset (cm)
+	float KickPhase = 0.f;        // slower bottom flutter kick phase (rad)
+	float FreeHandLiftCm = 0.f;   // smoothed free-hand floor clearance lift (cm)
+	float LegLiftDeg[2] = { 0.f, 0.f }; // smoothed per-leg knee/hip clearance lift (deg)
+
+	void Reset()
+	{
+		Weight = 0.f;
+		DropCm = 0.f;
+		FreeHandLiftCm = 0.f;
+		LegLiftDeg[0] = LegLiftDeg[1] = 0.f;
+	}
+
+	bool IsActive() const
+	{
+		return Weight > 0.002f || DropCm > 0.05f || FreeHandLiftCm > 0.05f
+			|| LegLiftDeg[0] > 0.05f || LegLiftDeg[1] > 0.05f;
+	}
+};
+
 /** Visual-only pack contact measurement and separation helpers.
     Never modifies gameplay transforms, movement, capsules, AI, stick/hand, or FPV. */
 class FSnorkelerPackContact
@@ -160,4 +185,50 @@ public:
 
 	static void ResetMeasurement();
 	static void DumpMeasurement(const TCHAR* Reason = TEXT("dump"));
+
+	static bool IsBottomPostureEnabled();
+	static bool IsBottomPostureLogEnabled();
+
+	static void ApplyBottomPosture(
+		const ASnorkelerCharacter* Swimmer,
+		bool bLeftStick,
+		bool bFemale,
+		bool bHoldSignalPose,
+		float CurrentTilt,
+		float EffectiveRoll,
+		float LegTuck,
+		float PoseDt,
+		const FTransform (&UnrolledBody)[NumBones],
+		FTransform (&BoneLocal)[NumBones],
+		FTransform (&BoneBody)[NumBones],
+		const FTransform& BodyWorld,
+		const FVector& RealFinTipL,
+		const FVector& RealFinTipR,
+		FSnkBottomPostureState& State);
+
+	static void RecordBottomPostureMeasurement(
+		const ASnorkelerCharacter* Swimmer,
+		bool bLeftStick,
+		bool bFemale,
+		float EffectiveRoll,
+		float VisualYawRate,
+		const FTransform (&BoneBody)[NumBones],
+		const FTransform& BodyWorld,
+		const FVector& RealFinTipL,
+		const FVector& RealFinTipR);
+
+	static void EnforceBottomFloorClearance(
+		const ASnorkelerCharacter* Swimmer,
+		bool bLeftStick,
+		bool bFemale,
+		float EffectiveRoll,
+		const FTransform (&UnrolledBody)[NumBones],
+		FTransform (&BoneLocal)[NumBones],
+		FTransform (&BoneBody)[NumBones],
+		const FTransform& BodyWorld,
+		const FVector& RealFinTipL,
+		const FVector& RealFinTipR);
+
+	static void ResetBottomPostureMeasurement();
+	static void DumpBottomPostureMeasurement(const TCHAR* Reason = TEXT("dump"));
 };

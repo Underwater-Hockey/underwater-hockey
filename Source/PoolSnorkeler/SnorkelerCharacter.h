@@ -812,6 +812,7 @@ protected:
 	UPROPERTY() TObjectPtr<USceneComponent> HeadVisualRoot;
 	bool bHeadOnVisualRoot = false;
 	FSnkPackSepState PackSepState;
+	FSnkBottomPostureState BottomPostureState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;
