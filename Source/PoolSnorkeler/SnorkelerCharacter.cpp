@@ -2596,6 +2596,13 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
+		const bool bLogSteps = FSnorkelerPackContact::IsPoseStepLogEnabled();
+		FTransform StepBaseLocal[NumBones], StepDiveLocal[NumBones], StepBottomLocal[NumBones], StepPackLocal[NumBones];
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepBaseLocal[b] = BoneLocal[b]; }
+		}
+
 		// Visual-only dive & surfacing posture (runs before bottom posture and pack separation;
 		// skipped in FPV, on deck, during referee signal poses, and under -nullrhi).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsDiveSurfacingEnabled())
@@ -2609,6 +2616,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			DiveSurfaceState.Reset();
 		}
 
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepDiveLocal[b] = BoneLocal[b]; }
+		}
 		if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
 		{
 			for (int32 b = 0; b < NumBones; ++b) { PreBottomBoneBody[b] = BoneBody[b]; }
@@ -2628,6 +2639,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			BottomPostureState.Reset();
 		}
 
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepBottomLocal[b] = BoneLocal[b]; }
+		}
 		// Visual-only pack contact separation and upright-in-pack pose fix (never runs in FPV or
 		// during referee signals; keeps StickHandB locked to UnrolledBody[StickHandB]).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsSeparationEnabled())
@@ -2641,6 +2656,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			PackSepState.Reset();
 		}
 
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepPackLocal[b] = BoneLocal[b]; }
+		}
 		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering nor
 		// pack separation can push any body part, mask, fin, or free hand through the floor or kerb.
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
@@ -2648,6 +2667,18 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			FSnorkelerPackContact::EnforceBottomFloorClearance(
 				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, EffectiveRoll,
 				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR);
+		}
+		{
+			const bool bIsDiveNow = !bHoldSignalPose && ((DiveSurfaceState.DiveElapsed >= 0.f) || (DiveSurfaceState.DiveWeight > 0.02f));
+			FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
+				this, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, PoseDt);
+		}
+		if (bLogSteps)
+		{
+			FSnorkelerPackContact::RecordPoseStepMeasurement(
+				this, StepBaseLocal, StepDiveLocal, StepBottomLocal, StepPackLocal, BoneLocal,
+				DiveSurfaceState.DiveWeight, DiveSurfaceState.DiveElapsed, BottomPostureState.Weight,
+				!PackSepState.IsNearlyZero(0.05f), EffectiveRoll, PoseDt);
 		}
 
 		// Sync visual-only fin and head roots to skinned joints while keeping gameplay anchors

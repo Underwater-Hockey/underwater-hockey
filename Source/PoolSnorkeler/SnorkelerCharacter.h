@@ -819,6 +819,7 @@ protected:
 	FSnkPackSepState PackSepState;
 	FSnkBottomPostureState BottomPostureState;
 	FSnkDiveSurfaceState DiveSurfaceState;
+	FSnkPoseStepState PoseStepState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;
