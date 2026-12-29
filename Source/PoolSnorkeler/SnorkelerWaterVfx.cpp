@@ -9,6 +9,8 @@
 #include "OlympicPoolActor.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerPackContact.h"
+#include "SnorkelerWaterAudio.h"
+#include "SnorkelerWaterDsp.h"
 
 namespace
 {
@@ -472,11 +474,13 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 			else if (State == ESwimState::Surface && Tr.PrevState == ESwimState::Underwater)
 			{
 				SpawnSurfaceBurst(Swimmer);
-				// Match SnorkelerWaterAudio::SnorkelClearMinSubmerged (1.0 s) and SnorkelerWaterDsp::OnSurface Delay (0.18 s)
-				if (FSnorkelerPackContact::IsDiveSurfacingEnabled() && Tr.SubmergedTime >= 1.0f)
+				// Read SnorkelClearMinSubmerged from the swimmer's audio component (or CDO) and SnorkelClearDelaySec from DSP
+				const USnorkelerWaterAudioComponent* AudioComp = Swimmer->FindComponentByClass<USnorkelerWaterAudioComponent>();
+				const float MinSubmerged = AudioComp ? AudioComp->SnorkelClearMinSubmerged : GetDefault<USnorkelerWaterAudioComponent>()->SnorkelClearMinSubmerged;
+				if (FSnorkelerPackContact::IsDiveSurfacingEnabled() && Tr.SubmergedTime >= MinSubmerged)
 				{
 					Tr.SpoutStrength = FMath::Clamp(0.55f + 0.45f * Tr.SubmergedTime / 4.0f, 0.0f, 1.0f);
-					Tr.SpoutDelayTimer = 0.18f;
+					Tr.SpoutDelayTimer = FSnorkelerWaterDsp::SnorkelClearDelaySec;
 					Tr.SpoutActiveTimer = 0.20f;
 					Tr.SpoutEmitAccum = 0.0f;
 				}

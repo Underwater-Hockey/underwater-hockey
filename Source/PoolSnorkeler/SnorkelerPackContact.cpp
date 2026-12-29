@@ -3446,6 +3446,8 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		State.DiveWeight = State.SurfaceAscentWeight = State.SurfaceFloatWeight = 0.f;
 		State.PelvisPitchDeg = State.SpinePitchDeg = State.NeckHeadPitchDeg = 0.f;
 		State.HipFlexDeg = State.KneeFlexDeg = State.AnklePitchDeg = State.StickArmLeadWeight = State.DiveLiftZCm = 0.f;
+		State.PelvisPitchVel = State.SpinePitchVel = State.NeckHeadPitchVel = 0.f;
+		State.HipFlexVel = State.KneeFlexVel = State.AnklePitchVel = State.StickArmLeadVel = State.DiveLiftZVel = 0.f;
 		return;
 	}
 

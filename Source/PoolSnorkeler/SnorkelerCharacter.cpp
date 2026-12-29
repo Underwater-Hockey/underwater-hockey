@@ -2689,7 +2689,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		{
 			HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
 		}
-		const bool bStickDiveVisual = (!bReferee && !bHoldSignalPose && DiveSurfaceState.StickArmLeadWeight > 0.02f && StickRoot);
+		const bool bStickDiveVisual = (!bReferee && !bHoldSignalPose && !DiveSurfaceState.IsNearlyZero(0.02f) && StickRoot);
 		SetStickVisualParent(bStickDiveVisual);
 		if (bStickDiveVisual && StickVisualRoot && StickRoot)
 		{

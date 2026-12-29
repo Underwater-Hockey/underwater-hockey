@@ -198,6 +198,7 @@ struct FSnkDiveSurfaceState
 			&& FMath::Abs(NeckHeadPitchDeg) < Eps
 			&& FMath::Abs(HipFlexDeg) < Eps
 			&& FMath::Abs(KneeFlexDeg) < Eps
+			&& FMath::Abs(AnklePitchDeg) < Eps
 			&& StickArmLeadWeight < Eps
 			&& FMath::Abs(DiveLiftZCm) < Eps;
 	}
