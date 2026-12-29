@@ -92,18 +92,18 @@ struct FSnkPackSepState
 		LegAnkleVel[0] = LegAnkleVel[1] = 0.f;
 	}
 
-	bool IsNearlyZero() const
+	bool IsNearlyZero(float Eps = 0.05f) const
 	{
-		return TorsoShiftWorld.IsNearlyZero(0.05)
-			&& FMath::Abs(UprightFixDeg) < 0.05f
-			&& FMath::Abs(TorsoPitchDeg) < 0.05f
-			&& FMath::Abs(TorsoYawDeg) < 0.05f
-			&& FreeArmRotVecDeg.IsNearlyZero(0.05)
-			&& FMath::Abs(FreeElbowDeg) < 0.05f
-			&& FMath::Abs(StickElbowSwivelDeg) < 0.05f
-			&& LegHipRotVecDeg[0].IsNearlyZero(0.05) && LegHipRotVecDeg[1].IsNearlyZero(0.05)
-			&& FMath::Abs(LegKneeDeg[0]) < 0.05f && FMath::Abs(LegKneeDeg[1]) < 0.05f
-			&& FMath::Abs(LegAnkleDeg[0]) < 0.05f && FMath::Abs(LegAnkleDeg[1]) < 0.05f;
+		return TorsoShiftWorld.IsNearlyZero(Eps)
+			&& FMath::Abs(UprightFixDeg) < Eps
+			&& FMath::Abs(TorsoPitchDeg) < Eps
+			&& FMath::Abs(TorsoYawDeg) < Eps
+			&& FreeArmRotVecDeg.IsNearlyZero(Eps)
+			&& FMath::Abs(FreeElbowDeg) < Eps
+			&& FMath::Abs(StickElbowSwivelDeg) < Eps
+			&& LegHipRotVecDeg[0].IsNearlyZero(Eps) && LegHipRotVecDeg[1].IsNearlyZero(Eps)
+			&& FMath::Abs(LegKneeDeg[0]) < Eps && FMath::Abs(LegKneeDeg[1]) < Eps
+			&& FMath::Abs(LegAnkleDeg[0]) < Eps && FMath::Abs(LegAnkleDeg[1]) < Eps;
 	}
 };
 
