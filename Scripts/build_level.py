@@ -981,9 +981,11 @@ def build_bubble_material():
 
 
 def build_splash_ring_material():
-    """M_SplashRing: translucent expanding foam/ripple ring on the water surface."""
+    """M_SplashRing: additive expanding foam/ripple ring on the water surface.
+
+    Additive (not translucent) so faint foam never darkens sunlit water from below or above in any venue."""
     mat = new_material("M_SplashRing")
-    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT),
+    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_ADDITIVE),
                     ("shading_model", unreal.MaterialShadingModel.MSM_UNLIT),
                     ("two_sided", True),
                     ("used_with_static_lighting", False),
@@ -995,13 +997,15 @@ def build_splash_ring_material():
     connect(age, "", ring, "Age")
     col = node(mat, unreal.MaterialExpressionVectorParameter, -460, 220, parameter_name="FoamColor",
                default_value=unreal.LinearColor(0.92, 0.98, 1.0, 1))
-    emis = node(mat, unreal.MaterialExpressionMultiply, -220, 140)
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -460, 360, parameter_name="FoamStrength",
+                    default_value=1.0)
+    ring_s = node(mat, unreal.MaterialExpressionMultiply, -260, 140)
+    connect(ring, "", ring_s, "A")
+    connect(strength, "", ring_s, "B")
+    emis = node(mat, unreal.MaterialExpressionMultiply, -80, 140)
     connect(col, "", emis, "A")
-    connect(ring, "", emis, "B")
-    opac = node(mat, unreal.MaterialExpressionMultiply, -220, 280, const_b=0.92)
-    connect(ring, "", opac, "A")
+    connect(ring_s, "", emis, "B")
     connect_prop(emis, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    connect_prop(opac, "", unreal.MaterialProperty.MP_OPACITY)
     finish(mat, instanced=False)
     return mat
 
