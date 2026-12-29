@@ -1723,6 +1723,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	// This frame's joints in body space (BodyRoot's frame, which is SkinnedBody's parent).
 	FTransform BoneLocal[NumBones];
 	FTransform BoneBody[NumBones];
+	FTransform PreBottomBoneBody[NumBones];
+	bool bHasPreBottomPose = false;
 	for (int32 Bone = 1; Bone < NumBones; ++Bone)
 	{
 		BoneLocal[Bone] = Joints[Bone] ? Joints[Bone]->GetRelativeTransform()
@@ -2574,6 +2576,11 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
+		if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
+		{
+			for (int32 b = 0; b < NumBones; ++b) { PreBottomBoneBody[b] = BoneBody[b]; }
+			bHasPreBottomPose = true;
+		}
 		// Visual-only low bottom swimming posture (runs before pack separation so pack capsules see
 		// the lowered body; never runs in FPV, during referee signals, or under -nullrhi).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
@@ -2643,11 +2650,6 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			{
 				HeadVisualZeroHoldSec = 0.f;
 			}
-		}
-		SetHeadVisualParent(bHeadOffsetActive);
-		if (bHeadOffsetActive && HeadVisualRoot)
-		{
-			HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
 		}
 		SetHeadVisualParent(bHeadOffsetActive);
 		if (bHeadOffsetActive && HeadVisualRoot)
@@ -2733,7 +2735,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		FSnorkelerPackContact::RecordBottomPostureMeasurement(
 			this, bLeftStick, BodyType == ESnorkelerBodyType::Female,
 			CurrentEffectiveRoll, VisualYawRate, BoneBody, BodyWorld,
-			ComputeBpFinTip(true), ComputeBpFinTip(false), BottomPostureState.Weight, !PackSepState.IsNearlyZero(0.5f));
+			ComputeBpFinTip(true), ComputeBpFinTip(false), BottomPostureState.Weight, !PackSepState.IsNearlyZero(0.5f),
+			bHasPreBottomPose ? PreBottomBoneBody : nullptr);
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;

@@ -223,7 +223,8 @@ public:
 		const FVector& RealFinTipL,
 		const FVector& RealFinTipR,
 		float BottomWeight = 0.f,
-		bool bPackShifted = false);
+		bool bPackShifted = false,
+		const FTransform* SameFrameOffBoneBody = nullptr);
 
 	static void EnforceBottomFloorClearance(
 		const ASnorkelerCharacter* Swimmer,

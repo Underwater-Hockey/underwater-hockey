@@ -1756,7 +1756,40 @@ namespace
 		float LowestFreeHandCm = 1e9f;
 		float LowestStickHandCm = 1e9f;
 		float LowestMaskCm = 1e9f;
+		float OffLowestBodyCm = 1e9f;
+		FString OffLowestBodyPart;
+		float OffLowestMaskCm = 1e9f;
+		float OffLowestFinCm = 1e9f;
+		float OffLowestFreeHandCm = 1e9f;
+		float OffLowestStickHandCm = 1e9f;
+		float MaxWorseBelowFloorCm = 0.f;
+		FString MaxWorsePart;
+		bool bHasSameFrameOff = false;
 		int64 TotalFrames = 0;
+
+		struct FWorstSample
+		{
+			float ClearanceCm = 1e9f;
+			int64 Frame = 0;
+			FString Swimmer;
+			FVector ActorPos = FVector::ZeroVector;
+			FString SwimState;
+			float PostureWeight = 0.f;
+			FString Part;
+			double LimbZ = 0.0;
+			double ProbedFloorZ = 0.0;
+			double DirectFloorZ = 0.0;
+			FString ProbeHit;
+		};
+		TArray<FWorstSample> WorstSamples;
+
+		void ConsiderWorst(const FWorstSample& Cand)
+		{
+			if (WorstSamples.Num() >= 5 && Cand.ClearanceCm >= WorstSamples.Last().ClearanceCm) { return; }
+			WorstSamples.Add(Cand);
+			WorstSamples.Sort([](const FWorstSample& A, const FWorstSample& B) { return A.ClearanceCm < B.ClearanceCm; });
+			if (WorstSamples.Num() > 5) { WorstSamples.SetNum(5); }
+		}
 	};
 
 	FBottomPostureAccumulator GBottomStats;
@@ -1800,6 +1833,54 @@ namespace
 			FloorZ = FMath::Max(FloorZ, static_cast<double>(Hit.ImpactPoint.Z));
 		}
 		return FloorZ;
+	}
+
+	double ProbeFloorDirectUnderLimb(
+		const UWorld* World,
+		const AActor* IgnoreActor,
+		const FVector& WorldPt,
+		double BasinFloorZ,
+		FString* OutHitName = nullptr)
+	{
+		if (OutHitName) { *OutHitName = TEXT("basin"); }
+		if (!World) { return BasinFloorZ; }
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(SnkBottomPostureDirect), false, IgnoreActor);
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		const FVector Start(WorldPt.X, WorldPt.Y, WorldPt.Z + 1.0);
+		const FVector End(WorldPt.X, WorldPt.Y, BasinFloorZ - 20.0);
+		FHitResult Hit;
+		if (World->LineTraceSingleByObjectType(Hit, Start, End, Objects, Params)
+			&& Hit.ImpactNormal.Z >= 0.65f)
+		{
+			if (OutHitName)
+			{
+				*OutHitName = FString::Printf(TEXT("%s.%s"),
+					Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("none"),
+					Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("none"));
+			}
+			return FMath::Max(BasinFloorZ, static_cast<double>(Hit.ImpactPoint.Z));
+		}
+		return BasinFloorZ;
+	}
+
+	FString ProbeHitNameAt(const UWorld* World, const AActor* IgnoreActor, const FVector& WorldPt, double BasinFloorZ, double RefZ)
+	{
+		if (!World) { return TEXT("none"); }
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(SnkBottomPostureHitName), false, IgnoreActor);
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		const FVector Start(WorldPt.X, WorldPt.Y, FMath::Max(RefZ + 48.0, WorldPt.Z + 55.0));
+		const FVector End(WorldPt.X, WorldPt.Y, BasinFloorZ - 20.0);
+		FHitResult Hit;
+		if (World->LineTraceSingleByObjectType(Hit, Start, End, Objects, Params))
+		{
+			return FString::Printf(TEXT("%s.%s@z=%.1f(nz=%.2f)"),
+				Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("none"),
+				Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("none"),
+				Hit.ImpactPoint.Z, Hit.ImpactNormal.Z);
+		}
+		return TEXT("miss");
 	}
 
 	// Vertical half-extent of the torso cross-section toward world -Z, accounting for body type and turn bank.
@@ -1866,6 +1947,31 @@ void FSnorkelerPackContact::DumpBottomPostureMeasurement(const TCHAR* Reason)
 		GBottomStats.LowestFinCm < 1e8f ? GBottomStats.LowestFinCm : 0.f,
 		GBottomStats.LowestFreeHandCm < 1e8f ? GBottomStats.LowestFreeHandCm : 0.f,
 		GBottomStats.LowestStickHandCm < 1e8f ? GBottomStats.LowestStickHandCm : 0.f);
+	if (GBottomStats.bHasSameFrameOff)
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("[BottomPostureSameFrameOff] reason=%s frames=%lld off_body_cm=%.2f (%s) off_mask_cm=%.2f off_fin_cm=%.2f off_free_hand_cm=%.2f off_stick_hand_cm=%.2f max_worse_below_floor_cm=%.2f (%s)"),
+			Reason ? Reason : TEXT("dump"),
+			GBottomStats.TotalFrames,
+			GBottomStats.OffLowestBodyCm < 1e8f ? GBottomStats.OffLowestBodyCm : 0.f,
+			*GBottomStats.OffLowestBodyPart,
+			GBottomStats.OffLowestMaskCm < 1e8f ? GBottomStats.OffLowestMaskCm : 0.f,
+			GBottomStats.OffLowestFinCm < 1e8f ? GBottomStats.OffLowestFinCm : 0.f,
+			GBottomStats.OffLowestFreeHandCm < 1e8f ? GBottomStats.OffLowestFreeHandCm : 0.f,
+			GBottomStats.OffLowestStickHandCm < 1e8f ? GBottomStats.OffLowestStickHandCm : 0.f,
+			GBottomStats.MaxWorseBelowFloorCm,
+			*GBottomStats.MaxWorsePart);
+	}
+	for (int32 i = 0; i < GBottomStats.WorstSamples.Num(); ++i)
+	{
+		const auto& W = GBottomStats.WorstSamples[i];
+		UE_LOG(LogTemp, Display,
+			TEXT("[BottomPostureWorst] rank=%d clr_cm=%.2f frame=%lld swimmer=%s pos=(%.1f,%.1f,%.1f) state=%s bp_w=%.2f part=%s limb_z=%.2f probed_flr=%.2f direct_flr=%.2f hit=%s"),
+			i + 1, W.ClearanceCm, W.Frame, *W.Swimmer,
+			W.ActorPos.X, W.ActorPos.Y, W.ActorPos.Z,
+			*W.SwimState, W.PostureWeight, *W.Part,
+			W.LimbZ, W.ProbedFloorZ, W.DirectFloorZ, *W.ProbeHit);
+	}
 }
 
 void FSnorkelerPackContact::ApplyBottomPosture(
@@ -1928,7 +2034,23 @@ void FSnorkelerPackContact::ApplyBottomPosture(
 	const double ActorClearance = ActorLoc.Z - FloorPelvis;
 
 	const FVector Vel = Swimmer->GetVelocity();
+	const FVector ChestWPre = BodyWorld.TransformPosition(BoneBody[ChestIdx].GetLocation());
+	const FVector ShLWPre   = BodyWorld.TransformPosition(BoneBody[ShLIdx].GetLocation());
+	const FVector ShRWPre   = BodyWorld.TransformPosition(BoneBody[ShRIdx].GetLocation());
+	double MaxRaisedUnderTorso = FMath::Max(
+		FMath::Max(FloorPelvis, ProbeStaticFloorZ(World, Swimmer, ChestWPre, BasinFloorZ, ActorLoc.Z, bNearObstacle)),
+		FMath::Max(ProbeStaticFloorZ(World, Swimmer, ShLWPre, BasinFloorZ, ActorLoc.Z, bNearObstacle),
+		           ProbeStaticFloorZ(World, Swimmer, ShRWPre, BasinFloorZ, ActorLoc.Z, bNearObstacle)));
+	if (bNearObstacle && MaxRaisedUnderTorso <= BasinFloorZ + 1.0)
+	{
+		const FVector LatDir = (ShRWPre - ShLWPre).GetSafeNormal2D();
+		MaxRaisedUnderTorso = FMath::Max(MaxRaisedUnderTorso,
+			FMath::Max(ProbeStaticFloorZ(World, Swimmer, ShLWPre - LatDir * 25.0, BasinFloorZ, ActorLoc.Z, true),
+			           ProbeStaticFloorZ(World, Swimmer, ShRWPre + LatDir * 25.0, BasinFloorZ, ActorLoc.Z, true)));
+	}
+	const bool bOverKerbOrTroughStep = (MaxRaisedUnderTorso > BasinFloorZ + 1.0);
 	const bool bWantBottom = !MC->bAscendHeld
+		&& !bOverKerbOrTroughStep
 		&& Vel.Z <= 25.0
 		&& CurrentTilt >= 62.f
 		&& (MC->bSnappedToBottom || ActorClearance <= 56.0);
@@ -2115,9 +2237,10 @@ void FSnorkelerPackContact::ApplyBottomPosture(
 			const float Phase = State.KickPhase + (Side == 1 ? UE_PI : 0.f);
 			// Slight forward hip bend (+8 deg pitch) so thighs follow the floor, plus slow small flutter.
 			const float BottomHipPitch  = 7.5f + HipOscAmp * FMath::Sin(Phase);
-			// Gentle backward knee flexion (-15..-22 deg pitch) so shins and fins stay clear of the tile.
-			const float BottomKneePitch = -(15.f + KneeOscAmp * 0.5f * (1.f + FMath::Sin(Phase - 0.7f)));
-			const float BottomAnkPitch  = -24.f + 5.f * FMath::Sin(Phase - 1.3f);
+			// Gentle backward knee flexion (-16..-24 deg pitch) and pointed toes (-64 deg plantarflex,
+			// matching SwimPlantarflex=62) so long fin blades trail cleanly clear of the tile without high knees.
+			const float BottomKneePitch = -(16.f + KneeOscAmp * 0.5f * (1.f + FMath::Sin(Phase - 0.7f)));
+			const float BottomAnkPitch  = -64.f + 5.f * FMath::Sin(Phase - 1.3f);
 
 			const FQuat BottomHipQ  = FRotator(BottomHipPitch,  0.f, 0.f).Quaternion();
 			const FQuat BottomKneeQ = FRotator(BottomKneePitch, 0.f, 0.f).Quaternion();
@@ -2234,7 +2357,8 @@ void FSnorkelerPackContact::RecordBottomPostureMeasurement(
 	const FVector& RealFinTipL,
 	const FVector& RealFinTipR,
 	float BottomWeight,
-	bool bPackShifted)
+	bool bPackShifted,
+	const FTransform* SameFrameOffBoneBody)
 {
 	if (!Swimmer || Swimmer->bSpectator) { return; }
 	const USnorkelerMovementComponent* MC = Swimmer->GetSnorkelerMovement();
@@ -2329,6 +2453,118 @@ void FSnorkelerPackContact::RecordBottomPostureMeasurement(
 	if (!Swimmer->bReferee)
 	{
 		GBottomStats.LowestStickHandCm = FMath::Min(GBottomStats.LowestStickHandCm, StickHaH);
+	}
+
+	auto MaybeWorst = [&](float H, const TCHAR* PartName, const FVector& PtW, double ProbedFlr)
+	{
+		if (GBottomStats.WorstSamples.Num() >= 5 && H >= GBottomStats.WorstSamples.Last().ClearanceCm) { return; }
+		FBottomPostureAccumulator::FWorstSample Smp;
+		Smp.ClearanceCm   = H;
+		Smp.Frame         = static_cast<int64>(GFrameCounter);
+		Smp.Swimmer       = Swimmer->GetName();
+		Smp.ActorPos      = ActorLoc;
+		Smp.SwimState     = FString::Printf(TEXT("%s%s%s"),
+			MC->bSnappedToBottom ? TEXT("Snapped") : TEXT("Free"),
+			Swimmer->bReferee ? TEXT("_Ref") : TEXT(""),
+			MC->bAscendHeld ? TEXT("_Asc") : TEXT(""));
+		Smp.PostureWeight = BottomWeight;
+		Smp.Part          = PartName;
+		Smp.LimbZ         = PtW.Z;
+		Smp.ProbedFloorZ  = ProbedFlr;
+		Smp.DirectFloorZ  = ProbeFloorDirectUnderLimb(World, Swimmer, PtW, BasinFloorZ);
+		Smp.ProbeHit      = ProbeHitNameAt(World, Swimmer, PtW, BasinFloorZ, ActorLoc.Z);
+		GBottomStats.ConsiderWorst(Smp);
+	};
+	MaybeWorst(BellyH,  TEXT("Belly"),     BellyW,  Probe(BellyW));
+	MaybeWorst(ChestH,  TEXT("Chest"),     ChestW,  Probe(ChestW));
+	MaybeWorst(PelvisH, TEXT("Pelvis"),    PelvisW, Probe(PelvisW));
+	MaybeWorst(ShLH,    TEXT("ShoulderL"), ShLW,    Probe(ShLW));
+	MaybeWorst(ShRH,    TEXT("ShoulderR"), ShRW,    Probe(ShRW));
+	MaybeWorst(KneeLH,  TEXT("KneeL"),     KneeLW,  Probe(KneeLW));
+	MaybeWorst(KneeRH,  TEXT("KneeR"),     KneeRW,  Probe(KneeRW));
+	MaybeWorst(AnkleLH, TEXT("AnkleL"),    AnkleLW, Probe(AnkleLW));
+	MaybeWorst(AnkleRH, TEXT("AnkleR"),    AnkleRW, Probe(AnkleRW));
+	MaybeWorst(MaskH,   TEXT("Mask"),      MaskW,   Probe(MaskW));
+	MaybeWorst(FinLH,   TEXT("FinL"),      FinLW,   Probe(FinLW));
+	MaybeWorst(FinRH,   TEXT("FinR"),      FinRW,   Probe(FinRW));
+	MaybeWorst(FreeHaH, TEXT("FreeHand"),  FreeHaW, Probe(FreeHaW));
+	if (!Swimmer->bReferee)
+	{
+		MaybeWorst(StickHaH, TEXT("StickHand"), StickHaW, Probe(StickHaW));
+	}
+
+	if (SameFrameOffBoneBody)
+	{
+		GBottomStats.bHasSameFrameOff = true;
+		const FVector OffPelvisW = BodyWorld.TransformPosition(SameFrameOffBoneBody[PelvisIdx].GetLocation());
+		const FVector OffChestW  = BodyWorld.TransformPosition(SameFrameOffBoneBody[ChestIdx].GetLocation());
+		const FVector OffBellyW  = FMath::Lerp(OffPelvisW, OffChestW, 0.42);
+		const FVector OffMaskW   = BodyWorld.TransformPosition(SameFrameOffBoneBody[HeadIdx].TransformPosition(FVector(12.5, 0.0, -1.5)));
+		const FVector OffShLW    = BodyWorld.TransformPosition(SameFrameOffBoneBody[ShLIdx].GetLocation());
+		const FVector OffShRW    = BodyWorld.TransformPosition(SameFrameOffBoneBody[ShRIdx].GetLocation());
+		const FVector OffKneeLW  = BodyWorld.TransformPosition(SameFrameOffBoneBody[KneeLIdx].GetLocation());
+		const FVector OffKneeRW  = BodyWorld.TransformPosition(SameFrameOffBoneBody[KneeRIdx].GetLocation());
+		const FVector OffAnkleLW = BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleLIdx].GetLocation());
+		const FVector OffAnkleRW = BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleRIdx].GetLocation());
+		const FVector OffFinLW   = BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleLIdx].TransformPosition(RealFinTipL));
+		const FVector OffFinRW   = BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleRIdx].TransformPosition(RealFinTipR));
+		const FVector OffFinMidLW= BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleLIdx].TransformPosition(RealFinTipL * 0.55));
+		const FVector OffFinMidRW= BodyWorld.TransformPosition(SameFrameOffBoneBody[AnkleRIdx].TransformPosition(RealFinTipR * 0.55));
+		const FVector OffFreeHaW = BodyWorld.TransformPosition(SameFrameOffBoneBody[FreeHaIdx].GetLocation());
+		const FVector OffStickHaW= BodyWorld.TransformPosition(SameFrameOffBoneBody[StickHaIdx].GetLocation());
+
+		const float OffBellyH   = static_cast<float>(OffBellyW.Z  - BellyR  - Probe(OffBellyW));
+		const float OffChestH   = static_cast<float>(OffChestW.Z  - ChestR  - Probe(OffChestW));
+		const float OffPelvisH  = static_cast<float>(OffPelvisW.Z - PelvisR - Probe(OffPelvisW));
+		const float OffMaskH    = static_cast<float>(OffMaskW.Z   - Probe(OffMaskW));
+		const float OffShLH     = static_cast<float>(OffShLW.Z    - 6.5 - Probe(OffShLW));
+		const float OffShRH     = static_cast<float>(OffShRW.Z    - 6.5 - Probe(OffShRW));
+		const float OffKneeLH   = static_cast<float>(OffKneeLW.Z  - 6.0 - Probe(OffKneeLW));
+		const float OffKneeRH   = static_cast<float>(OffKneeRW.Z  - 6.0 - Probe(OffKneeRW));
+		const float OffAnkleLH  = static_cast<float>(OffAnkleLW.Z - 5.0 - Probe(OffAnkleLW));
+		const float OffAnkleRH  = static_cast<float>(OffAnkleRW.Z - 5.0 - Probe(OffAnkleRW));
+		const float OffFinLH    = static_cast<float>(FMath::Min(OffFinLW.Z - 2.0 - Probe(OffFinLW), OffFinMidLW.Z - 2.5 - Probe(OffFinMidLW)));
+		const float OffFinRH    = static_cast<float>(FMath::Min(OffFinRW.Z - 2.0 - Probe(OffFinRW), OffFinMidRW.Z - 2.5 - Probe(OffFinMidRW)));
+		const float OffFreeHaH  = static_cast<float>(OffFreeHaW.Z - 4.5 - Probe(OffFreeHaW));
+		const float OffStickHaH = static_cast<float>(OffStickHaW.Z - 4.5 - Probe(OffStickHaW));
+
+		auto TrackOff = [&](float OffH, float OnH, const TCHAR* Name, bool bIsBody)
+		{
+			if (bIsBody && OffH < GBottomStats.OffLowestBodyCm)
+			{
+				GBottomStats.OffLowestBodyCm = OffH;
+				GBottomStats.OffLowestBodyPart = Name;
+			}
+			if (OnH < 0.f && OnH < OffH)
+			{
+				const float Worse = OffH - OnH;
+				if (Worse > GBottomStats.MaxWorseBelowFloorCm)
+				{
+					GBottomStats.MaxWorseBelowFloorCm = Worse;
+					GBottomStats.MaxWorsePart = Name;
+				}
+			}
+		};
+		TrackOff(OffBellyH,  BellyH,  TEXT("Belly"),     true);
+		TrackOff(OffChestH,  ChestH,  TEXT("Chest"),     true);
+		TrackOff(OffPelvisH, PelvisH, TEXT("Pelvis"),    true);
+		TrackOff(OffShLH,    ShLH,    TEXT("ShoulderL"), true);
+		TrackOff(OffShRH,    ShRH,    TEXT("ShoulderR"), true);
+		TrackOff(OffKneeLH,  KneeLH,  TEXT("KneeL"),     true);
+		TrackOff(OffKneeRH,  KneeRH,  TEXT("KneeR"),     true);
+		TrackOff(OffAnkleLH, AnkleLH, TEXT("AnkleL"),    true);
+		TrackOff(OffAnkleRH, AnkleRH, TEXT("AnkleR"),    true);
+		TrackOff(OffMaskH,   MaskH,   TEXT("Mask"),      false);
+		TrackOff(FMath::Min(OffFinLH, OffFinRH), FMath::Min(FinLH, FinRH), TEXT("Fin"), false);
+		TrackOff(OffFreeHaH, FreeHaH, TEXT("FreeHand"),  false);
+		GBottomStats.OffLowestMaskCm     = FMath::Min(GBottomStats.OffLowestMaskCm,     OffMaskH);
+		GBottomStats.OffLowestFinCm      = FMath::Min(GBottomStats.OffLowestFinCm,      FMath::Min(OffFinLH, OffFinRH));
+		GBottomStats.OffLowestFreeHandCm = FMath::Min(GBottomStats.OffLowestFreeHandCm, OffFreeHaH);
+		if (!Swimmer->bReferee)
+		{
+			TrackOff(OffStickHaH, StickHaH, TEXT("StickHand"), false);
+			GBottomStats.OffLowestStickHandCm = FMath::Min(GBottomStats.OffLowestStickHandCm, OffStickHaH);
+		}
 	}
 
 	// Settled-on-bottom bucket stats (for players, excluding referees/ascending).
