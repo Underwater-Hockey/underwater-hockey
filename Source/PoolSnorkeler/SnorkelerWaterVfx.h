@@ -42,6 +42,7 @@ private:
 		float WobblePhase = 0.0f;
 		float WobbleFreq = 4.5f;
 		float WobbleAmp = 8.0f;
+		bool bAboveWaterSpout = false;
 	};
 
 	struct FSplashRing
@@ -62,10 +63,18 @@ private:
 		float ExhaleTimer = 0.6f;
 		float FinAccum = 0.0f;
 		float WakeTimer = 0.2f;
+		float SubmergedTime = 0.0f;
+		float AscentExhaleTimer = 0.0f;
+		float SpoutDelayTimer = -1.0f;
+		float SpoutActiveTimer = 0.0f;
+		float SpoutEmitAccum = 0.0f;
+		float SpoutStrength = 0.0f;
 	};
 
 	void ResolveAssets();
-	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife);
+	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife, bool bAboveWaterSpout = false);
+	void SpawnAscentExhale(const ASnorkelerCharacter* Swimmer);
+	void SpawnSnorkelSpoutDrop(const ASnorkelerCharacter* Swimmer, float Strength);
 	void SpawnDiveBurst(const ASnorkelerCharacter* Swimmer);
 	void SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer);
 	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale);

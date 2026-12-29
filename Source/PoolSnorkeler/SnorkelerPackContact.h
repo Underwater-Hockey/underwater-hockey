@@ -140,6 +140,66 @@ struct FSnkBottomPostureState
 
 /** Visual-only pack contact measurement and separation helpers.
     Never modifies gameplay transforms, movement, capsules, AI, stick/hand, or FPV. */
+/** Per-swimmer smoothed visual-only dive & surfacing posture state.
+    All values are visual offsets applied only to BoneBody[] inside UpdateSkinnedBody(). */
+struct FSnkDiveSurfaceState
+{
+	uint8 PrevSwimState = 0;      // ESwimState cast to uint8 (0=None, 1=Surface, 2=Underwater)
+	bool bInitialized = false;
+	FVector PrevActorLoc = FVector::ZeroVector;
+	float SubmergedTime = 0.f;
+	float DiveElapsed = -1.f;
+	float SurfaceElapsed = -1.f;
+	float SurfaceClearStrength = 0.f;
+	float DiveWeight = 0.f;
+	float SurfaceAscentWeight = 0.f;
+	float SurfaceFloatWeight = 0.f;
+
+	float PelvisPitchDeg = 0.f,    PelvisPitchVel = 0.f;
+	float SpinePitchDeg = 0.f,     SpinePitchVel = 0.f;
+	float NeckHeadPitchDeg = 0.f,  NeckHeadPitchVel = 0.f;
+	float HipFlexDeg = 0.f,        HipFlexVel = 0.f;
+	float KneeFlexDeg = 0.f,       KneeFlexVel = 0.f;
+	float AnklePitchDeg = 0.f,     AnklePitchVel = 0.f;
+	float StickArmLeadWeight = 0.f, StickArmLeadVel = 0.f;
+	float DolphinPhase = 0.f;
+
+	void Reset()
+	{
+		PrevSwimState = 0;
+		bInitialized = false;
+		PrevActorLoc = FVector::ZeroVector;
+		SubmergedTime = 0.f;
+		DiveElapsed = -1.f;
+		SurfaceElapsed = -1.f;
+		SurfaceClearStrength = 0.f;
+		DiveWeight = 0.f;
+		SurfaceAscentWeight = 0.f;
+		SurfaceFloatWeight = 0.f;
+		PelvisPitchDeg = PelvisPitchVel = 0.f;
+		SpinePitchDeg = SpinePitchVel = 0.f;
+		NeckHeadPitchDeg = NeckHeadPitchVel = 0.f;
+		HipFlexDeg = HipFlexVel = 0.f;
+		KneeFlexDeg = KneeFlexVel = 0.f;
+		AnklePitchDeg = AnklePitchVel = 0.f;
+		StickArmLeadWeight = StickArmLeadVel = 0.f;
+		DolphinPhase = 0.f;
+	}
+
+	bool IsNearlyZero(float Eps = 0.05f) const
+	{
+		return DiveWeight < Eps
+			&& SurfaceAscentWeight < Eps
+			&& SurfaceFloatWeight < Eps
+			&& FMath::Abs(PelvisPitchDeg) < Eps
+			&& FMath::Abs(SpinePitchDeg) < Eps
+			&& FMath::Abs(NeckHeadPitchDeg) < Eps
+			&& FMath::Abs(HipFlexDeg) < Eps
+			&& FMath::Abs(KneeFlexDeg) < Eps
+			&& StickArmLeadWeight < Eps;
+	}
+};
+
 class FSnorkelerPackContact
 {
 public:
@@ -240,4 +300,26 @@ public:
 
 	static void ResetBottomPostureMeasurement();
 	static void DumpBottomPostureMeasurement(const TCHAR* Reason = TEXT("dump"));
+
+	static bool IsDiveSurfacingEnabled();
+	static bool IsDiveSurfacingLogEnabled();
+	static void ResetDiveSurfacingMeasurement();
+	static void DumpDiveSurfacingMeasurement(const TCHAR* Reason = TEXT("dump"));
+
+	/** Visual-only dive (pike -> legs lift -> 1 dolphin kick -> flutter, stick arm leads) and
+	    surfacing (look up -> head back for snorkel clear -> settle to prone float) layer.
+	    Runs inside UpdateSkinnedBody() before bottom posture and pack separation. */
+	static void ApplyDiveSurfacingPosture(
+		const ASnorkelerCharacter* Swimmer,
+		bool bLeftStick,
+		bool bHoldSignalPose,
+		float CurrentTiltDeg,
+		float PoseDt,
+		const FTransform* UnrolledBody,
+		FTransform* BoneLocal,
+		FTransform* BoneBody,
+		const FTransform& BodyWorld,
+		const FVector& RealFinTipL,
+		const FVector& RealFinTipR,
+		FSnkDiveSurfaceState& State);
 };

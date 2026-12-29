@@ -1040,6 +1040,7 @@ void ASnorkelerCharacter::BuildBody()
 	FinVisualRootL = MakeJoint(this, TEXT("FinVisualRootL"), BodyRoot, FVector::ZeroVector);
 	FinVisualRootR = MakeJoint(this, TEXT("FinVisualRootR"), BodyRoot, FVector::ZeroVector);
 	HeadVisualRoot = MakeJoint(this, TEXT("HeadVisualRoot"), BodyRoot, FVector::ZeroVector);
+	StickVisualRoot = MakeJoint(this, TEXT("StickVisualRoot"), BodyRoot, FVector::ZeroVector);
 
 	JointShoulderL = MakeJoint(this, TEXT("JointShoulderL"), JointChest, FVector(0.f, -19.f, 0.f));
 	JointShoulderR = MakeJoint(this, TEXT("JointShoulderR"), JointChest, FVector(0.f,  19.f, 0.f));
@@ -1669,6 +1670,23 @@ void ASnorkelerCharacter::SetHeadVisualParent(bool bUseVisualRoot)
 	if (!bUseVisualRoot) { HeadVisualZeroHoldSec = 0.f; }
 }
 
+void ASnorkelerCharacter::SetStickVisualParent(bool bUseVisualRoot)
+{
+	if (bStickOnVisualRoot == bUseVisualRoot || !StickVisualRoot || !StickRoot)
+	{
+		return;
+	}
+	const FAttachmentTransformRules Rules = FAttachmentTransformRules::KeepRelativeTransform;
+	USceneComponent* Target = bUseVisualRoot ? StickVisualRoot.Get() : StickRoot.Get();
+	for (UStaticMeshComponent* Part : StickMeshes)
+	{
+		if (!Part) { continue; }
+		// StickBladeTip stays untouched on StickRoot; only visual StickMeshes move onto StickVisualRoot.
+		Part->AttachToComponent(Target, Rules);
+	}
+	bStickOnVisualRoot = bUseVisualRoot;
+}
+
 void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 {
 	if (!SkinnedBody || !SkinnedBodyMesh.IsValid() || bHasSkeletalBody) { return; }
@@ -1763,6 +1781,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		SetHeadVisualParent(false);
 		PackSepState.Reset();
 		BottomPostureState.Reset();
+		DiveSurfaceState.Reset();
+		SetStickVisualParent(false);
 		for (int32 Bone = 1; Bone < NumBones; ++Bone)
 		{
 			BoneBody[Bone] = UnrolledBody[Bone];
@@ -2576,6 +2596,19 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
+		// Visual-only dive & surfacing posture (runs before bottom posture and pack separation;
+		// skipped in FPV, on deck, during referee signal poses, and under -nullrhi).
+		if (!bHoldSignalPose && FSnorkelerPackContact::IsDiveSurfacingEnabled())
+		{
+			FSnorkelerPackContact::ApplyDiveSurfacingPosture(
+				this, bLeftStick, bHoldSignalPose, CurrentTilt, PoseDt,
+				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR, DiveSurfaceState);
+		}
+		else
+		{
+			DiveSurfaceState.Reset();
+		}
+
 		if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
 		{
 			for (int32 b = 0; b < NumBones; ++b) { PreBottomBoneBody[b] = BoneBody[b]; }
@@ -2624,8 +2657,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (FinVisualRootR) { FinVisualRootR->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)]); }
 		// Hysteresis prevents rapid re-parenting and SnorkelTop flicker near the zero boundary:
 		// enter at a larger offset (0.25), leave only after both layers stay near zero (0.05) for 0.25 s.
-		const bool bAnyOffsetEnter = !PackSepState.IsNearlyZero(0.25f) || !BottomPostureState.IsNearlyZero(0.25f);
-		const bool bAllZeroLeave   =  PackSepState.IsNearlyZero(0.05f) &&  BottomPostureState.IsNearlyZero(0.05f);
+		const bool bAnyOffsetEnter = !PackSepState.IsNearlyZero(0.25f) || !BottomPostureState.IsNearlyZero(0.25f) || !DiveSurfaceState.IsNearlyZero(0.25f);
+		const bool bAllZeroLeave   =  PackSepState.IsNearlyZero(0.05f) &&  BottomPostureState.IsNearlyZero(0.05f) &&  DiveSurfaceState.IsNearlyZero(0.05f);
 		bool bHeadOffsetActive = bHeadOnVisualRoot;
 		if (!bHeadOnVisualRoot)
 		{
@@ -2655,6 +2688,13 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (bHeadOffsetActive && HeadVisualRoot)
 		{
 			HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
+		}
+		const bool bStickDiveVisual = (!bReferee && !bHoldSignalPose && DiveSurfaceState.StickArmLeadWeight > 0.02f && StickRoot);
+		SetStickVisualParent(bStickDiveVisual);
+		if (bStickDiveVisual && StickVisualRoot && StickRoot)
+		{
+			const FTransform DrawnHand = BoneBody[static_cast<int32>(StickHandB)];
+			StickVisualRoot->SetRelativeTransform(StickRoot->GetRelativeTransform() * DrawnHand);
 		}
 	}
 
