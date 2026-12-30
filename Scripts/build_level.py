@@ -1949,9 +1949,10 @@ def build_water_material(tex):
 # this the sky on a phone is an empty gradient. One flat layer: the view ray is carried out to a
 # plane overhead (d.xy / d.z, with the horizon pulled in so the layer curves down toward it), the
 # tileable density map T_Clouds is read at two scales drifting at different speeds, and a threshold
-# turns the sum into separate patches. Lit like fair-weather cumulus: near-white from the sun's
-# illuminance (mostly desaturated, or a low sun turns them tan), a grey underside where the layer is thick, thinned and blended into the haze toward
-# the horizon. Two texture reads and a few ALU ops on sky pixels only.
+# turns the sum into separate patches. They are lit like fair-weather cumulus: near-white from the
+# sun's illuminance (mostly desaturated, because a low sun would turn them tan), with a grey
+# underside where the layer is thick. Toward the horizon they thin out and blend into the haze.
+# Two texture reads and a few ALU ops on sky pixels only.
 _SKY_CLOUD_HLSL = r"""
 float3 d = normalize(-Cam);
 float up = d.z;
