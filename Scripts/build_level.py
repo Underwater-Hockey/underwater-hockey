@@ -560,11 +560,59 @@ float damp = zone * 0.42;
 return saturate(max(puddle, damp));
 """
 
-_GOAL_STEEL_HLSL = r"""
-// Fine satin-brushed marine-grade 316L stainless steel roughness variation.
-float g1 = sin(WPos.y * 0.22 + WPos.x * 0.17) * 0.5 + 0.5;
-float g2 = sin(WPos.y * 0.71 - WPos.z * 0.43 + 1.4) * 0.5 + 0.5;
-return lerp(0.19, 0.31, g1 * 0.65 + g2 * 0.35);
+# The goal trough (M_Goal): satin stainless steel, read off the world position and the face normal
+# so the plain plates build_uwh_court lays down need no UVs. `h` is the height above the pool floor,
+# the goal runs along Y. Shared by the colour and the roughness node.
+_GOAL_COMMON_HLSL = r"""
+float3 an = abs(N);
+float h = WPos.z - FloorZ;
+// the three kinds of face: the ramp the puck climbs, the flat trough floor, and upright plates
+float flat = smoothstep(0.985, 0.998, an.z);
+float ramp = smoothstep(0.80, 0.90, an.z) * (1.0 - flat);
+float troughFloor = flat * (1.0 - smoothstep(Height * 0.4, Height * 0.7, h));
+float crest = flat * smoothstep(Height * 0.7, Height * 0.9, h);
+// 1-D value noise, so the brushing and the scratches are irregular streaks and not a regular weave
+struct FGoalNoise
+{
+    float N(float x)
+    {
+        float i = floor(x);
+        float f = frac(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return lerp(frac(sin(i * 127.1) * 43758.5453), frac(sin((i + 1.0) * 127.1) * 43758.5453), f);
+    }
+};
+FGoalNoise GN;
+// satin brushing runs the length of the goal, so it varies across it; each octave fades out once it
+// is finer than a pixel, so the far goal does not shimmer
+float across = an.z > 0.5 ? WPos.x : WPos.z * 1.7;
+float bw = max(fwidth(across), 0.0001);
+float brush = (GN.N(across * 1.3) - 0.5) * 0.50 * saturate(0.5 / (bw * 1.3))
+            + (GN.N(across * 4.1 + 7.0) - 0.5) * 0.32 * saturate(0.5 / (bw * 4.1))
+            + (GN.N(across * 11.0 + 3.0) - 0.5) * 0.18 * saturate(0.5 / (bw * 11.0));
+brush *= 2.0;
+// where pucks ride up the ramp the satin carries a few scratches across the brushing, most of them
+// in the middle of the goal
+float sw = max(fwidth(WPos.y), 0.0001);
+float scratch = smoothstep(0.80, 0.93, GN.N(WPos.y * 1.9)) * GN.N(WPos.y * 0.11 + 5.0) * saturate(0.5 / (sw * 1.9));
+float mid = 1.0 - smoothstep(60.0, 150.0, abs(WPos.y - CentreY));
+float wear = ramp * (0.35 + 0.65 * mid);
+"""
+
+_GOAL_COLOR_HLSL = _GOAL_COMMON_HLSL + r"""
+float3 c = Steel * (1.0 + 0.045 * brush);
+c *= 1.0 + wear * (0.16 * scratch - 0.03);
+// the bent lip and the top of the back plate catch the light; the trough floor sits in their shade
+c = lerp(c, Steel * 1.22, 0.7 * crest);
+c *= 1.0 - 0.30 * troughFloor;
+return saturate(c);
+"""
+
+_GOAL_ROUGH_HLSL = _GOAL_COMMON_HLSL + r"""
+float r = Rough + 0.03 * brush;
+r += wear * (0.04 - 0.10 * scratch);
+r = lerp(r, Rough - 0.08, crest);
+return clamp(r, 0.25, 0.70);
 """
 
 
@@ -675,17 +723,45 @@ def build_courtline_material():
     return mat
 
 
-def build_goal_material():
-    """M_Goal: brushed marine-grade stainless steel for the CMAS underwater hockey goal troughs."""
+def build_goal_material(floor_z=FLOOR_Z, height=6.0, centre_y=POOL_W * 0.5):
+    """M_Goal: the goal troughs as satin-brushed stainless steel.
+
+    The goal is a 3 m metal trough on the pool bottom that the puck is pushed up into. It was a
+    near-mirror (metallic 0.92, roughness 0.19-0.31), which under water mostly reflected blue and
+    read as a wet patch of floor rather than a goal. This is a satin finish with some body of its
+    own: brushing along the length, scratches across the ramp where pucks ride up it, a bright
+    bent lip and a shaded trough floor. Colour and roughness only, the same graph on ES3.1."""
     mat = new_material("M_Goal")
-    col = node(mat, unreal.MaterialExpressionVectorParameter, -450, 0, parameter_name="Color",
-               default_value=unreal.LinearColor(0.72, 0.76, 0.80, 1.0))
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -900, 0)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -900, 120)
+    steel = node(mat, unreal.MaterialExpressionVectorParameter, -900, 240, parameter_name="Color",
+                 default_value=unreal.LinearColor(0.66, 0.69, 0.71, 1.0))
+    steel3 = node(mat, unreal.MaterialExpressionComponentMask, -720, 240, r=True, g=True, b=True, a=False)
+    connect(steel, "", steel3, "Input")
+    scalars = {}
+    for i, (name, value) in enumerate((("FloorZ", floor_z), ("Height", height), ("CentreY", centre_y),
+                                       ("Roughness", 0.36))):
+        scalars[name] = node(mat, unreal.MaterialExpressionScalarParameter, -900, 420 + i * 90,
+                             parameter_name=name, default_value=value)
+    shared = ["WPos", "N", "FloorZ", "Height", "CentreY"]
+
+    def wire(n):
+        connect(wpos, "", n, "WPos")
+        connect(nrm, "", n, "N")
+        for name in shared[2:]:
+            connect(scalars[name], "", n, name)
+
+    col = custom_node(mat, -420, 0, _GOAL_COLOR_HLSL, shared + ["Steel"], "CMOT_FLOAT3", "GoalSteelColour")
+    wire(col)
+    connect(steel3, "", col, "Steel")
     connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -650, 180)
-    rough = custom_node(mat, -400, 180, _GOAL_STEEL_HLSL, ["WPos"], "CMOT_FLOAT1", "BrushedSteelRough")
-    connect(wpos, "", rough, "WPos")
+    rough = custom_node(mat, -420, 320, _GOAL_ROUGH_HLSL, shared + ["Rough"], "CMOT_FLOAT1", "GoalSteelRoughness")
+    wire(rough)
+    connect(scalars["Roughness"], "", rough, "Rough")
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    met = node(mat, unreal.MaterialExpressionConstant, -450, 300, r=0.92)
+    # Part metal only: a full metal has no colour of its own, and under water there is little but
+    # blue for it to reflect (and nothing at all on the phone renderer).
+    met = node(mat, unreal.MaterialExpressionConstant, -420, 560, r=0.6)
     connect_prop(met, "", unreal.MaterialProperty.MP_METALLIC)
     spec = node(mat, unreal.MaterialExpressionConstant, -450, 380, r=0.85)
     connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
