@@ -18,6 +18,7 @@
 
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -293,30 +294,31 @@ void UUwhReplaySubsystem::Tick(float DeltaTime)
 	{
 		const double StartT = GetPlaybackStartTime();
 		const double EndT = GetPlaybackEndTime();
-		float VisualDt = 0.f;
-
-		if (!bPlaybackPaused && DeltaTime > 0.f)
+		if (bPlaybackPaused || DeltaTime <= 0.f)
 		{
-			// Use real delta time (undilated) multiplied by PlaybackSpeed so slow-motion x0.25
-			// and fast-forward x2.0 work cleanly without disturbing world time dilation.
-			const double Step = static_cast<double>(DeltaTime) * static_cast<double>(PlaybackSpeed);
-			PlaybackTime += Step;
-			if (PlaybackTime >= EndT)
-			{
-				PlaybackTime = EndT;
-				bPlaybackPaused = true;
-			}
-			else if (PlaybackTime < StartT)
-			{
-				PlaybackTime = StartT;
-			}
-			VisualDt = static_cast<float>(Step);
+			// Paused: pose is already at PlaybackTime (refreshed on Seek/Step/Restart); do not advance animation.
+			return;
+		}
+
+		// Undo global GAME SPEED time dilation so replay speed (0.25x..2x) runs at true wall-clock rate.
+		const AWorldSettings* WS = World->GetWorldSettings();
+		const float Dilation = WS ? FMath::Max(WS->GetEffectiveTimeDilation(), KINDA_SMALL_NUMBER) : 1.f;
+		const double Step = (static_cast<double>(DeltaTime) / static_cast<double>(Dilation)) * static_cast<double>(PlaybackSpeed);
+		PlaybackTime += Step;
+		if (PlaybackTime >= EndT)
+		{
+			PlaybackTime = EndT;
+			bPlaybackPaused = true;
+		}
+		else if (PlaybackTime < StartT)
+		{
+			PlaybackTime = StartT;
 		}
 
 		UwhReplay::SampledFrame Frame;
 		if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, Frame))
 		{
-			ApplySampledFrame(World, Frame, VisualDt);
+			ApplySampledFrame(World, Frame, static_cast<float>(Step));
 		}
 		return;
 	}
@@ -351,6 +353,12 @@ void UUwhReplaySubsystem::StartRecording(const FString& ModeName, const FString&
 	if (bPlaybackActive || !bRecordingEnabled) { return; }
 	UWorld* World = GetWorld();
 	if (!World) { return; }
+
+	// Preserve any in-progress match recording with at least two samples before starting a new one.
+	if (bRecordingActive && RecordRingCount >= 2)
+	{
+		StopAndSaveRecording();
+	}
 
 	const size_t Cap = GetMaxRecordedRows();
 	RecordRing.clear();
@@ -821,12 +829,19 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 		return false;
 	}
 
-	// Clean up any previous playback or active recording without overwriting Saved/Replays.
+	// Clean up any previous playback; save any in-progress match recording before opening a replay.
 	if (bPlaybackActive)
 	{
 		StopReplay();
 	}
-	DiscardRecording();
+	if (bRecordingActive && RecordRingCount >= 2)
+	{
+		StopAndSaveRecording();
+	}
+	else
+	{
+		DiscardRecording();
+	}
 
 	// Unload any playbook so coach mode overlays don't mix live play state with replay state.
 	if (UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World))

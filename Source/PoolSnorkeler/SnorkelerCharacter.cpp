@@ -5,6 +5,8 @@
 #include "SnorkelerGameMode.h"
 #include "SnorkelerPlayerProfile.h"
 #include "UwhReplay.h"
+#include "UwhReplaySubsystem.h"
+#include "GameFramework/WorldSettings.h"
 #include "SnorkelerWaterAudio.h"
 #include "SnorkelerStickMesh.h"
 #include "SnorkelerGearMesh.h"
@@ -706,15 +708,27 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (bReplayPlayback)
 	{
-		// Passive visual playback: animate the full procedural body, stick, dive and referee
-		// signals from the sampled state, with zero AI, physics or puck gameplay interaction.
-		UpdateMeshPose(DeltaSeconds);
-		UpdateBodyAnimation(DeltaSeconds);
-		UpdateSignalPose(DeltaSeconds);
+		// Passive visual playback: freeze animation while paused, and scale pose rate by replay speed
+		// (undilated) when playing so slow-motion and fast-forward animate cleanly.
+		const UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld());
+		if (Replay && Replay->IsPlaybackPaused())
+		{
+			return;
+		}
+		float ReplayDt = DeltaSeconds;
+		if (Replay)
+		{
+			const AWorldSettings* WS = GetWorld() ? GetWorld()->GetWorldSettings() : nullptr;
+			const float Dilation = WS ? FMath::Max(WS->GetEffectiveTimeDilation(), KINDA_SMALL_NUMBER) : 1.f;
+			ReplayDt = (DeltaSeconds / Dilation) * Replay->GetPlaybackSpeed();
+		}
+		UpdateMeshPose(ReplayDt);
+		UpdateBodyAnimation(ReplayDt);
+		UpdateSignalPose(ReplayDt);
 		UpdateGear();
-		UpdateSkinWetness(DeltaSeconds);
-		UpdateDetailLod(DeltaSeconds);
-		UpdateSkinnedBody(DeltaSeconds);
+		UpdateSkinWetness(ReplayDt);
+		UpdateDetailLod(ReplayDt);
+		UpdateSkinnedBody(ReplayDt);
 		return;
 	}
 	// Pose before cameras: the FPV eye point hangs off the animated skull joint, so it can only be
