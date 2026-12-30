@@ -432,15 +432,27 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	GM->bSpawnOpponent = false;
 
 	// ---- 1b. court size ("standard" 25x15 m default, or "club" 21x12 m) ---------
+	// Only apply when the spec explicitly requests a court, or in headless -SimSpec= batches
+	// (where an omitted "court" defaults to standard so runs don't leak across a batch).
+	// In-app callers (Coach Mode restage, Scenario Editor TRY IT) omit "court" and keep the active court.
 	{
-		const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"), TEXT("standard"));
-		EUwhCourtSize WantedCourt = EUwhCourtSize::Standard;
-		if (!UwhCourtSizeFromString(CourtToken, WantedCourt))
+		FString CmdSpecPath;
+		const bool bHasCourtField = Spec->HasField(TEXT("court"));
+		const bool bHeadlessBatch = FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), CmdSpecPath) && !CmdSpecPath.IsEmpty();
+		if (bHasCourtField || bHeadlessBatch)
 		{
-			OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a court size (standard | club)"), *CourtToken);
-			return false;
+			const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"), TEXT("standard"));
+			EUwhCourtSize WantedCourt = EUwhCourtSize::Standard;
+			if (!UwhCourtSizeFromString(CourtToken, WantedCourt))
+			{
+				OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a court size (standard | club)"), *CourtToken);
+				return false;
+			}
+			if (GM->GetCourtSize() != WantedCourt)
+			{
+				GM->ApplyCourtSize(WantedCourt);
+			}
 		}
-		GM->ApplyCourtSize(WantedCourt);
 	}
 	GM->RemoveAllBots();
 

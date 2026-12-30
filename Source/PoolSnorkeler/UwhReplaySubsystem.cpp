@@ -1277,6 +1277,7 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 		EUwhCourtSize TargetCourt = EUwhCourtSize::Standard;
 		UwhCourtSizeFromString(ReplayFromUtf8(Parsed.header.court), TargetCourt);
 		CourtBeforeReplay = GM->GetCourtSize();
+		PendingCourtBeforeReplay = GM->GetPendingCourtSize();
 		bSavedCourtForRestore = (CourtBeforeReplay != TargetCourt);
 		if (bSavedCourtForRestore)
 		{
@@ -1336,6 +1337,10 @@ void UUwhReplaySubsystem::StopReplay()
 			if (bSavedCourtForRestore)
 			{
 				GM->ApplyCourtSize(CourtBeforeReplay);
+				if (PendingCourtBeforeReplay != CourtBeforeReplay)
+				{
+					GM->SetCourtSize(PendingCourtBeforeReplay, /*bSaveChoice=*/false, /*bForceImmediate=*/false);
+				}
 			}
 		}
 		if (bSavedVenueForRestore)
