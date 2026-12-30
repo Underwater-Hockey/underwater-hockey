@@ -617,20 +617,42 @@ def build_deck_material(tex):
     return mat
 
 
-_PUCK_PVC_HLSL = r"""
-float3 N = normalize(Parameters.WorldNormal);
-float3 V = normalize(Parameters.CameraVector);
-float rim = pow(1.0 - saturate(abs(dot(N, V))), 3.0);
-float scuff = 0.5 + 0.5 * sin(WPos.x * 3.7 + sin(WPos.y * 2.9)) * cos(WPos.y * 4.3 - WPos.x * 2.1);
-float r = lerp(0.18, 0.36, scuff) * (1.0 - 0.35 * rim);
-return clamp(r, 0.12, 0.42);
+# The puck (M_Puck). The mesh is the engine cylinder (100 units across and tall, scaled to 80 x 30 mm
+# by APuckActor), so everything is read off the local position: `rad` 0..50 from the axle, `z` -50..50
+# through the thickness. Shared by the colour and the roughness node.
+_PUCK_COMMON_HLSL = r"""
+float rad = length(LPos.xy);
+float z = LPos.z;
+float face = step(49.0, abs(z));
+float side = 1.0 - face;
+// the rounded shoulder a moulded puck has where the face meets the edge: it catches the light
+float shoulder = face * smoothstep(43.0, 49.5, rad) + side * smoothstep(34.0, 49.0, abs(z));
+// one shallow ring moulded into each face, and the mould's parting line round the edge
+float ring = face * (1.0 - smoothstep(1.2, 2.6, abs(rad - 31.0)));
+float seam = side * (1.0 - smoothstep(2.0, 5.0, abs(z)));
+// scuffs from sliding on tile and from blades, fixed to the puck so they turn with it
+float scuff = 0.5 + 0.5 * sin(LPos.x * 0.47 + sin(LPos.y * 0.37) * 1.9 + z * 0.11) * cos(LPos.y * 0.53 - LPos.x * 0.29 - z * 0.07);
 """
 
-_PUCK_RIM_HLSL = r"""
+_PUCK_COLOR_HLSL = _PUCK_COMMON_HLSL + r"""
 float3 N = normalize(Parameters.WorldNormal);
 float3 V = normalize(Parameters.CameraVector);
 float rim = pow(1.0 - saturate(abs(dot(N, V))), 3.0);
-return BaseCol + float3(0.08, 0.095, 0.115) * rim;
+float3 c = BaseCol * (0.95 + 0.05 * scuff);
+c = lerp(c, BaseCol * 1.18 + 0.05, 0.55 * shoulder);
+c *= 1.0 - 0.30 * ring;
+c *= 1.0 - 0.22 * seam;
+return saturate(c + float3(0.06, 0.05, 0.06) * rim);
+"""
+
+_PUCK_ROUGH_HLSL = _PUCK_COMMON_HLSL + r"""
+float3 N = normalize(Parameters.WorldNormal);
+float3 V = normalize(Parameters.CameraVector);
+float rim = pow(1.0 - saturate(abs(dot(N, V))), 3.0);
+float r = lerp(0.24, 0.42, scuff) * (1.0 - 0.30 * rim);
+r = lerp(r, 0.20, 0.5 * shoulder);
+r = lerp(r, 0.60, max(ring, seam));
+return clamp(r, 0.14, 0.62);
 """
 
 _COURTLINE_HLSL = r"""
@@ -640,21 +662,33 @@ return lerp(0.16, 0.34, w);
 
 
 def build_puck_material():
+    """M_Puck: the high-visibility plastic coating of an underwater hockey puck.
+
+    The international rules ask for a bright, distinctive puck and prefer high-visibility pink or
+    orange; the puck is lead in a plastic coating. Pink is used because the referees' kit is orange
+    and Black's gloves are red. It was near black, which disappears against the lane lines and at
+    any distance. The mesh stays APuckActor's plain cylinder: the rounded shoulder, the ring on each
+    face and the mould line are colour and roughness only, the same graph on ES3.1."""
     mat = new_material("M_Puck")
-    col = node(mat, unreal.MaterialExpressionVectorParameter, -600, 0, parameter_name="Color",
-               default_value=unreal.LinearColor(0.045, 0.050, 0.060, 1.0))
-    col3 = node(mat, unreal.MaterialExpressionComponentMask, -430, 0, r=True, g=True, b=True, a=False)
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -700, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.92, 0.05, 0.36, 1.0))
+    col3 = node(mat, unreal.MaterialExpressionComponentMask, -530, 0, r=True, g=True, b=True, a=False)
     connect(col, "", col3, "Input")
-    base = custom_node(mat, -240, 0, _PUCK_RIM_HLSL, ["BaseCol"], "CMOT_FLOAT3", "PuckRimSheen")
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -900, 200)
+    lpos = node(mat, unreal.MaterialExpressionTransformPosition, -700, 200)
+    set_props(lpos, [("transform_source_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD),
+                     ("transform_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL)], "M_Puck.LocalPos")
+    connect(wpos, "", lpos, "Input")
+    base = custom_node(mat, -300, 0, _PUCK_COLOR_HLSL, ["BaseCol", "LPos"], "CMOT_FLOAT3", "PuckCoating")
     connect(col3, "", base, "BaseCol")
+    connect(lpos, "", base, "LPos")
     connect_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -550, 180)
-    rough = custom_node(mat, -240, 180, _PUCK_PVC_HLSL, ["WPos"], "CMOT_FLOAT1", "PuckScuffRough")
-    connect(wpos, "", rough, "WPos")
+    rough = custom_node(mat, -300, 220, _PUCK_ROUGH_HLSL, ["LPos"], "CMOT_FLOAT1", "PuckCoatingRough")
+    connect(lpos, "", rough, "LPos")
     connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    met = node(mat, unreal.MaterialExpressionConstant, -350, 300, r=0.10)
+    met = node(mat, unreal.MaterialExpressionConstant, -350, 420, r=0.0)
     connect_prop(met, "", unreal.MaterialProperty.MP_METALLIC)
-    spec = node(mat, unreal.MaterialExpressionConstant, -350, 380, r=0.82)
+    spec = node(mat, unreal.MaterialExpressionConstant, -350, 500, r=0.6)
     connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
     finish(mat)
     return mat
