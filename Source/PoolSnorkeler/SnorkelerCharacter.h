@@ -229,6 +229,8 @@ public:
 	/** Power a release would flick with right now: 0 inside the tap window, then FlickMinPower rising
 	    to 1 at FlickHoldTime. Only meaningful while IsFlickPrimed(). */
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetFlickPower() const;
+	/** Console variable snorkeler.FlickAnim (default 1); 0 disables the visual-only flick animation. */
+	static bool IsFlickAnimEnabled();
 
 	// ---- input actions (read by the touch controls) --------------------------
 	// The seven Enhanced Input actions are built at runtime by BuildInputAssets() and owned by this
@@ -787,6 +789,21 @@ protected:
 	float LastDrawnAnkleZ = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnCurlCAngleDeg = 0.f;
+	/** Visual-only flick diagnostics (drawn blade/puck gap during load, drawn wrist during snap, active phase). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnFlickPuckBladeErrCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnFlickWristDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	bool bLastFlickSnapActive = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	uint8 FlickVisualMode = 0;
+	float FlickVisualLoad = 0.f;
+	float FlickVisualAge = 100.f;
+	float FlickVisualPower = 1.f;
+	float FlickVisualLoadAtRelease = 0.f;
+	TWeakObjectPtr<APuckActor> FlickVisualPuck;
+	FVector LastDrawnBladeCradleWorld = FVector::ZeroVector;
 	/** World-space palm and finger lower bounds, then elbows, shoulders and knees in left/right order. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	TArray<FVector> VisualTurnFloorPoints;

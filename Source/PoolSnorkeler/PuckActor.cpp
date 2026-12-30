@@ -106,6 +106,20 @@ APuckActor::APuckActor()
 	PuckMesh->SetGenerateOverlapEvents(true);
 	PuckMesh->bCastDynamicShadow = true;
 
+	PuckVisualMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("PuckVisualMesh"));
+	PuckVisualMesh->SetupAttachment(PuckMesh);
+	if (CylFinder.Succeeded())
+	{
+		PuckVisualMesh->SetStaticMesh(CylFinder.Object);
+	}
+	PuckVisualMesh->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+	PuckVisualMesh->SetRelativeScale3D(FVector::OneVector);
+	PuckVisualMesh->SetMobility(EComponentMobility::Movable);
+	PuckVisualMesh->SetSimulatePhysics(false);
+	PuckVisualMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	PuckVisualMesh->SetGenerateOverlapEvents(false);
+	PuckVisualMesh->bCastDynamicShadow = true;
+
 	ImpactAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("PuckImpactAudio"));
 	ImpactAudio->SetupAttachment(PuckMesh);
 	ImpactAudio->bAutoActivate = false;
@@ -224,6 +238,18 @@ void APuckActor::BeginPlay()
 	Super::BeginPlay();
 	InitPuckAudio();
 	ApplyPuckMaterial();
+	if (PuckVisualMesh)
+	{
+		if (!FApp::CanEverRender())
+		{
+			PuckVisualMesh->SetVisibility(false, false);
+		}
+		else
+		{
+			PuckMesh->SetVisibility(false, false);
+			PuckVisualMesh->SetVisibility(true, false);
+		}
+	}
 
 	// Settle onto the floor in case the level placed it a little high or low.
 	FVector L = GetActorLocation();
@@ -252,7 +278,7 @@ void APuckActor::ApplyPuckMaterial()
 			if (M) { break; }
 		}
 	}
-	if (M) { PuckMesh->SetMaterial(0, M); }
+	if (M) { PuckMesh->SetMaterial(0, M); if (PuckVisualMesh) { PuckVisualMesh->SetMaterial(0, M); } }
 }
 
 void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
@@ -277,6 +303,7 @@ void APuckActor::SetCarrier(ASnorkelerCharacter* NewCarrier)
 		FlightTime = 0.f;
 		FlightDuration = 0.f;
 		EdgeBlend = 0.f;
+		ResetVisualPresentation();
 
 		if (!Previous)
 		{
@@ -454,6 +481,7 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	L.Z = GetRestZ();
 	SetActorLocation(L, false, nullptr, ETeleportType::TeleportPhysics);
 	SetActorRotation(FRotator::ZeroRotator);
+	ResetVisualPresentation();
 	UE_LOG(LogPuck, Log, TEXT("Puck re-spotted at %s"), *L.ToCompactString());
 }
 
@@ -592,6 +620,7 @@ void APuckActor::Bump(const FVector& Direction, float Distance)
 	EdgeBlend = 0.f;
 	Motion = EPuckMotion::Sliding;
 	PickupLock = PickupCooldown;
+	ResetVisualPresentation();
 	PlayStickHitSound(FMath::Clamp(SlideSpeed / 260.f, 0.45f, 0.95f));
 	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Bump);
 
@@ -622,6 +651,19 @@ void APuckActor::Flick(const FVector& Direction, float Distance, float PeakHeigh
 	bLandingSkid = false;
 	Motion = EPuckMotion::Flying;
 	PickupLock = PickupCooldown;
+	if (FApp::CanEverRender() && ASnorkelerCharacter::IsFlickAnimEnabled())
+	{
+		const float PowerScale = FMath::Clamp(FlightPeak / FMath::Max(1.f, FlickPeakHeight), 0.35f, 1.f);
+		VisualSpinDeg = 0.f;
+		VisualSpinRateDegPerSec = 1800.f * PowerScale;
+		VisualCatchupTime = 0.f;
+		bVisualCatchupLatched = false;
+		VisualCatchupStartOffset = bHasVisualBladeTarget ? (VisualBladeTargetWorld - FlightOrigin) : FVector::ZeroVector;
+	}
+	else
+	{
+		ResetVisualPresentation();
+	}
 	PlayStickHitSound(1.0f);
 	OnPuckReleased.Broadcast(By, EUwhPuckRelease::Flick);
 
@@ -644,6 +686,7 @@ void APuckActor::EnterResting()
 	MoveKinematic(L);
 	EdgeBlend = 0.f;
 	SetActorRotation(PuckFlatOrientation(MotionDir));
+	ResetVisualPresentation();
 }
 
 void APuckActor::UpdateEdgeOrientation(float DeltaSeconds, float TargetBlend, float BlendTime)
@@ -793,12 +836,14 @@ void APuckActor::Tick(float DeltaSeconds)
 	{
 		TickSlide(DeltaSeconds);
 		UpdateSlideAudio(DeltaSeconds);
+		UpdateVisualPresentation(DeltaSeconds);
 		return;
 	}
 	UpdateSlideAudio(DeltaSeconds);
 	if (Motion == EPuckMotion::Flying)
 	{
 		TickFlight(DeltaSeconds);
+		UpdateVisualPresentation(DeltaSeconds);
 		return;
 	}
 
@@ -808,6 +853,7 @@ void APuckActor::Tick(float DeltaSeconds)
 		// Released: the puck stays exactly where it was left.
 		if (Motion == EPuckMotion::Carried) { Motion = EPuckMotion::Resting; }
 		if (EdgeBlend > 0.f) { UpdateEdgeOrientation(DeltaSeconds, 0.f, FlickSettleTime); }
+		UpdateVisualPresentation(DeltaSeconds);
 		return;
 	}
 
@@ -845,4 +891,144 @@ void APuckActor::Tick(float DeltaSeconds)
 		SetActorRotation(R);
 		MotionDir = Travel.GetSafeNormal();
 	}
+	UpdateVisualPresentation(DeltaSeconds);
+}
+
+void APuckActor::ResetVisualPresentation()
+{
+	VisualSpinDeg = 0.f;
+	VisualSpinRateDegPerSec = 0.f;
+	VisualCatchupTime = 100.f;
+	VisualDriveDuration = 0.065f;
+	bHasVisualBladeTarget = false;
+	bVisualBladeTargetFromDrive = false;
+	bVisualCatchupLatched = false;
+	VisualCatchupStartOffset = FVector::ZeroVector;
+	if (PuckVisualMesh && FApp::CanEverRender())
+	{
+		PuckVisualMesh->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+	}
+}
+
+void APuckActor::SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive, float InDriveDur)
+{
+	if (!FApp::CanEverRender() || !PuckVisualMesh || !ASnorkelerCharacter::IsFlickAnimEnabled())
+	{
+		return;
+	}
+	VisualBladeTargetWorld = DrawnWorldPos;
+	VisualBladeTargetWorld.Z = FMath::Max(VisualBladeTargetWorld.Z, static_cast<double>(GetRestZ()));
+	bHasVisualBladeTarget = true;
+	bVisualBladeTargetFromDrive = bFromDrive;
+	if (bFromDrive && InDriveDur > 0.f)
+	{
+		VisualDriveDuration = InDriveDur;
+	}
+	UpdateVisualPresentation(0.f);
+}
+
+void APuckActor::ClearVisualBladeFollow()
+{
+	bHasVisualBladeTarget = false;
+	bVisualBladeTargetFromDrive = false;
+	if (Motion == EPuckMotion::Carried && PuckVisualMesh && FApp::CanEverRender())
+	{
+		PuckVisualMesh->SetRelativeLocation(FVector::ZeroVector);
+	}
+}
+
+FVector APuckActor::GetDrawnPuckWorldLocation() const
+{
+	return (PuckVisualMesh && FApp::CanEverRender()) ? PuckVisualMesh->GetComponentLocation() : GetActorLocation();
+}
+
+float APuckActor::GetVisualOffsetCm() const
+{
+	return static_cast<float>(FVector::Distance(GetDrawnPuckWorldLocation(), GetActorLocation()));
+}
+
+void APuckActor::UpdateVisualPresentation(float DeltaSeconds)
+{
+	if (!FApp::CanEverRender() || !PuckVisualMesh) { return; }
+	if (!ASnorkelerCharacter::IsFlickAnimEnabled())
+	{
+		ResetVisualPresentation();
+		return;
+	}
+
+	if (Motion == EPuckMotion::Carried)
+	{
+		VisualSpinDeg = 0.f;
+		VisualSpinRateDegPerSec = 0.f;
+		PuckVisualMesh->SetRelativeRotation(FRotator::ZeroRotator);
+		if (bHasVisualBladeTarget && !bVisualBladeTargetFromDrive)
+		{
+			FVector W = VisualBladeTargetWorld;
+			W.Z = static_cast<double>(GetRestZ());
+			PuckVisualMesh->SetWorldLocation(W);
+		}
+		else
+		{
+			PuckVisualMesh->SetRelativeLocation(FVector::ZeroVector);
+		}
+		return;
+	}
+
+	if (Motion == EPuckMotion::Flying)
+	{
+		if (DeltaSeconds > 0.f)
+		{
+			VisualSpinDeg = FMath::Fmod(VisualSpinDeg + VisualSpinRateDegPerSec * DeltaSeconds, 360.f);
+			VisualSpinRateDegPerSec *= FMath::Exp(-2.2f * DeltaSeconds);
+			VisualCatchupTime += DeltaSeconds;
+		}
+		PuckVisualMesh->SetRelativeRotation(FQuat(FVector::UpVector, FMath::DegreesToRadians(VisualSpinDeg)));
+
+		const float DriveDur = FMath::Clamp(VisualDriveDuration, 0.01f, 0.11f);
+		constexpr float TotalCatchup = 0.120f;
+		const FVector RealLoc = GetActorLocation();
+		if (VisualCatchupTime < DriveDur && bHasVisualBladeTarget && bVisualBladeTargetFromDrive)
+		{
+			const float U = FMath::SmoothStep(0.f, 1.f, VisualCatchupTime / DriveDur);
+			FVector W = FMath::Lerp(VisualBladeTargetWorld, RealLoc, 0.20f * U);
+			W.Z = FMath::Max(W.Z, static_cast<double>(GetRestZ()));
+			PuckVisualMesh->SetWorldLocation(W);
+			VisualCatchupStartOffset = W - RealLoc;
+			bVisualCatchupLatched = true;
+		}
+		else if (VisualCatchupTime < TotalCatchup)
+		{
+			if (!bVisualCatchupLatched)
+			{
+				VisualCatchupStartOffset = bHasVisualBladeTarget ? (VisualBladeTargetWorld - RealLoc) : VisualCatchupStartOffset;
+				bVisualCatchupLatched = true;
+			}
+			const float T0 = bVisualBladeTargetFromDrive ? DriveDur : 0.f;
+			const float U = FMath::SmoothStep(0.f, 1.f, (VisualCatchupTime - T0) / FMath::Max(0.01f, TotalCatchup - T0));
+			FVector W = RealLoc + VisualCatchupStartOffset * static_cast<double>(1.f - U);
+			W.Z = FMath::Max(W.Z, static_cast<double>(GetRestZ()));
+			PuckVisualMesh->SetWorldLocation(W);
+		}
+		else
+		{
+			bHasVisualBladeTarget = false;
+			bVisualBladeTargetFromDrive = false;
+			PuckVisualMesh->SetRelativeLocation(FVector::ZeroVector);
+		}
+		return;
+	}
+
+	if (Motion == EPuckMotion::Sliding && bLandingSkid)
+	{
+		if (DeltaSeconds > 0.f)
+		{
+			VisualSpinDeg = FMath::Fmod(VisualSpinDeg + VisualSpinRateDegPerSec * DeltaSeconds, 360.f);
+			VisualSpinRateDegPerSec *= FMath::Exp(-5.0f * DeltaSeconds);
+		}
+		PuckVisualMesh->SetRelativeLocation(FVector::ZeroVector);
+		PuckVisualMesh->SetRelativeRotation(FQuat(FVector::UpVector, FMath::DegreesToRadians(VisualSpinDeg)));
+		return;
+	}
+
+	PuckVisualMesh->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
 }
