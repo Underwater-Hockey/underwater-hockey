@@ -667,6 +667,16 @@ def test_club_court_metrics():
     assert len(set(ys_club)) == 6 and min(ys_club) > 800.0 and max(ys_club) < 1700.0, ys_club
     assert all(800.0 < b['y'] < 1700.0 for b in ok_club['bots']), ok_club['bots']
 
+    # Club corner preset must place puck and all placed bots inside the club arena (X 1414..3586, Y 650..1850)
+    for side in ('White', 'Black'):
+        c_club = S.corner(1, defending=side, court='club')
+        px, py = c_club['puck']
+        assert 1414.0 < px < 3586.0 and 650.0 < py < 1850.0, (side, c_club['puck'])
+        for pl in c_club['place']:
+            assert 1414.0 < pl['x'] < 3586.0 and 650.0 < pl['y'] < 1850.0, (side, pl)
+    assert S.corner(1, defending='White')['puck'] == [1330.0, 600.0]
+    assert S.corner(1, defending='Black')['puck'] == [3670.0, 1900.0]
+
     # players_at_wall_at_buzzer_frac must use the active court's restart wall X (1564/3436 on club)
     buzzer_rows = [
         dict(t=0.0, phase='Ready', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],

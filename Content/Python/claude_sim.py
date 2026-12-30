@@ -188,10 +188,11 @@ def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', refere
     attacking = 'Black' if defending == 'White' else 'White'
     court = overrides.get('court', 'standard')
     bots = _bots(6, 6, court=court)
+    ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
     if defending == 'White':
-        px, py, ax, ay = 1330.0, 600.0, 1.0, 1.0       # West corner; "inward" is +X, +Y
+        px, py, ax, ay = ax0 + 116.0, ay0 + 100.0, 1.0, 1.0    # West corner (Std 1330, 600); inward is +X, +Y
     else:
-        px, py, ax, ay = 3670.0, 1900.0, -1.0, -1.0    # East corner; inward is -X, -Y
+        px, py, ax, ay = ax1 - 116.0, ay1 - 100.0, -1.0, -1.0  # East corner (Std 3670, 1900); inward is -X, -Y
     d_idx = _team_indices(bots, defending)
     a_idx = _team_indices(bots, attacking)
     carrier = d_idx[-1]                                 # the back bot = last spawned on that side

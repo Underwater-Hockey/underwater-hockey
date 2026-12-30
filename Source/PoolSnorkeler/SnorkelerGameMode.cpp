@@ -2261,23 +2261,28 @@ FVector ASnorkelerGameMode::GetPenaltySpot(EUwhTeam DefendingTeam) const
 bool ASnorkelerGameMode::SetCourtSize(EUwhCourtSize NewSize, bool bSaveChoice, bool bForceImmediate)
 {
 	if (NewSize >= EUwhCourtSize::Count) { NewSize = EUwhCourtSize::Standard; }
-	PendingCourtSize = NewSize;
-	if (bSaveChoice)
-	{
-		SaveCourtSizeChoice(NewSize);
-	}
 
 	// Never move the walls under a running match unless explicitly forced (sim harness / replay).
 	const bool bMatchRunning = bSetupChosen && !bAwaitingSetup;
 	if (!bForceImmediate && bMatchRunning)
 	{
+		PendingCourtSize = NewSize;
+		if (bSaveChoice)
+		{
+			SaveCourtSizeChoice(NewSize);
+		}
 		UE_LOG(LogSnorkeler, Log, TEXT("[Court] %s queued for next game (active court remains %s)"),
 			UwhCourtSizeToken(NewSize), UwhCourtSizeToken(ActiveCourtSize));
 		return false;
 	}
 
 	ApplyCourtSize(NewSize);
-	return true;
+	const bool bHonoured = (ActiveCourtSize == NewSize);
+	if (bSaveChoice)
+	{
+		SaveCourtSizeChoice(ActiveCourtSize);
+	}
+	return bHonoured;
 }
 
 void ASnorkelerGameMode::ApplyPendingCourtSizeIfNeeded()
