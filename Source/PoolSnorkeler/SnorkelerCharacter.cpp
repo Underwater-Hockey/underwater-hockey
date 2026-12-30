@@ -238,9 +238,28 @@ float ASnorkelerCharacter::GetReplayStickReachWeight() const
 	return FMath::Sin(UE_PI * StickReachAge / StickReachSeconds);
 }
 
+ASnorkelerCharacter::FDrawnLimbSnapshot ASnorkelerCharacter::GetDrawnLimbSnapshot() const
+{
+	if (LastDrawnLimbs.bValid)
+	{
+		return LastDrawnLimbs;
+	}
+	FDrawnLimbSnapshot Out;
+	Out.Head = HeadGear ? HeadGear->GetComponentLocation() : GetActorLocation();
+	Out.HandL = JointHandL ? JointHandL->GetComponentLocation() : GetActorLocation();
+	Out.HandR = JointHandR ? JointHandR->GetComponentLocation() : GetActorLocation();
+	Out.StickTip = StickBladeTip ? StickBladeTip->GetComponentLocation() : Out.HandR;
+	Out.KneeL = JointKneeL ? JointKneeL->GetComponentLocation() : GetActorLocation();
+	Out.KneeR = JointKneeR ? JointKneeR->GetComponentLocation() : GetActorLocation();
+	Out.FinTipL = FootGearL ? FootGearL->GetComponentLocation() : GetActorLocation();
+	Out.FinTipR = FootGearR ? FootGearR->GetComponentLocation() : GetActorLocation();
+	Out.bValid = (BodyRoot != nullptr);
+	return Out;
+}
+
 void ASnorkelerCharacter::ApplyReplayPose(const FVector& Loc, float YawDeg, const FVector& Vel, ESwimState Swim,
 	bool bHasTilt, float TiltDeg, uint32 DiveFlags, uint32 AnimFlags, float ReachWeight,
-	ESnorkelerSignal Sig, APuckActor* Carried, bool bSnapped, float VisualDeltaSeconds)
+	bool bHasKickPhase, float KickPhaseRad, bool bHasBodyRoll, float BodyRollDeg, ESnorkelerSignal Sig, APuckActor* Carried)
 {
 	if (!bReplayPlayback) { return; }
 
@@ -249,6 +268,11 @@ void ASnorkelerCharacter::ApplyReplayPose(const FVector& Loc, float YawDeg, cons
 	bReplayHasTilt = bHasTilt;
 	ReplayTilt = TiltDeg;
 	if (bHasTilt) { CurrentTilt = TiltDeg; }
+	bReplayHasKickPhase = bHasKickPhase;
+	ReplayKickPhase = KickPhaseRad;
+	bReplayHasBodyRoll = bHasBodyRoll;
+	ReplayBodyRoll = BodyRollDeg;
+	ReplayReachWeight = FMath::Clamp(ReachWeight, 0.f, 1.f);
 
 	SetActorLocationAndRotation(Loc, FRotator(0.f, YawDeg, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
 
@@ -285,17 +309,57 @@ void ASnorkelerCharacter::ApplyReplayPose(const FVector& Loc, float YawDeg, cons
 		FlickVisualPuck = nullptr;
 	}
 	ReplayAnimFlagsPrev = AnimFlags;
+}
 
-	if (bSnapped || VisualDeltaSeconds <= 0.f)
+void ASnorkelerCharacter::ResetReplayAnimationState(ESwimState InitialSwim, float InitialYawDeg, const FVector& InitialLoc)
+{
+	if (!bReplayPlayback) { return; }
+	SwimBlend = (InitialSwim != ESwimState::None) ? 1.f : 0.f;
+	WalkWeight = 0.f;
+	SmoothedTreadWeight = 0.f;
+	GlovePlantWeight = 0.f;
+	GlovePlantPitchAdj = 0.f;
+	SignalBlend = 0.f;
+	StickReachAge = StickReachSeconds;
+	ReplayAnimFlagsPrev = 0u;
+	FlickVisualLoad = 0.f;
+	FlickVisualMode = 0;
+	FlickVisualAge = 100.f;
+	FlickVisualPuck = nullptr;
+	ResetTurnVisualState();
+	BodyPrevYaw = InitialYawDeg;
+	BodyPrevLocation = InitialLoc;
+	bTurnStateValid = true;
+	PackSepState.Reset();
+	BottomPostureState.Reset();
+	DiveSurfaceState.Reset();
+	bSkinPoseDirty = true;
+}
+
+void ASnorkelerCharacter::StepReplayKinematics(float DeltaSeconds)
+{
+	if (!bReplayPlayback) { return; }
+	const float Dt = FMath::Max(DeltaSeconds, 1.f / 120.f);
+	UpdateMeshPose(Dt);
+	UpdateBodyAnimation(Dt);
+	UpdateSignalPose(Dt);
+	UpdateGear();
+	UpdateSkinWetness(Dt);
+}
+
+void ASnorkelerCharacter::StepReplaySkin(float DeltaSeconds, bool bUploadMesh, bool bForceSkin)
+{
+	if (!bReplayPlayback) { return; }
+	const float Dt = FMath::Max(DeltaSeconds, 1.f / 120.f);
+	if (bUploadMesh)
 	{
-		// Refresh pose immediately after a seek, step or discontinuity.
-		const float PoseDt = FMath::Max(VisualDeltaSeconds, 1.f / 60.f);
-		UpdateMeshPose(PoseDt);
-		UpdateBodyAnimation(bSnapped ? 0.001f : PoseDt);
-		UpdateSignalPose(bSnapped ? 0.30f : PoseDt);
-		UpdateGear();
-		UpdateSkinnedBody(PoseDt);
+		UpdateDetailLod(Dt);
 	}
+	if (bForceSkin)
+	{
+		bSkinPoseDirty = true;
+	}
+	UpdateSkinnedBody(Dt, bUploadMesh);
 }
 
 void ASnorkelerCharacter::SetTeam(EUwhTeam NewTeam)
@@ -623,7 +687,8 @@ void ASnorkelerCharacter::BeginPlay()
 	if (GetWorld() && GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1 && (bAiPawn || bReferee)) { bCastBodyShadows = false; }
 #endif
 	ApplyBodyShadowSettings();
-	IdlePhaseOffset = static_cast<float>(GetTypeHash(GetFName()) % 6283u) * 0.001f;
+	const FString PhaseKey = Skills.Name.IsEmpty() ? GetName() : Skills.Name;
+	IdlePhaseOffset = static_cast<float>(GetTypeHash(PhaseKey) % 6283u) * 0.001f;
 	BodyPrevYaw = GetActorRotation().Yaw;
 	FindPoolAndRegisterWater();
 
@@ -708,27 +773,8 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (bReplayPlayback)
 	{
-		// Passive visual playback: freeze animation while paused, and scale pose rate by replay speed
-		// (undilated) when playing so slow-motion and fast-forward animate cleanly.
-		const UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld());
-		if (Replay && Replay->IsPlaybackPaused())
-		{
-			return;
-		}
-		float ReplayDt = DeltaSeconds;
-		if (Replay)
-		{
-			const AWorldSettings* WS = GetWorld() ? GetWorld()->GetWorldSettings() : nullptr;
-			const float Dilation = WS ? FMath::Max(WS->GetEffectiveTimeDilation(), KINDA_SMALL_NUMBER) : 1.f;
-			ReplayDt = (DeltaSeconds / Dilation) * Replay->GetPlaybackSpeed();
-		}
-		UpdateMeshPose(ReplayDt);
-		UpdateBodyAnimation(ReplayDt);
-		UpdateSignalPose(ReplayDt);
-		UpdateGear();
-		UpdateSkinWetness(ReplayDt);
-		UpdateDetailLod(ReplayDt);
-		UpdateSkinnedBody(ReplayDt);
+		// Passive visual playback is driven in two-pass lockstep by UUwhReplaySubsystem
+		// (all kinematics + puck first, then all skinned bodies so PackContact sees updated neighbors).
 		return;
 	}
 	// Pose before cameras: the FPV eye point hangs off the animated skull joint, so it can only be
@@ -1867,7 +1913,7 @@ void ASnorkelerCharacter::SetStickVisualParent(bool bUseVisualRoot)
 	bStickOnVisualRoot = bUseVisualRoot;
 }
 
-void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
+void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds, bool bUploadMesh)
 {
 	if (!SkinnedBody || !SkinnedBodyMesh.IsValid() || bHasSkeletalBody) { return; }
 
@@ -2993,7 +3039,9 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	else
 	{
 		const float FlickDt = FMath::Clamp(UnclampedSkinDt, 0.f, 0.05f);
-		const float TargetLoad = (bFlickPrimed && CarriedPuck.IsValid()) ? GetFlickPower() : 0.f;
+		const float TargetLoad = bReplayPlayback
+			? (((ReplayAnimFlagsPrev & UwhReplay::Anim_FlickLoad) != 0u) ? 0.7f : 0.f)
+			: ((bFlickPrimed && CarriedPuck.IsValid()) ? GetFlickPower() : 0.f);
 		FlickVisualLoad = FMath::FInterpTo(FlickVisualLoad, TargetLoad, FlickDt, 11.f);
 		if (FlickVisualLoad < 0.002f && TargetLoad == 0.f) { FlickVisualLoad = 0.f; }
 		if (FlickVisualMode != 0)
@@ -3513,6 +3561,29 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			bHasPreBottomPose ? PreBottomBoneBody : nullptr);
 	}
 
+	{
+		auto ComputeSnapFinTip = [&](bool bLeft) -> FVector
+		{
+			const UStaticMeshComponent* Prox = bLeft ? CachedFinBladeAL.Get() : CachedFinBladeAR.Get();
+			const UStaticMeshComponent* Dist = bLeft ? CachedFinBladeBL.Get() : CachedFinBladeBR.Get();
+			if (Prox && Dist && Dist->GetAttachParent() == Prox)
+			{
+				return (Dist->GetRelativeTransform() * Prox->GetRelativeTransform()).TransformPosition(FVector(32.0, 0.0, -9.951));
+			}
+			return FVector(76.0, 0.0, -21.524);
+		};
+		LastDrawnLimbs.Head = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::Head)].GetLocation());
+		LastDrawnLimbs.HandL = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::HandL)].GetLocation());
+		LastDrawnLimbs.HandR = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::HandR)].GetLocation());
+		LastDrawnLimbs.StickTip = StickBladeTip ? StickBladeTip->GetComponentLocation() : (bLeftStick ? LastDrawnLimbs.HandL : LastDrawnLimbs.HandR);
+		LastDrawnLimbs.KneeL = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::KneeL)].GetLocation());
+		LastDrawnLimbs.KneeR = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::KneeR)].GetLocation());
+		LastDrawnLimbs.FinTipL = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)].TransformPosition(ComputeSnapFinTip(true)));
+		LastDrawnLimbs.FinTipR = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].TransformPosition(ComputeSnapFinTip(false)));
+		LastDrawnLimbs.bValid = true;
+	}
+	if (!bUploadMesh) { return; }
+
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;
 	SkinPalette.SetNum(BindData.Keys.Num(), EAllowShrinking::No);
 	for (int32 KeyIndex = 0; KeyIndex < BindData.Keys.Num(); ++KeyIndex)
@@ -3833,7 +3904,15 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	// ---- phases -------------------------------------------------------------
 	const float DriveHz = FMath::Lerp(KickFrequencyMin, KickFrequencyMax, Ramp01(Speed, KickSpeedFull, KickSpeedSprint));
 	const float KickHz = FMath::Lerp(IdleSwayFrequency, DriveHz, KickWeight);
-	KickPhase = FMath::Fmod(KickPhase + 2.f * UE_PI * KickHz * DeltaSeconds, 2.f * UE_PI);
+	const bool bReplaySurfaceTread = (State == ESwimState::Surface && Speed < 45.f);
+	if (bReplayPlayback && bReplayHasKickPhase && !bReplaySurfaceTread)
+	{
+		KickPhase = ReplayKickPhase;
+	}
+	else
+	{
+		KickPhase = FMath::Fmod(KickPhase + 2.f * UE_PI * KickHz * DeltaSeconds, 2.f * UE_PI);
+	}
 
 	const float WalkHz = FMath::Max(0.35f, GroundSpeed / FMath::Max(WalkStrideLength, 1.f));
 	WalkPhase = FMath::Fmod(WalkPhase + 2.f * UE_PI * WalkHz * DeltaSeconds, 2.f * UE_PI);
@@ -3872,8 +3951,15 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	SmoothedTreadWeight = FMath::FInterpTo(SmoothedTreadWeight, TargetTreadWeight, DeltaSeconds, 5.f);
 	const float TreadWeight = SmoothedTreadWeight;
 	const float TreadHz = 0.72f + 0.22f * FMath::Sin(IdlePhaseOffset * 1.7f);
-	IdleTreadPhase = FMath::Fmod(IdleTreadPhase + 2.f * UE_PI * TreadHz * DeltaSeconds, 2.f * UE_PI);
-	const float TP = IdleTreadPhase + IdlePhaseOffset;
+	if (bReplayPlayback && bReplayHasKickPhase && bIdleTreading)
+	{
+		IdleTreadPhase = FMath::Fmod(ReplayKickPhase - IdlePhaseOffset + 2.f * UE_PI, 2.f * UE_PI);
+	}
+	else
+	{
+		IdleTreadPhase = FMath::Fmod(IdleTreadPhase + 2.f * UE_PI * TreadHz * DeltaSeconds, 2.f * UE_PI);
+	}
+	const float TP = (bReplayPlayback && bReplayHasKickPhase && bIdleTreading) ? ReplayKickPhase : (IdleTreadPhase + IdlePhaseOffset);
 	const float TreadHipL  = (14.f + 24.f * FMath::Sin(TP)) * TreadWeight;
 	const float TreadHipR  = (14.f + 24.f * FMath::Sin(TP + UE_PI * 0.95f)) * TreadWeight;
 	const float TreadKneeL = -36.f * (0.5f + 0.5f * FMath::Sin(TP - 0.85f)) * TreadWeight;
@@ -3947,7 +4033,11 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	// is stowed.
 	StickReachAge += DeltaSeconds;
 	float ReachWeight = 0.f;
-	if (StickReachSeconds > UE_KINDA_SMALL_NUMBER && StickReachAge < StickReachSeconds)
+	if (bReplayPlayback)
+	{
+		ReachWeight = FMath::Clamp(ReplayReachWeight, 0.f, 1.f) * SwimBlend;
+	}
+	else if (StickReachSeconds > UE_KINDA_SMALL_NUMBER && StickReachAge < StickReachSeconds)
 	{
 		ReachWeight = FMath::Sin(UE_PI * StickReachAge / StickReachSeconds) * SwimBlend;
 	}
@@ -5211,6 +5301,12 @@ void ASnorkelerCharacter::UpdateMeshPose(float DeltaSeconds)
 				bTurnPoseDecaying = FMath::Abs(CurrentBodyRoll) < FMath::Abs(PreviousRoll);
 				CurrentLegTuck = FMath::Lerp(CurrentLegTuck, TuckTarget,
 					1.f - FMath::Exp(-FilterDt * (TuckTarget > CurrentLegTuck ? 8.5f : 5.f)));
+			}
+			if (bReplayPlayback && bReplayHasBodyRoll)
+			{
+				CurrentBodyRoll = ReplayBodyRoll;
+				CurrentHipRoll = FMath::Clamp(ReplayBodyRoll * 0.65f, -58.f, 58.f);
+				CurrentTurnCurl = FMath::Clamp(ReplayBodyRoll * 0.35f, -38.f, 38.f);
 			}
 			const float ArmDrive = bReleaseStep ? 0.f : FMath::SmoothStep(0.05f, 0.65f, FMath::Abs(Input));
 			const float ArmTarget = FMath::SmoothStep(0.f, 1.f, ArmDrive) * Flatness * (bAtSurface ? 0.55f : 1.f);

@@ -446,6 +446,36 @@ namespace
 		Check(Near(fb.puck.y, 0.0, 0.2), "v2_puck_sub_hits_wall");
 		Check(UwhReplay::SampleReplayAt(parsed, 0.04, fb), "v2_puck_sub_interp_ok");
 		Check(Near(fb.puck.y, 20.0, 0.5), "v2_puck_sub_interp_mid");
+
+		// Kick phase compact round-trip and circular forward interpolation across 2*pi wrap.
+		UwhReplay::ReplayData kp;
+		kp.header.format_version = UwhReplay::kFormatVersion;
+		kp.header.date = "2026-04-15T12:00:00Z";
+		kp.header.setup = "1v1";
+		kp.header.sample_hz = 10.0;
+		UwhReplay::RosterEntry kre;
+		kre.name = "W1"; kre.team = "WHITE";
+		kp.roster.push_back(kre);
+		UwhReplay::ReplayRow kr0, kr1;
+		kr0.t = 0.0; kr1.t = 0.1;
+		UwhReplay::PawnSample kp0, kp1;
+		kp0.name = "W1"; kp0.team = "WHITE"; kp0.has_yaw = true; kp0.has_tilt = true;
+		kp0.has_kick_phase = true; kp0.kick_phase = 350.0 * (3.14159265358979323846 / 180.0);
+		kp0.has_body_roll = true; kp0.body_roll = -20.0;
+		kp1 = kp0; kp1.kick_phase = 30.0 * (3.14159265358979323846 / 180.0);
+		kp1.body_roll = 40.0;
+		kr0.pawns.push_back(kp0); kr1.pawns.push_back(kp1);
+		kp.rows.push_back(kr0); kp.rows.push_back(kr1);
+		const std::string kjson = UwhReplay::SerializeReplayJson(kp);
+		UwhReplay::ReplayData kparsed;
+		Check(UwhReplay::ParseReplayJson(kjson, kparsed, err), "v2_kick_phase_parse_ok");
+		Check(kparsed.rows.size() == 2 && kparsed.rows[0].pawns[0].has_kick_phase, "v2_kick_phase_present");
+		UwhReplay::SampledFrame kf;
+		Check(UwhReplay::SampleReplayAt(kparsed, 0.05, kf), "v2_kick_phase_sample_ok");
+		Check(kf.pawns.size() == 1 && kf.pawns[0].has_kick_phase, "v2_kick_phase_sampled_flag");
+		const double kdeg = kf.pawns[0].kick_phase * (180.0 / 3.14159265358979323846);
+		Check(Near(kdeg, 10.0, 1.0), "v2_kick_phase_wrap_interp");
+		Check(kf.pawns[0].has_body_roll && Near(kf.pawns[0].body_roll, 10.0, 1.0), "v2_body_roll_interp");
 	}
 } // namespace
 

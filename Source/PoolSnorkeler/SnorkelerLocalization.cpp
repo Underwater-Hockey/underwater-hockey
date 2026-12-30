@@ -263,7 +263,7 @@ namespace
 		SNORKELER_TEXT_ROW(TouchCoachPlay, "PLAY", "LIRE", "INICIAR", "START", "START", "AVVIA", "INICIAR", "OYNAT", "再生", "播放"),
 		SNORKELER_TEXT_ROW(TouchCoachPause, "PAUSE", "PAUSE", "PAUSA", "PAUSE", "PAUZE", "PAUSA", "PAUSA", "DURAKLAT", "一時停止", "暂停"),
 		SNORKELER_TEXT_ROW(TouchCoachNext, "NEXT", "SUIVANT", "SIGUIENTE", "WEITER", "VOLGENDE", "AVANTI", "PRÓXIMO", "SONRAKİ", "次へ", "下一步"),
-		SNORKELER_TEXT_ROW(TouchCoachReplay, "REPLAY", "REVOIR", "REPETIR", "NOCHMAL", "OPNIEUW", "RIPETI", "REPETIR", "TEKRAR", "もう一度", "重播"),
+		SNORKELER_TEXT_ROW(TouchCoachReplay, "RESET", "DÉBUT", "INICIO", "NEU", "NIEUW", "INIZIO", "INÍCIO", "BAŞA", "最初", "重播"),
 		SNORKELER_TEXT_ROW(TouchCoachSpeed, "SPEED", "VITESSE", "VELOCIDAD", "TEMPO", "TEMPO", "VELOCITÀ", "VELOCIDADE", "HIZ", "速度", "速度"),
 		SNORKELER_TEXT_ROW(TouchCoachCamTop, "TOP", "DESSUS", "ARRIBA", "OBEN", "BOVEN", "ALTO", "CIMA", "ÜST", "真上", "俯视"),
 		SNORKELER_TEXT_ROW(TouchCoachCamFollow, "FOLLOW", "SUIVI", "SEGUIR", "FOLGEN", "VOLGEN", "SEGUI", "SEGUIR", "TAKİP", "追従", "跟随"),

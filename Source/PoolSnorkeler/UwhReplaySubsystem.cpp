@@ -362,7 +362,14 @@ void UUwhReplaySubsystem::Tick(float DeltaTime)
 		UwhReplay::SampledFrame Frame;
 		if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, Frame))
 		{
-			ApplySampledFrame(World, Frame, static_cast<float>(Step));
+			if (Frame.snapped)
+			{
+				SettlePlaybackAt(World, PlaybackTime);
+			}
+			else
+			{
+				ApplySampledFrame(World, Frame, static_cast<float>(Step), true, false);
+			}
 		}
 		return;
 	}
@@ -637,6 +644,9 @@ void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
 		P.AnimFlags = static_cast<uint8>(Pawn->GetReplayAnimFlags() & 0xFFu);
 		P.ReachPct = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Pawn->GetReplayStickReachWeight() * 100.f), 0, 100));
 		P.Signal = static_cast<uint8>(Pawn->GetSignal());
+		const int32 KpDeg = ((FMath::RoundToInt(FMath::RadiansToDegrees(Pawn->GetReplayPhaseRad())) % 360) + 360) % 360;
+		P.KickPhaseDeg = static_cast<uint16>(KpDeg);
+		P.BodyRollDeg = static_cast<int8>(FMath::Clamp(FMath::RoundToInt(Pawn->GetCurrentBodyRoll()), -90, 90));
 		Row.Pawns.push_back(P);
 	}
 
@@ -866,6 +876,10 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const 
 				P.reach = static_cast<double>(CP.ReachPct) * 0.01;
 				P.has_signal = true;
 				P.signal = static_cast<int32_t>(CP.Signal);
+				P.has_kick_phase = true;
+				P.kick_phase = static_cast<double>(CP.KickPhaseDeg % 360u) * (3.14159265358979323846 / 180.0);
+				P.has_body_roll = true;
+				P.body_roll = static_cast<double>(CP.BodyRollDeg);
 				R.pawns.push_back(std::move(P));
 			}
 
@@ -1266,11 +1280,7 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 	bPlaybackPaused = false;
 	bPlaybackActive = true;
 
-	UwhReplay::SampledFrame First;
-	if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, First))
-	{
-		ApplySampledFrame(World, First, 0.f);
-	}
+	SettlePlaybackAt(World, PlaybackTime);
 
 	UE_LOG(LogSnorkeler, Log, TEXT("[Replay] Playing %s (%d rows, %.1f s, %d events)"),
 		*ActiveReplayFilename, static_cast<int32>(PlaybackData.rows.size()),
@@ -1483,7 +1493,8 @@ ASnorkelerCharacter* UUwhReplaySubsystem::SpawnReplaySwimmer(
 	return Swimmer;
 }
 
-void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::SampledFrame& Frame, float VisualDeltaSeconds)
+void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::SampledFrame& Frame, float VisualDeltaSeconds,
+	bool bUploadMesh, bool bForceSkin)
 {
 	CurrentFrame = Frame;
 
@@ -1493,6 +1504,8 @@ void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::Samp
 	// Track which replay actors are present in this frame.
 	TSet<FString> PresentNames;
 	PresentNames.Reserve(static_cast<int32>(Frame.pawns.size()));
+	TArray<ASnorkelerCharacter*> PresentActors;
+	PresentActors.Reserve(static_cast<int32>(Frame.pawns.size()));
 
 	for (const UwhReplay::SampledPawn& P : Frame.pawns)
 	{
@@ -1510,6 +1523,7 @@ void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::Samp
 			Actor = SpawnReplaySwimmer(World, P, RosterPtr ? *RosterPtr : nullptr);
 		}
 		if (!IsValid(Actor)) { continue; }
+		PresentActors.Add(Actor);
 
 		if (!P.pos.empty())
 		{
@@ -1535,10 +1549,12 @@ void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::Samp
 			P.dive_flags,
 			P.anim_flags,
 			static_cast<float>(P.reach),
+			P.has_kick_phase,
+			static_cast<float>(P.kick_phase),
+			P.has_body_roll,
+			static_cast<float>(P.body_roll),
 			Sig,
-			P.carry ? Puck : nullptr,
-			P.snapped || Frame.snapped,
-			VisualDeltaSeconds);
+			P.carry ? Puck : nullptr);
 
 		if (UBreathComponent* Breath = Actor->GetBreath())
 		{
@@ -1577,6 +1593,101 @@ void UUwhReplaySubsystem::ApplySampledFrame(UWorld* World, const UwhReplay::Samp
 			FVector(Frame.puck.x, Frame.puck.y, Frame.puck.z),
 			true, Rot, Motion, CarrierActor);
 	}
+
+	// Two-pass lockstep animation: kinematics for all actors first, then skinning so PackContact
+	// sees every neighbour's current-frame pose.
+	if (VisualDeltaSeconds > 0.f)
+	{
+		for (ASnorkelerCharacter* Actor : PresentActors)
+		{
+			Actor->StepReplayKinematics(VisualDeltaSeconds);
+		}
+		if (bUploadMesh || bForceSkin)
+		{
+			for (ASnorkelerCharacter* Actor : PresentActors)
+			{
+				Actor->StepReplaySkin(VisualDeltaSeconds, bUploadMesh, bForceSkin);
+			}
+		}
+	}
+}
+
+void UUwhReplaySubsystem::SettlePlaybackAt(UWorld* World, double TargetTime)
+{
+	if (!World || PlaybackData.rows.empty()) { return; }
+	const double T0 = FPlatformTime::Seconds();
+
+	const double StartT = GetPlaybackStartTime();
+	const double EndT = GetPlaybackEndTime();
+	TargetTime = FMath::Clamp(TargetTime, StartT, EndT);
+
+	constexpr double SettleLookback = 1.2;
+	constexpr double StepDt = 1.0 / 15.0;
+	double WindowStart = FMath::Max(StartT, TargetTime - SettleLookback);
+
+	// Do not blend across any discontinuity (goal reset / teleport) inside the settling window.
+	for (const UwhReplay::ReplayRow& Row : PlaybackData.rows)
+	{
+		if (Row.t > WindowStart && Row.t <= TargetTime && Row.discontinuity)
+		{
+			WindowStart = Row.t;
+		}
+	}
+
+	UwhReplay::SampledFrame StartFrame;
+	if (!UwhReplay::SampleReplayAt(PlaybackData, WindowStart, StartFrame))
+	{
+		return;
+	}
+
+	// Spawn/place actors at WindowStart and reset time-driven filters cleanly.
+	ApplySampledFrame(World, StartFrame, 0.f, false, false);
+	for (const UwhReplay::SampledPawn& P : StartFrame.pawns)
+	{
+		if (ASnorkelerCharacter* Actor = FindReplayActor(ReplayFromUtf8(P.name)))
+		{
+			const ESwimState Swim = (P.swim == 2) ? ESwimState::Underwater
+				: ((P.swim == 1) ? ESwimState::Surface : ESwimState::None);
+			Actor->ResetReplayAnimationState(Swim, static_cast<float>(P.yaw), FVector(P.loc.x, P.loc.y, P.loc.z));
+		}
+	}
+
+	// If the target is near the start of the replay or right after a discontinuity, pre-seed the
+	// steady-state swim/arm/fin/bottom/pack pose at WindowStart so frame 0 never shows a rest pose.
+	const double Span = TargetTime - WindowStart;
+	if (Span < 0.8)
+	{
+		constexpr int32 PreSeedSteps = 6; // 0.4 s at 15 Hz
+		for (int32 i = 0; i < PreSeedSteps; ++i)
+		{
+			const bool bRunSkin = (i >= PreSeedSteps - 3);
+			ApplySampledFrame(World, StartFrame, static_cast<float>(StepDt), false, bRunSkin);
+		}
+	}
+
+	// Advance silently from WindowStart to TargetTime without GPU mesh uploads.
+	// Run skin-layer filters (bottom posture, dive/surfacing, pack contact) over the final 0.5 s.
+	double T = WindowStart + StepDt;
+	while (T < TargetTime - 1e-4)
+	{
+		UwhReplay::SampledFrame StepFrame;
+		if (UwhReplay::SampleReplayAt(PlaybackData, T, StepFrame))
+		{
+			const bool bRunSkin = (TargetTime - T) <= 0.40;
+			ApplySampledFrame(World, StepFrame, static_cast<float>(StepDt), false, bRunSkin);
+		}
+		T += StepDt;
+	}
+
+	// Final frame at TargetTime: upload settled skinned meshes for every visible actor.
+	UwhReplay::SampledFrame FinalFrame;
+	if (UwhReplay::SampleReplayAt(PlaybackData, TargetTime, FinalFrame))
+	{
+		const float FinalDt = static_cast<float>(FMath::Clamp(TargetTime - (T - StepDt), 1.0 / 60.0, StepDt));
+		ApplySampledFrame(World, FinalFrame, FinalDt, true, true);
+	}
+
+	LastSeekMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1615,13 +1726,49 @@ void UUwhReplaySubsystem::StepPlaybackFrame(int32 Direction)
 void UUwhReplaySubsystem::SeekPlayback(double TimeSec)
 {
 	if (!bPlaybackActive) { return; }
+	const double PrevTime = PlaybackTime;
 	PlaybackTime = FMath::Clamp(TimeSec, GetPlaybackStartTime(), GetPlaybackEndTime());
 	if (UWorld* World = GetWorld())
 	{
-		UwhReplay::SampledFrame Frame;
-		if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, Frame))
+		// Small forward step without discontinuity: advance smoothly in small sub-steps.
+		const double Delta = PlaybackTime - PrevTime;
+		bool bHasDisc = false;
+		if (Delta > 0.0 && Delta <= 0.25)
 		{
-			ApplySampledFrame(World, Frame, 0.f);
+			for (const UwhReplay::ReplayRow& Row : PlaybackData.rows)
+			{
+				if (Row.t > PrevTime && Row.t <= PlaybackTime && Row.discontinuity)
+				{
+					bHasDisc = true;
+					break;
+				}
+			}
+		}
+		if (Delta > 0.0 && Delta <= 0.25 && !bHasDisc && ReplayActors.Num() > 0)
+		{
+			const double T0 = FPlatformTime::Seconds();
+			constexpr double StepDt = 1.0 / 30.0;
+			double T = PrevTime + StepDt;
+			while (T < PlaybackTime - 1e-4)
+			{
+				UwhReplay::SampledFrame F;
+				if (UwhReplay::SampleReplayAt(PlaybackData, T, F))
+				{
+					ApplySampledFrame(World, F, static_cast<float>(StepDt), false, true);
+				}
+				T += StepDt;
+			}
+			UwhReplay::SampledFrame FinalF;
+			if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, FinalF))
+			{
+				const float FinalDt = static_cast<float>(FMath::Clamp(PlaybackTime - (T - StepDt), 1.0 / 60.0, StepDt));
+				ApplySampledFrame(World, FinalF, FinalDt, true, true);
+			}
+			LastSeekMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+		}
+		else
+		{
+			SettlePlaybackAt(World, PlaybackTime);
 		}
 	}
 }

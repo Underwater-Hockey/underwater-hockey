@@ -141,6 +141,7 @@ public:
 	double GetPlaybackStartTime() const;
 	double GetPlaybackEndTime() const;
 	double GetPlaybackDuration() const;
+	double GetLastSeekMs() const { return LastSeekMs; }
 	const FString& GetActiveReplayFilename() const { return ActiveReplayFilename; }
 	const FString& GetLegacyNotice() const { return LegacyNotice; }
 	const UwhReplay::ReplayData& GetReplayData() const { return PlaybackData; }
@@ -162,6 +163,8 @@ private:
 		int16 YawD10 = 0;
 		int16 TiltD10 = 0;
 		uint16 SpeedInt = 0;
+		uint16 KickPhaseDeg = 0;
+		int8 BodyRollDeg = 0;
 		uint8 Swim = 1;
 		uint8 BreathPct = 100;
 		uint8 ReachPct = 0;
@@ -191,7 +194,9 @@ private:
 	void RecordPuckSubSample(UWorld* World, double ElapsedT);
 	void CaptureRoster(UWorld* World);
 	int32 FindOrCaptureRosterIndex(const ASnorkelerCharacter* Pawn);
-	void ApplySampledFrame(UWorld* World, const UwhReplay::SampledFrame& Frame, float VisualDeltaSeconds);
+	void ApplySampledFrame(UWorld* World, const UwhReplay::SampledFrame& Frame, float VisualDeltaSeconds,
+		bool bUploadMesh = true, bool bForceSkin = false);
+	void SettlePlaybackAt(UWorld* World, double TargetTime);
 	ASnorkelerCharacter* SpawnReplaySwimmer(UWorld* World, const UwhReplay::SampledPawn& Pawn, const UwhReplay::RosterEntry* Roster);
 	void DestroyReplayActors();
 
@@ -223,6 +228,7 @@ private:
 	bool bPlaybackActive = false;
 	bool bPlaybackPaused = false;
 	double PlaybackTime = 0.0;
+	double LastSeekMs = 0.0;
 	float PlaybackSpeed = 1.0f;
 	FString ActiveReplayFilename;
 	FString LegacyNotice;

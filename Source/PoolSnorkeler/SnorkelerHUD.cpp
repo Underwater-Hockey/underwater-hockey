@@ -964,7 +964,9 @@ void ASnorkelerHUD::DrawTouchControls(const FSnorkelerTouchState& State)
 			const FVector2D IconCentre(CentreX, CentreY - Pt(6.f));
 			DrawArcBetween(IconCentre, Pt(6.5f), Pt(2.25f), -60.f, 210.f, Ink);
 			DrawChevron(IconCentre + FVector2D(Pt(3.5f), -Pt(6.f)), FVector2D(1.0, 0.35), Pt(3.5f), Pt(2.f), Ink);
-			DrawUiText(FitUiText(SnkText(ESnorkelerText::TouchCoachReplay), 11.f, true, LabelMaxW), CentreX, CentreY + Pt(10.f), 11.f, true, Ink, 0.5f, 0.5f);
+			const FString ReplayWord(SnkText(ESnorkelerText::TouchCoachReplay));
+			const float ReplayPt = FitUiTextSize(ReplayWord, 11.f, 8.5f, true, LabelMaxW);
+			DrawUiText(FitUiText(ReplayWord, ReplayPt, true, LabelMaxW), CentreX, CentreY + Pt(10.f), ReplayPt, true, Ink, 0.5f, 0.5f);
 			break;
 		}
 		case ESnorkelerTouchButton::CoachSpeed:

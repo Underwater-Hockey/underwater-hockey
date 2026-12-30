@@ -2669,9 +2669,35 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 
 	if (Options.Contains(TEXT("fidelity")))
 	{
+		IConsoleVariable* SampleTurnCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("snorkeler.SampleVisualTurn"));
+		const int32 PrevSampleTurn = SampleTurnCVar ? SampleTurnCVar->GetInt() : 0;
+		if (SampleTurnCVar) { SampleTurnCVar->Set(2, ECVF_SetByCode); }
 		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
-		struct FLivePawnSnap { FString Name; FVector Loc; float Yaw = 0.f; };
+		struct FLivePawnSnap
+		{
+			FString Name;
+			FVector Loc;
+			float Yaw = 0.f;
+			bool bRef = false;
+			ASnorkelerCharacter::FDrawnLimbSnapshot Limbs;
+		};
 		struct FLiveFrameSnap { double T = 0.0; FVector PuckLoc; TArray<FLivePawnSnap> Pawns; };
+		struct FLimbErrBuckets
+		{
+			TArray<double> Head, HandL, HandR, StickTip, KneeL, KneeR, FinTipL, FinTipR;
+			void Add(const ASnorkelerCharacter::FDrawnLimbSnapshot& A, const ASnorkelerCharacter::FDrawnLimbSnapshot& B, bool bIncludeStick)
+			{
+				if (!A.bValid || !B.bValid) { return; }
+				Head.Add(FVector::Dist(A.Head, B.Head));
+				HandL.Add(FVector::Dist(A.HandL, B.HandL));
+				HandR.Add(FVector::Dist(A.HandR, B.HandR));
+				if (bIncludeStick) { StickTip.Add(FVector::Dist(A.StickTip, B.StickTip)); }
+				KneeL.Add(FVector::Dist(A.KneeL, B.KneeL));
+				KneeR.Add(FVector::Dist(A.KneeR, B.KneeR));
+				FinTipL.Add(FVector::Dist(A.FinTipL, B.FinTipL));
+				FinTipR.Add(FVector::Dist(A.FinTipR, B.FinTipR));
+			}
+		};
 		struct FFidelityState
 		{
 			int32 Stage = 0;
@@ -2680,16 +2706,43 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 			TArray<FLiveFrameSnap> Frames;
 			int32 DiveFrames = 0;
 			int32 FastPuckFrames = 0;
+			int32 ContMatchedFrames = 0;
+			double LastContT = -1.0;
+			TArray<double> SwimPosErrs, SwimYawErrs, PuckPosErrs;
+			FLimbErrBuckets ContLimbs;
+			FLimbErrBuckets JumpLimbs;
+			TArray<double> JumpSeekMs;
 		};
 		TSharedRef<FFidelityState> FState = MakeShared<FFidelityState>();
 
-		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, FState, bQuitWhenDone](float) -> bool
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, FState, bQuitWhenDone, SampleTurnCVar, PrevSampleTurn](float) -> bool
 		{
 			ASnorkelerPlayerController* PC = WeakThis.Get();
 			UWorld* World = PC ? PC->GetWorld() : nullptr;
 			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
 			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
 			if (!PC || !World || !GM || !Replay) { return false; }
+
+			auto Pct = [](TArray<double>& Arr, double P) -> double
+			{
+				if (Arr.Num() == 0) { return 0.0; }
+				Arr.Sort();
+				const int32 Idx = FMath::Clamp(FMath::FloorToInt(P * (Arr.Num() - 1)), 0, Arr.Num() - 1);
+				return Arr[Idx];
+			};
+			auto LogLimbs = [&](const TCHAR* Tag, FLimbErrBuckets& B)
+			{
+				UE_LOG(LogSnorkeler, Log, TEXT("[%s] samples=%d | Head(%.2f/%.2f/%.2f) HandL(%.2f/%.2f/%.2f) HandR(%.2f/%.2f/%.2f) StickTip(%.2f/%.2f/%.2f) KneeL(%.2f/%.2f/%.2f) KneeR(%.2f/%.2f/%.2f) FinTipL(%.2f/%.2f/%.2f) FinTipR(%.2f/%.2f/%.2f)"),
+					Tag, B.Head.Num(),
+					Pct(B.Head, 0.50), Pct(B.Head, 0.95), Pct(B.Head, 1.0),
+					Pct(B.HandL, 0.50), Pct(B.HandL, 0.95), Pct(B.HandL, 1.0),
+					Pct(B.HandR, 0.50), Pct(B.HandR, 0.95), Pct(B.HandR, 1.0),
+					Pct(B.StickTip, 0.50), Pct(B.StickTip, 0.95), Pct(B.StickTip, 1.0),
+					Pct(B.KneeL, 0.50), Pct(B.KneeL, 0.95), Pct(B.KneeL, 1.0),
+					Pct(B.KneeR, 0.50), Pct(B.KneeR, 0.95), Pct(B.KneeR, 1.0),
+					Pct(B.FinTipL, 0.50), Pct(B.FinTipL, 0.95), Pct(B.FinTipL, 1.0),
+					Pct(B.FinTipR, 0.50), Pct(B.FinTipR, 0.95), Pct(B.FinTipR, 1.0));
+			};
 
 			if (FState->Stage == 0)
 			{
@@ -2721,6 +2774,8 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 					PS.Name = It->Skills.Name.IsEmpty() ? It->GetName() : It->Skills.Name;
 					PS.Loc = It->GetActorLocation();
 					PS.Yaw = FRotator::NormalizeAxis(It->GetActorRotation().Yaw);
+					PS.bRef = It->bReferee;
+					PS.Limbs = It->GetDrawnLimbSnapshot();
 					if (It->GetReplayDiveFlags() != 0u) { ++FState->DiveFrames; }
 					Snap.Pawns.Add(MoveTemp(PS));
 				}
@@ -2738,52 +2793,107 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 					if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
 					return false;
 				}
-				Replay->SetPlaybackPaused(true);
-
-				TArray<double> SwimPosErrs, SwimYawErrs, PuckPosErrs;
-				SwimPosErrs.Reserve(FState->Frames.Num() * 15);
-				SwimYawErrs.Reserve(FState->Frames.Num() * 15);
-				PuckPosErrs.Reserve(FState->Frames.Num());
-
-				const double StartT = Replay->GetPlaybackStartTime();
+				// Stage 2: run 20 s of continuous unpaused playback at 1.0x and compare every frame's drawn limbs.
+				Replay->SetPlaybackSpeed(1.0f);
+				Replay->SetPlaybackPaused(false);
+				FState->Stage = 2;
+				return true;
+			}
+			if (FState->Stage == 2)
+			{
+				const double PlayT = Replay->GetPlaybackTime();
 				const double EndT = Replay->GetPlaybackEndTime();
-				for (const FLiveFrameSnap& F : FState->Frames)
+				if (PlayT > FState->LastContT + 1e-4 && FState->Frames.Num() > 0)
 				{
-					if (F.T < StartT || F.T > EndT) { continue; }
-					Replay->SeekPlayback(F.T);
-					for (TActorIterator<APuckActor> It(World); It; ++It)
+					FState->LastContT = PlayT;
+					// Binary-search nearest live frame to PlayT.
+					int32 Lo = 0, Hi = FState->Frames.Num() - 1;
+					while (Lo < Hi)
 					{
-						PuckPosErrs.Add(FVector::Dist(F.PuckLoc, It->GetActorLocation()));
-						break;
+						const int32 Mid = (Lo + Hi) / 2;
+						if (FState->Frames[Mid].T < PlayT) { Lo = Mid + 1; }
+						else { Hi = Mid; }
 					}
+					int32 BestIdx = Lo;
+					if (Lo > 0 && FMath::Abs(FState->Frames[Lo - 1].T - PlayT) < FMath::Abs(FState->Frames[Lo].T - PlayT))
+					{
+						BestIdx = Lo - 1;
+					}
+					const FLiveFrameSnap& F = FState->Frames[BestIdx];
+					if (FMath::Abs(F.T - PlayT) <= 0.025)
+					{
+						++FState->ContMatchedFrames;
+						for (TActorIterator<APuckActor> It(World); It; ++It)
+						{
+							FState->PuckPosErrs.Add(FVector::Dist(F.PuckLoc, It->GetActorLocation()));
+							break;
+						}
+						for (const FLivePawnSnap& PS : F.Pawns)
+						{
+							if (const ASnorkelerCharacter* Act = Replay->FindReplayActor(PS.Name))
+							{
+								FState->SwimPosErrs.Add(FVector::Dist(PS.Loc, Act->GetActorLocation()));
+								const float DYaw = FMath::Abs(FRotator::NormalizeAxis(PS.Yaw - Act->GetActorRotation().Yaw));
+								FState->SwimYawErrs.Add(static_cast<double>(DYaw));
+								FState->ContLimbs.Add(PS.Limbs, Act->GetDrawnLimbSnapshot(), !PS.bRef);
+							}
+						}
+					}
+				}
+				if (!Replay->IsPlaybackAtEnd() && PlayT < EndT - 0.05)
+				{
+					return true;
+				}
+
+				// Stage 3: 20 deterministic random jumps across the recording, measuring jump cost & settled limbs.
+				Replay->SetPlaybackPaused(true);
+				const double StartT = Replay->GetPlaybackStartTime();
+				TArray<int32> ValidIndices;
+				ValidIndices.Reserve(FState->Frames.Num());
+				for (int32 i = 0; i < FState->Frames.Num(); ++i)
+				{
+					if (FState->Frames[i].T >= StartT && FState->Frames[i].T <= EndT)
+					{
+						ValidIndices.Add(i);
+					}
+				}
+				uint32 Rng = 0x5EED2026u;
+				const int32 NumJumps = FMath::Min(20, ValidIndices.Num());
+				for (int32 j = 0; j < NumJumps; ++j)
+				{
+					Rng = Rng * 1664525u + 1013904223u;
+					const int32 PickIdx = ValidIndices[static_cast<int32>(Rng % static_cast<uint32>(ValidIndices.Num()))];
+					const FLiveFrameSnap& F = FState->Frames[PickIdx];
+					Replay->SeekPlayback(F.T);
+					FState->JumpSeekMs.Add(Replay->GetLastSeekMs());
 					for (const FLivePawnSnap& PS : F.Pawns)
 					{
 						if (const ASnorkelerCharacter* Act = Replay->FindReplayActor(PS.Name))
 						{
-							SwimPosErrs.Add(FVector::Dist(PS.Loc, Act->GetActorLocation()));
-							const float DYaw = FMath::Abs(FRotator::NormalizeAxis(PS.Yaw - Act->GetActorRotation().Yaw));
-							SwimYawErrs.Add(static_cast<double>(DYaw));
+							FState->JumpLimbs.Add(PS.Limbs, Act->GetDrawnLimbSnapshot(), !PS.bRef);
 						}
 					}
 				}
 
-				auto Pct = [](TArray<double>& Arr, double P) -> double
-				{
-					if (Arr.Num() == 0) { return 0.0; }
-					Arr.Sort();
-					const int32 Idx = FMath::Clamp(FMath::FloorToInt(P * (Arr.Num() - 1)), 0, Arr.Num() - 1);
-					return Arr[Idx];
-				};
-				const double SwimPosMed = Pct(SwimPosErrs, 0.50), SwimPosP95 = Pct(SwimPosErrs, 0.95), SwimPosMax = Pct(SwimPosErrs, 1.0);
-				const double SwimYawMed = Pct(SwimYawErrs, 0.50), SwimYawP95 = Pct(SwimYawErrs, 0.95), SwimYawMax = Pct(SwimYawErrs, 1.0);
-				const double PuckPosMed = Pct(PuckPosErrs, 0.50), PuckPosP95 = Pct(PuckPosErrs, 0.95), PuckPosMax = Pct(PuckPosErrs, 1.0);
+				double SeekSum = 0.0, SeekMax = 0.0;
+				for (double Ms : FState->JumpSeekMs) { SeekSum += Ms; SeekMax = FMath::Max(SeekMax, Ms); }
+				const double SeekAvg = FState->JumpSeekMs.Num() > 0 ? (SeekSum / FState->JumpSeekMs.Num()) : 0.0;
 
-				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayFidelity] frames=%d dive_frames=%d fast_puck_frames=%d | swimmer_pos_cm(med=%.2f p95=%.2f max=%.2f) | swimmer_yaw_deg(med=%.2f p95=%.2f max=%.2f) | puck_pos_cm(med=%.2f p95=%.2f max=%.2f)"),
-					FState->Frames.Num(), FState->DiveFrames, FState->FastPuckFrames,
+				const double SwimPosMed = Pct(FState->SwimPosErrs, 0.50), SwimPosP95 = Pct(FState->SwimPosErrs, 0.95), SwimPosMax = Pct(FState->SwimPosErrs, 1.0);
+				const double SwimYawMed = Pct(FState->SwimYawErrs, 0.50), SwimYawP95 = Pct(FState->SwimYawErrs, 0.95), SwimYawMax = Pct(FState->SwimYawErrs, 1.0);
+				const double PuckPosMed = Pct(FState->PuckPosErrs, 0.50), PuckPosP95 = Pct(FState->PuckPosErrs, 0.95), PuckPosMax = Pct(FState->PuckPosErrs, 1.0);
+
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayFidelity] live_frames=%d cont_matched=%d dive_frames=%d fast_puck_frames=%d | swimmer_pos_cm(med=%.2f p95=%.2f max=%.2f) | swimmer_yaw_deg(med=%.2f p95=%.2f max=%.2f) | puck_pos_cm(med=%.2f p95=%.2f max=%.2f)"),
+					FState->Frames.Num(), FState->ContMatchedFrames, FState->DiveFrames, FState->FastPuckFrames,
 					SwimPosMed, SwimPosP95, SwimPosMax,
 					SwimYawMed, SwimYawP95, SwimYawMax,
 					PuckPosMed, PuckPosP95, PuckPosMax);
+				LogLimbs(TEXT("ReplayLimbsContinuous"), FState->ContLimbs);
+				LogLimbs(TEXT("ReplayLimbsJumps"), FState->JumpLimbs);
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayJumpCost] jumps=%d avg_ms=%.2f max_ms=%.2f PASS=%d"),
+					FState->JumpSeekMs.Num(), SeekAvg, SeekMax, (SeekMax < 50.0) ? 1 : 0);
 
+				if (SampleTurnCVar) { SampleTurnCVar->Set(PrevSampleTurn, ECVF_SetByCode); }
 				PC->EndGameNow();
 				FString DelErr;
 				UUwhReplaySubsystem::DeleteSavedReplay(FState->SavedFile, DelErr);
@@ -3070,6 +3180,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 			FStillMoment Moments[3];
 			int32 ReplayIdx = 0;
 			int32 PendingLiveIdx = -1;
+			bool bPendingUnpause = false;
 		};
 		TSharedRef<FStillState> SState = MakeShared<FStillState>();
 		SState->Moments[0].Tag = TEXT("ref");
@@ -3093,7 +3204,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 				PC->SetCoachCamera(ECoachCameraMode::Free);
 				if (PC->CoachCamera)
 				{
-					PC->CoachCamera->SetActorLocationAndRotation(FVector(0.f, -950.f, 450.f), FRotator(-32.f, 90.f, 0.f));
+					PC->CoachCamera->SetFreePose(FVector(0.f, -950.f, 450.f), FRotator(-32.f, 90.f, 0.f));
 					PC->SetControlRotation(FRotator(-32.f, 90.f, 0.f));
 				}
 				GM->OnBuzzer();
@@ -3110,15 +3221,23 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 				const double RecT = Replay->GetRecordingElapsedTime();
 
 				// Check for moments: 0=ref signal, 1=dive, 2=strike/flick
+				if (SState->bPendingUnpause)
+				{
+					SState->bPendingUnpause = false;
+					UGameplayStatics::SetGamePaused(World, false);
+					SState->WaitUntil = Now + 0.25;
+					return true;
+				}
 				if (SState->PendingLiveIdx >= 0)
 				{
-					const FStillMoment& M = SState->Moments[SState->PendingLiveIdx];
+					FStillMoment& M = SState->Moments[SState->PendingLiveIdx];
+					M.ReplayT = Replay->GetRecordingElapsedTime();
 					const FString Path = ShotDir / FString::Printf(TEXT("live_%s.png"), *M.Tag);
 					FScreenshotRequest::RequestScreenshot(Path, false, false);
 					UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] LIVE %s t=%.3f"), *M.Tag, M.ReplayT);
 					SState->PendingLiveIdx = -1;
-					UGameplayStatics::SetGamePaused(World, false);
-					SState->WaitUntil = Now + 0.25;
+					SState->bPendingUnpause = true;
+					SState->WaitUntil = Now + 0.15;
 					return true;
 				}
 
@@ -3132,7 +3251,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 					UGameplayStatics::SetGamePaused(World, true);
 					if (PC->CoachCamera)
 					{
-						PC->CoachCamera->SetActorLocationAndRotation(M.CamLoc, M.CamRot);
+						PC->CoachCamera->SetFreePose(M.CamLoc, M.CamRot);
 						PC->SetControlRotation(M.CamRot);
 					}
 					SState->PendingLiveIdx = Idx;
@@ -3224,7 +3343,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 				Replay->SeekPlayback(M.ReplayT);
 				if (PC->CoachCamera)
 				{
-					PC->CoachCamera->SetActorLocationAndRotation(M.CamLoc, M.CamRot);
+					PC->CoachCamera->SetFreePose(M.CamLoc, M.CamRot);
 					PC->SetControlRotation(M.CamRot);
 				}
 				SState->Stage = 3;

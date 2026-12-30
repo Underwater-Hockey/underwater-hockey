@@ -996,6 +996,17 @@ namespace UwhReplay
 					ps.has_signal = true;
 					any_signal_field = true;
 					if (pv.arr.size() > 13 && ReadInt(&pv.arr[13], tmp)) { ps.signal = tmp; }
+					if (pv.arr.size() > 14 && ReadInt(&pv.arr[14], tmp))
+					{
+						const int32_t deg = ((tmp % 360) + 360) % 360;
+						ps.has_kick_phase = true;
+						ps.kick_phase = static_cast<double>(deg) * (3.14159265358979323846 / 180.0);
+					}
+					if (pv.arr.size() > 15 && ReadInt(&pv.arr[15], tmp))
+					{
+						ps.has_body_roll = true;
+						ps.body_roll = static_cast<double>(std::clamp(tmp, -90, 90));
+					}
 					row.pawns.push_back(std::move(ps));
 				}
 
@@ -1419,22 +1430,37 @@ namespace UwhReplay
 				out.push_back(p.carry ? '1' : '0');
 				const int32_t reach_pct = static_cast<int32_t>(std::llround(std::clamp(p.reach, 0.0, 1.0) * 100.0));
 				const int32_t sig = p.has_signal ? p.signal : 0;
-				if (p.dive_flags != 0u || p.anim_flags != 0u || reach_pct != 0 || sig != 0)
+				const int32_t kp_deg = p.has_kick_phase
+					? (((static_cast<int32_t>(std::llround(p.kick_phase * (180.0 / 3.14159265358979323846))) % 360) + 360) % 360)
+					: -1;
+				const int32_t roll_deg = p.has_body_roll ? static_cast<int32_t>(std::clamp(std::llround(p.body_roll), -90ll, 90ll)) : 0;
+				const bool write_roll = p.has_body_roll && roll_deg != 0;
+				if (p.dive_flags != 0u || p.anim_flags != 0u || reach_pct != 0 || sig != 0 || kp_deg >= 0 || write_roll)
 				{
 					out.push_back(',');
 					out += std::to_string(p.dive_flags);
-					if (p.anim_flags != 0u || reach_pct != 0 || sig != 0)
+					if (p.anim_flags != 0u || reach_pct != 0 || sig != 0 || kp_deg >= 0 || write_roll)
 					{
 						out.push_back(',');
 						out += std::to_string(p.anim_flags);
-						if (reach_pct != 0 || sig != 0)
+						if (reach_pct != 0 || sig != 0 || kp_deg >= 0 || write_roll)
 						{
 							out.push_back(',');
 							out += std::to_string(reach_pct);
-							if (sig != 0)
+							if (sig != 0 || kp_deg >= 0 || write_roll)
 							{
 								out.push_back(',');
 								out += std::to_string(sig);
+								if (kp_deg >= 0 || write_roll)
+								{
+									out.push_back(',');
+									out += std::to_string(kp_deg >= 0 ? kp_deg : 0);
+									if (write_roll)
+									{
+										out.push_back(',');
+										out += std::to_string(roll_deg);
+									}
+								}
 							}
 						}
 					}
@@ -1734,6 +1760,10 @@ namespace UwhReplay
 				sp.anim_flags = src.anim_flags;
 				sp.reach = src.reach;
 				sp.signal = src.has_signal ? src.signal : InferLegacySignal(src.team, Pick.phase);
+				sp.has_kick_phase = src.has_kick_phase;
+				sp.kick_phase = src.kick_phase;
+				sp.has_body_roll = src.has_body_roll;
+				sp.body_roll = src.body_roll;
 				sp.snapped = true;
 			}
 			else
@@ -1788,6 +1818,29 @@ namespace UwhReplay
 				sp.anim_flags = pa.anim_flags | pb->anim_flags;
 				sp.reach = pa.reach + (pb->reach - pa.reach) * alpha;
 				sp.signal = disc.has_signal ? disc.signal : InferLegacySignal(disc.team, Pick.phase);
+				if (pa.has_kick_phase && pb->has_kick_phase)
+				{
+					constexpr double kTwoPi = 6.28318530717958647692;
+					double delta = std::fmod(pb->kick_phase - pa.kick_phase, kTwoPi);
+					if (delta < 0.0) { delta += kTwoPi; }
+					sp.has_kick_phase = true;
+					sp.kick_phase = std::fmod(pa.kick_phase + delta * alpha, kTwoPi);
+				}
+				else if (pa.has_kick_phase)
+				{
+					sp.has_kick_phase = true;
+					sp.kick_phase = pa.kick_phase;
+				}
+				if (pa.has_body_roll && pb->has_body_roll)
+				{
+					sp.has_body_roll = true;
+					sp.body_roll = pa.body_roll + (pb->body_roll - pa.body_roll) * alpha;
+				}
+				else if (pa.has_body_roll || pb->has_body_roll)
+				{
+					sp.has_body_roll = true;
+					sp.body_roll = (pa.has_body_roll ? pa.body_roll : 0.0) * (1.0 - alpha) + (pb->has_body_roll ? pb->body_roll : 0.0) * alpha;
+				}
 				sp.snapped = false;
 			}
 			out.pawns.push_back(std::move(sp));

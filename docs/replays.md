@@ -31,7 +31,7 @@ Header fields come **first** in the file so `ListSavedReplays()` reads only the 
 - Each entry in `roster` stores the swimmer/referee identity and full visual appearance once: `n` (name), `team`, `ai`, `body` (`male`/`female`), `hand` (`left`/`right`), `pos`, `torso` (`bSuitCoversTorso`), `build`, `face`, `stubble`, `scale`, `cap`, `skin`, `hair`, `eye`, `suit`, `glove`, and `fin` RGB triples.
 - Each 10 Hz row in `r` is a compact positional array referencing swimmers by integer roster index rather than repeating string keys and names every 100 ms:
   `[t, clock, px, py, pz, pp, pyaw, proll, carrierIdx, motion, scoreW, scoreB, phaseCode, disc, pawns, puckSub?]`
-- Each pawn sample is `[rosterIdx, x, y, z, yaw, tilt, swim, breathPct, speed, flags, reachPct?, sig?]`.
+- Each pawn sample is `[rosterIdx, x, y, z, yaw, tilt, swim, breathPct, speed, carry, diveFlags?, animFlags?, reachPct?, sig?, kickPhaseDeg?, bodyRollDeg?]`.
 - When the puck is sliding, flying, or moving rapidly between 10 Hz rows, optional `puckSub` entries (`[t, x, y, z, pitch, yaw, roll, motion]`) record up to 30 Hz (`kPuckSubSampleHz = 30.0`) sub-samples so flicks and wall bounces interpolate accurately between rows.
 - `ParseReplayJson` still reads **v1** (`rows` object array) and **legacy unversioned v0** sim-harness files as far as their data goes, surfacing a clear missing-data banner in the replay HUD.
 - Rotations interpolate along the shortest arc; teleports (`> 350 cm`) and match restarts set `disc = 1` so playback snaps without smearing.
@@ -50,7 +50,7 @@ Header fields come **first** in the file so `ListSavedReplays()` reads only the 
 - `ListSavedReplays()` parses only the leading 4 KB header prefix of each file, keeping opening the list with 10 full 33-minute files well under 10 ms.
 
 ## Playback, controls & local time
-- Playback spawns passive visual swimmers, referees, and puck driven strictly by the recorded roster and interpolated rows. AI, physics, referees, scoring, saved results, statistics, and player profile writes are disabled.
+- Playback spawns passive visual swimmers, referees, and puck driven strictly by the recorded roster and interpolated rows, updated in two-pass lockstep (all kinematics + puck first, then skinning so pack separation sees updated neighbours). On replay start, seek, backward step, restart, or discontinuity, `SettlePlaybackAt` pre-rolls time-driven animation silently from up to 1.5 s before the target (skipping GPU mesh uploads until the final frame) so body tilt, swim blend, arms, stick reach, fins, bottom posture, and referee signals are settled in `< 50 ms`. AI, physics, referees, scoring, saved results, statistics, and player profile writes are disabled.
 - Uses the existing coach camera and controls (`P` play/pause, `N` step, `R` restart, `X` speed `0.25x`–`2x` undilated from `GAME SPEED`, `C` camera, `G`/`[`/`]` next/prev event, `Esc` leave).
-- On touch / mobile layouts, all playback controls are visible and `>= 44 pt` inside the safe area: top-left `MENU`, top-right `BACK` (1-tap leave), bottom timeline scrubber + `EVENT` button above the coach touch row (`REPLAY`, `PLAY/PAUSE`, `NEXT`, `SPEED`, `CAMERA`).
+- On touch / mobile layouts, all playback controls are visible and `>= 44 pt` inside the safe area: top-left `MENU`, top-right `BACK` (1-tap leave), bottom timeline scrubber + `EVENT` button above the coach touch row (`RESET`, `PLAY/PAUSE`, `NEXT`, `SPEED`, `CAMERA`).
 - Replay dates are stored in UTC ISO-8601 and converted to local time for display in the `REPLAYS` list.

@@ -152,6 +152,10 @@ namespace UwhReplay
 		double reach = 0.0;
 		bool has_signal = false;
 		int32_t signal = 0;     // ESnorkelerSignal: 0 None, 1 Ready, 2 Stop, 3 Goal
+		bool has_kick_phase = false;
+		double kick_phase = 0.0; // radians [0, 2*pi)
+		bool has_body_roll = false;
+		double body_roll = 0.0;  // degrees [-90, 90]
 	};
 
 	struct ReplayRow
@@ -231,6 +235,10 @@ namespace UwhReplay
 		uint32_t anim_flags = 0u;
 		double reach = 0.0;
 		int32_t signal = 0;
+		bool has_kick_phase = false;
+		double kick_phase = 0.0;
+		bool has_body_roll = false;
+		double body_roll = 0.0;
 		bool snapped = false;
 	};
 
