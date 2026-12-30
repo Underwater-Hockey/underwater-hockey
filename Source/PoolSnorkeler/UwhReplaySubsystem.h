@@ -37,6 +37,8 @@ struct FUwhReplayListEntry
 	int64 MTimeEpoch = 0;
 	bool bOwned = false;
 	bool bValid = false;
+	bool bTruncated = false;
+	int32 DroppedRows = 0;
 	FString Error;
 };
 
@@ -87,15 +89,27 @@ public:
 
 	/** Begin a fresh recording buffer for the current match. No-op during playback or if disabled. */
 	void StartRecording(const FString& ModeName, const FString& SetupName);
-	/** Flush the current recording buffer to Saved/Replays/ and apply retention pruning. */
-	bool StopAndSaveRecording(FString* OutSavedFilename = nullptr, const FString& ExcludeFromPrune = FString());
+	/** Flush the current recording buffer to Saved/Replays/ on a background task (or synchronously
+	    if bSynchronous is true) and apply retention pruning. */
+	bool StopAndSaveRecording(FString* OutSavedFilename = nullptr, const FString& ExcludeFromPrune = FString(), bool bSynchronous = false);
+	/** Wait for all in-flight background replay saves to finish (called automatically on quit / level change). */
+	static void FlushPendingSaves();
+	/** Wait only if Filename is currently being written on a background thread. */
+	static void WaitForPendingSave(const FString& Filename);
 	/** Stop recording without writing to disk. */
 	void DiscardRecording();
 
 	const FUwhReplayRecordStats& GetRecordingStats() const { return RecordStats; }
+	double GetLastSaveGameThreadMs() const { return LastSaveGameThreadMs; }
 	double GetRecordingElapsedTime() const { return (GetWorld() && bRecordingActive) ? FMath::Max(0.0, GetWorld()->GetTimeSeconds() - RecordStartWorldT) : 0.0; }
 	const FUwhLastMatchReplay& GetLastMatchReplay() const { return LastMatchReplay; }
 	void ClearLastMatchReplay() { LastMatchReplay = FUwhLastMatchReplay{}; }
+
+	/** Look up a spawned replay actor by roster name (used by scripted appearance & fidelity tests). */
+	ASnorkelerCharacter* FindReplayActor(const FString& Name) const;
+#if !UE_BUILD_SHIPPING
+	void AppendTestSamples(UWorld* World, int32 Count, double StepSeconds = 0.1);
+#endif
 
 	// ---- Disk listing & deletion (safe, strictly inside Saved/Replays/) -------------------------
 	static TArray<FUwhReplayListEntry> ListSavedReplays();
@@ -140,8 +154,43 @@ public:
 	void MeasurePlaybackError(double& OutMaxPosErrCm, double& OutMaxYawErrDeg, double& OutPuckPosErrCm) const;
 
 private:
+	/** Compact fixed-size in-memory pawn sample (~32 B) so a full 30-45 min 6v6 match fits in ~9-14 MB RAM. */
+	struct FCompactPawnSample
+	{
+		float X = 0.f, Y = 0.f, Z = 0.f;
+		uint16 RosterIdx = 0;
+		int16 YawD10 = 0;
+		int16 TiltD10 = 0;
+		uint16 SpeedInt = 0;
+		uint8 Swim = 1;
+		uint8 BreathPct = 100;
+		uint8 ReachPct = 0;
+		uint8 Signal = 0;
+		uint8 Carry = 0;
+		uint8 DiveFlags = 0;
+		uint8 AnimFlags = 0;
+	};
+
+	struct FCompactRecordRow
+	{
+		double T = 0.0;
+		float Clock = 0.f;
+		float PuckX = 0.f, PuckY = 0.f, PuckZ = 0.f;
+		float PuckPitch = 0.f, PuckYaw = 0.f, PuckRoll = 0.f;
+		int16 CarrierIdx = -1;
+		uint8 Motion = 0;
+		uint8 PhaseCode = 0;
+		uint8 Discontinuity = 0;
+		int16 ScoreWhite = 0;
+		int16 ScoreBlack = 0;
+		std::vector<FCompactPawnSample> Pawns;
+		std::vector<UwhReplay::PuckSubSample> PuckSub;
+	};
+
 	void RecordSample(UWorld* World, double ElapsedT);
+	void RecordPuckSubSample(UWorld* World, double ElapsedT);
 	void CaptureRoster(UWorld* World);
+	int32 FindOrCaptureRosterIndex(const ASnorkelerCharacter* Pawn);
 	void ApplySampledFrame(UWorld* World, const UwhReplay::SampledFrame& Frame, float VisualDeltaSeconds);
 	ASnorkelerCharacter* SpawnReplaySwimmer(UWorld* World, const UwhReplay::SampledPawn& Pawn, const UwhReplay::RosterEntry* Roster);
 	void DestroyReplayActors();
@@ -151,16 +200,23 @@ private:
 	bool bRecordingActive = false;
 	double RecordStartWorldT = 0.0;
 	double NextRecordSampleT = 0.0;
+	double NextPuckSubSampleT = 0.0;
 	double SampleHz = UwhReplay::kDefaultSampleHz;
 	UwhReplay::ReplayHeader RecordHeader;
 	std::vector<UwhReplay::RosterEntry> RecordRoster;
-	std::vector<UwhReplay::ReplayRow> RecordRing;
+	TMap<FString, int32> RecordRosterIndex;
+	std::vector<FCompactRecordRow> RecordRing;
 	size_t RecordRingHead = 0;
 	size_t RecordRingCount = 0;
+	size_t RecordDroppedRows = 0;
+	size_t LastWrittenRingIdx = 0;
+	bool bHasWrittenRingRow = false;
 	FString LastRecordedPhase;
 	FVector LastRecordedPuckLoc = FVector::ZeroVector;
+	FVector LastSubPuckLoc = FVector::ZeroVector;
 	bool bHasLastRecordedPuck = false;
 	FUwhReplayRecordStats RecordStats;
+	double LastSaveGameThreadMs = 0.0;
 	FUwhLastMatchReplay LastMatchReplay;
 
 	// ---- Playback state -------------------------------------------------------------------------

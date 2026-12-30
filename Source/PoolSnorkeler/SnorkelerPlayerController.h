@@ -603,6 +603,7 @@ public:
 	/** Timeline scrubber & next-event button rects set by HUD during replay playback for click/touch seeking. */
 	FBox2D ReplayScrubRect = FBox2D(ForceInit);
 	FBox2D ReplayEventBtnRect = FBox2D(ForceInit);
+	FBox2D ReplayLeaveBtnRect = FBox2D(ForceInit);
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
 	    screenshot per stage. `CoachSmokeTest quit` exits when done. Used to check the flow on a desktop. */

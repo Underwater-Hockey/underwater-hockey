@@ -16,10 +16,12 @@
 #include "SnorkelerVenue.h"
 #include "UwhPlaybookSubsystem.h"
 
+#include "Async/Async.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "EngineUtils.h"
+#include "HAL/CriticalSection.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
@@ -28,6 +30,7 @@
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeLock.h"
 
 namespace
 {
@@ -72,6 +75,46 @@ namespace
 	{
 		if (Team == "BLACK" || Team == "Black" || Team == "black") { return EUwhTeam::Black; }
 		return EUwhTeam::White;
+	}
+
+	uint8 ReplayPhaseToCode(const FString& PhaseStr)
+	{
+		if (PhaseStr == TEXT("GoalSignal")) { return 1; }
+		if (PhaseStr == TEXT("PuckReturn")) { return 2; }
+		if (PhaseStr == TEXT("Ready")) { return 3; }
+		return 0;
+	}
+
+	std::string ReplayCodeToPhase(uint8 Code)
+	{
+		switch (Code)
+		{
+		case 1: return "GoalSignal";
+		case 2: return "PuckReturn";
+		case 3: return "Ready";
+		default: return "Playing";
+		}
+	}
+
+	struct FInFlightReplaySave
+	{
+		FString Filename;
+		FUwhReplayListEntry PendingEntry;
+		TFuture<void> Future;
+	};
+
+	FCriticalSection GReplaySaveMutex;
+	TArray<FInFlightReplaySave> GInFlightReplaySaves;
+
+	void ReapFinishedSavesLocked()
+	{
+		for (int32 i = GInFlightReplaySaves.Num() - 1; i >= 0; --i)
+		{
+			if (GInFlightReplaySaves[i].Future.IsReady())
+			{
+				GInFlightReplaySaves.RemoveAt(i);
+			}
+		}
 	}
 
 	FString ReplaySetupToken(EUwhGameSetup Setup)
@@ -239,6 +282,7 @@ void UUwhReplaySubsystem::Deinitialize()
 		StopReplay();
 	}
 	DiscardRecording();
+	FlushPendingSaves();
 	Super::Deinitialize();
 }
 
@@ -326,12 +370,18 @@ void UUwhReplaySubsystem::Tick(float DeltaTime)
 	if (bRecordingActive && bRecordingEnabled)
 	{
 		const double Now = World->GetTimeSeconds();
+		const double Elapsed = FMath::Max(0.0, Now - RecordStartWorldT);
 		if (Now >= NextRecordSampleT - 1e-4)
 		{
-			const double Elapsed = FMath::Max(0.0, Now - RecordStartWorldT);
 			RecordSample(World, Elapsed);
 			const double Period = 1.0 / FMath::Max(1.0, SampleHz);
 			NextRecordSampleT = Now + Period;
+			NextPuckSubSampleT = Now + (1.0 / UwhReplay::kPuckSubSampleHz);
+		}
+		else if (bHasWrittenRingRow && Now >= NextPuckSubSampleT - 1e-4)
+		{
+			RecordPuckSubSample(World, Elapsed);
+			NextPuckSubSampleT = Now + (1.0 / UwhReplay::kPuckSubSampleHz);
 		}
 	}
 }
@@ -365,7 +415,11 @@ void UUwhReplaySubsystem::StartRecording(const FString& ModeName, const FString&
 	RecordRing.resize(Cap);
 	RecordRingHead = 0;
 	RecordRingCount = 0;
+	RecordDroppedRows = 0;
+	LastWrittenRingIdx = 0;
+	bHasWrittenRingRow = false;
 	RecordRoster.clear();
+	RecordRosterIndex.Reset();
 	RecordStats = FUwhReplayRecordStats{};
 	LastRecordedPhase.Reset();
 	bHasLastRecordedPuck = false;
@@ -396,8 +450,83 @@ void UUwhReplaySubsystem::StartRecording(const FString& ModeName, const FString&
 	CaptureRoster(World);
 
 	RecordStartWorldT = World->GetTimeSeconds();
-	NextRecordSampleT = RecordStartWorldT;
+	RecordSample(World, 0.0);
+	NextRecordSampleT = RecordStartWorldT + (1.0 / FMath::Max(1.0, SampleHz));
+	NextPuckSubSampleT = RecordStartWorldT + (1.0 / UwhReplay::kPuckSubSampleHz);
 	bRecordingActive = true;
+}
+
+int32 UUwhReplaySubsystem::FindOrCaptureRosterIndex(const ASnorkelerCharacter* Pawn)
+{
+	if (!IsValid(Pawn)) { return -1; }
+	const FString PawnNameStr = ReplayPawnName(Pawn);
+	if (const int32* Found = RecordRosterIndex.Find(PawnNameStr))
+	{
+		return *Found;
+	}
+
+	UwhReplay::RosterEntry Entry;
+	Entry.name = ReplayToUtf8(PawnNameStr);
+	Entry.team = Pawn->bReferee ? "REF" : ReplayToUtf8(FString(UwhTeamName(Pawn->GetTeam())));
+	Entry.ai = Pawn->bAiPawn || Pawn->bReferee;
+	Entry.body = (Pawn->GetBodyType() == ESnorkelerBodyType::Female) ? "female" : "male";
+	Entry.hand = (Pawn->GetHandedness() == ESnorkelerHandedness::Left) ? "left" : "right";
+	Entry.has_suit_covers_torso = true;
+	Entry.suit_covers_torso = Pawn->GetSuitCoversTorso();
+	Entry.has_build = true;
+	Entry.build = static_cast<int32_t>(Pawn->GetResolvedBuild());
+	Entry.has_face = true;
+	Entry.face = Pawn->GetResolvedFace();
+	Entry.has_stubble = true;
+	Entry.stubble = static_cast<double>(Pawn->GetResolvedStubble());
+	const FVector Scale3D = Pawn->GetActorScale3D();
+	Entry.scale = static_cast<double>((Scale3D.X + Scale3D.Y + Scale3D.Z) / 3.0);
+
+	if (Pawn->bReferee)
+	{
+		if (const ASnorkelerRefereeController* RefBrain = Cast<ASnorkelerRefereeController>(Pawn->GetController()))
+		{
+			Entry.pos = ReplayToUtf8(RefBrain->GetRoleName());
+		}
+	}
+	else if (const ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Pawn->GetController()))
+	{
+		Entry.pos = ReplayToUtf8(Brain->GetPositionName());
+	}
+
+	const FLinearColor Cap = Pawn->CapTint;
+	Entry.has_cap = true;
+	Entry.cap_r = static_cast<double>(Cap.R);
+	Entry.cap_g = static_cast<double>(Cap.G);
+	Entry.cap_b = static_cast<double>(Cap.B);
+
+	const FLinearColor Skin = Pawn->GetResolvedSkinColor();
+	Entry.has_skin = true;
+	Entry.skin = {static_cast<double>(Skin.R), static_cast<double>(Skin.G), static_cast<double>(Skin.B)};
+
+	FLinearColor Hair, Eyes;
+	Pawn->GetResolvedFaceColors(Hair, Eyes);
+	Entry.has_hair = true;
+	Entry.hair = {static_cast<double>(Hair.R), static_cast<double>(Hair.G), static_cast<double>(Hair.B)};
+	Entry.has_eye = true;
+	Entry.eye = {static_cast<double>(Eyes.R), static_cast<double>(Eyes.G), static_cast<double>(Eyes.B)};
+
+	const FLinearColor Suit = Pawn->GetResolvedSuitColor();
+	Entry.has_suit = true;
+	Entry.suit = {static_cast<double>(Suit.R), static_cast<double>(Suit.G), static_cast<double>(Suit.B)};
+
+	const FLinearColor Glove = Pawn->GetResolvedGloveColor();
+	Entry.has_glove = true;
+	Entry.glove = {static_cast<double>(Glove.R), static_cast<double>(Glove.G), static_cast<double>(Glove.B)};
+
+	const FLinearColor Fin = Pawn->GetResolvedFinColor();
+	Entry.has_fin = true;
+	Entry.fin = {static_cast<double>(Fin.R), static_cast<double>(Fin.G), static_cast<double>(Fin.B)};
+
+	const int32 NewIdx = static_cast<int32>(RecordRoster.size());
+	RecordRoster.push_back(std::move(Entry));
+	RecordRosterIndex.Add(PawnNameStr, NewIdx);
+	return NewIdx;
 }
 
 void UUwhReplaySubsystem::CaptureRoster(UWorld* World)
@@ -407,42 +536,36 @@ void UUwhReplaySubsystem::CaptureRoster(UWorld* World)
 	{
 		const ASnorkelerCharacter* Pawn = *It;
 		if (!IsValid(Pawn) || Pawn->bSpectator || !Pawn->GetBreath()) { continue; }
-
-		const std::string Name = ReplayToUtf8(ReplayPawnName(Pawn));
-		bool bExists = false;
-		for (const auto& Existing : RecordRoster)
-		{
-			if (Existing.name == Name) { bExists = true; break; }
-		}
-		if (bExists) { continue; }
-
-		UwhReplay::RosterEntry Entry;
-		Entry.name = Name;
-		Entry.team = Pawn->bReferee ? "REF" : ReplayToUtf8(FString(UwhTeamName(Pawn->GetTeam())));
-		Entry.ai = Pawn->bAiPawn || Pawn->bReferee;
-		Entry.body = (Pawn->GetBodyType() == ESnorkelerBodyType::Female) ? "female" : "male";
-		Entry.hand = (Pawn->GetHandedness() == ESnorkelerHandedness::Left) ? "left" : "right";
-
-		if (Pawn->bReferee)
-		{
-			if (const ASnorkelerRefereeController* RefBrain = Cast<ASnorkelerRefereeController>(Pawn->GetController()))
-			{
-				Entry.pos = ReplayToUtf8(RefBrain->GetRoleName());
-			}
-		}
-		else if (const ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Pawn->GetController()))
-		{
-			Entry.pos = ReplayToUtf8(Brain->GetPositionName());
-		}
-
-		const FLinearColor Cap = Pawn->CapTint;
-		Entry.has_cap = true;
-		Entry.cap_r = static_cast<double>(Cap.R);
-		Entry.cap_g = static_cast<double>(Cap.G);
-		Entry.cap_b = static_cast<double>(Cap.B);
-
-		RecordRoster.push_back(std::move(Entry));
+		FindOrCaptureRosterIndex(Pawn);
 	}
+}
+
+void UUwhReplaySubsystem::RecordPuckSubSample(UWorld* World, double ElapsedT)
+{
+	if (!bHasWrittenRingRow || RecordRing.empty()) { return; }
+	const APuckActor* Puck = ReplayFindPuck(World);
+	if (!Puck) { return; }
+
+	const EPuckMotion Motion = Puck->GetMotionState();
+	const FVector PuckLoc = Puck->GetActorLocation();
+	const bool bFastMotion = (Motion == EPuckMotion::Sliding || Motion == EPuckMotion::Flying);
+	if (!bFastMotion && FVector::DistSquared(LastSubPuckLoc, PuckLoc) < 9.0)
+	{
+		return;
+	}
+	LastSubPuckLoc = PuckLoc;
+
+	FCompactRecordRow& LastRow = RecordRing[LastWrittenRingIdx];
+	if (LastRow.PuckSub.size() >= 4 || ElapsedT <= LastRow.T + 1e-4) { return; }
+
+	const FRotator PuckRot = Puck->GetActorRotation();
+	UwhReplay::PuckSubSample SS;
+	SS.t = ElapsedT;
+	SS.loc = {PuckLoc.X, PuckLoc.Y, PuckLoc.Z};
+	SS.has_rot = true;
+	SS.rot = {static_cast<double>(PuckRot.Pitch), static_cast<double>(PuckRot.Yaw), static_cast<double>(PuckRot.Roll)};
+	SS.motion = static_cast<int32_t>(Motion);
+	LastRow.PuckSub.push_back(SS);
 }
 
 void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
@@ -455,44 +578,38 @@ void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
 	const FRotator PuckRot = Puck ? Puck->GetActorRotation() : FRotator::ZeroRotator;
 	const ASnorkelerCharacter* Carrier = Puck ? Puck->GetCarrier() : nullptr;
 
-	UwhReplay::ReplayRow Row;
-	Row.t = ElapsedT;
-	Row.has_clock = true;
-	Row.clock = ElapsedT;
-	Row.puck = {PuckLoc.X, PuckLoc.Y, PuckLoc.Z};
-	Row.has_puck_rot = (Puck != nullptr);
-	Row.puck_rot = {static_cast<double>(PuckRot.Pitch), static_cast<double>(PuckRot.Yaw), static_cast<double>(PuckRot.Roll)};
-	Row.carrier = ReplayToUtf8(ReplayPawnName(Carrier));
-	Row.motion = Puck ? static_cast<int32_t>(Puck->GetMotionState()) : 0;
-	Row.score_white = GM ? GM->ScoreWhite : 0;
-	Row.score_black = GM ? GM->ScoreBlack : 0;
+	FCompactRecordRow Row;
+	Row.T = ElapsedT;
+	Row.Clock = static_cast<float>(ElapsedT);
+	Row.PuckX = static_cast<float>(PuckLoc.X);
+	Row.PuckY = static_cast<float>(PuckLoc.Y);
+	Row.PuckZ = static_cast<float>(PuckLoc.Z);
+	Row.PuckPitch = PuckRot.Pitch;
+	Row.PuckYaw = PuckRot.Yaw;
+	Row.PuckRoll = PuckRot.Roll;
+	Row.CarrierIdx = Carrier ? static_cast<int16>(FindOrCaptureRosterIndex(Carrier)) : -1;
+	Row.Motion = Puck ? static_cast<uint8>(Puck->GetMotionState()) : 0;
+	Row.ScoreWhite = GM ? static_cast<int16>(GM->ScoreWhite) : 0;
+	Row.ScoreBlack = GM ? static_cast<int16>(GM->ScoreBlack) : 0;
 
 	const FString PhaseStr = GM ? FString(UwhMatchPhaseName(GM->GetMatchPhase())) : FString(TEXT("Playing"));
-	Row.phase = ReplayToUtf8(PhaseStr);
+	Row.PhaseCode = ReplayPhaseToCode(PhaseStr);
 
-	// Detect teleports / match restarts so playback snaps without smearing.
 	if (bHasLastRecordedPuck)
 	{
 		const double PuckDistSq = FVector::DistSquared(LastRecordedPuckLoc, PuckLoc);
 		if (PuckDistSq > UwhReplay::kTeleportThresholdCm * UwhReplay::kTeleportThresholdCm
 			|| (PhaseStr == TEXT("Ready") && !LastRecordedPhase.IsEmpty() && LastRecordedPhase != TEXT("Ready")))
 		{
-			Row.discontinuity = true;
+			Row.Discontinuity = 1;
 		}
 	}
 	LastRecordedPhase = PhaseStr;
 	LastRecordedPuckLoc = PuckLoc;
+	LastSubPuckLoc = PuckLoc;
 	bHasLastRecordedPuck = true;
 
-	const UUwhPlaybookSubsystem* Playbook = UUwhPlaybookSubsystem::Get(World);
-	const bool bHasPlay = Playbook && (Playbook->HasPlay(EUwhTeam::White) || Playbook->HasPlay(EUwhTeam::Black));
-	if (bHasPlay)
-	{
-		Row.play_phase_white = Playbook->HasPlay(EUwhTeam::White) ? ReplayToUtf8(Playbook->GetPhaseId(EUwhTeam::White)) : "";
-		Row.play_phase_black = Playbook->HasPlay(EUwhTeam::Black) ? ReplayToUtf8(Playbook->GetPhaseId(EUwhTeam::Black)) : "";
-	}
-
-	Row.pawns.reserve(16);
+	Row.Pawns.reserve(16);
 	for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 	{
 		const ASnorkelerCharacter* Pawn = *It;
@@ -500,52 +617,27 @@ void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
 		const UBreathComponent* Breath = Pawn->GetBreath();
 		if (!Breath) { continue; }
 
+		const int32 RosterIdx = FindOrCaptureRosterIndex(Pawn);
+		if (RosterIdx < 0) { continue; }
+
 		const FVector Loc = Pawn->GetActorLocation();
 		const FRotator Rot = Pawn->GetActorRotation();
-		UwhReplay::PawnSample P;
-		P.name = ReplayToUtf8(ReplayPawnName(Pawn));
-		P.team = Pawn->bReferee ? "REF" : ReplayToUtf8(FString(UwhTeamName(Pawn->GetTeam())));
-		P.ai = Pawn->bAiPawn || Pawn->bReferee;
-		P.loc = {Loc.X, Loc.Y, Loc.Z};
-		P.swim = static_cast<int32_t>(Pawn->GetSwimState());
-		P.breath = static_cast<double>(Breath->GetBreathFraction());
-		P.speed = static_cast<double>(Pawn->GetVelocity().Size());
-		P.carry = Pawn->CarriedPuck.IsValid();
-		P.blade = static_cast<double>(FVector::Dist(Pawn->GetStickPoint(), PuckLoc));
-
-		P.has_yaw = true;
-		P.yaw = static_cast<double>(FRotator::NormalizeAxis(Rot.Yaw));
-		P.has_tilt = true;
-		P.tilt = static_cast<double>(Pawn->GetCurrentTilt());
-		P.dive_flags = Pawn->GetReplayDiveFlags();
-		P.anim_flags = Pawn->GetReplayAnimFlags();
-		P.reach = static_cast<double>(Pawn->GetReplayStickReachWeight());
-		P.has_signal = true;
-		P.signal = static_cast<int32_t>(Pawn->GetSignal());
-
-		if (Pawn->bReferee)
-		{
-			if (const ASnorkelerRefereeController* RefBrain = Cast<ASnorkelerRefereeController>(Pawn->GetController()))
-			{
-				P.state = ReplayToUtf8(RefBrain->GetRefStateName());
-				P.detail = ReplayToUtf8(RefBrain->GetRefDetail());
-				P.pos = ReplayToUtf8(RefBrain->GetRoleName());
-			}
-		}
-		else if (const ASnorkelerAIController* Brain = Cast<ASnorkelerAIController>(Pawn->GetController()))
-		{
-			P.state = ReplayToUtf8(Brain->GetAiStateName());
-			P.detail = ReplayToUtf8(Brain->GetAiDetail());
-			P.pos = ReplayToUtf8(Brain->GetPositionName());
-		}
-
-		Row.pawns.push_back(std::move(P));
-	}
-
-	// Ensure any late-spawned swimmers appear in the roster.
-	if (Row.pawns.size() > RecordRoster.size())
-	{
-		CaptureRoster(World);
+		FCompactPawnSample P;
+		P.RosterIdx = static_cast<uint16>(RosterIdx);
+		P.X = static_cast<float>(Loc.X);
+		P.Y = static_cast<float>(Loc.Y);
+		P.Z = static_cast<float>(Loc.Z);
+		P.YawD10 = static_cast<int16>(FMath::RoundToInt(FRotator::NormalizeAxis(Rot.Yaw) * 10.f));
+		P.TiltD10 = static_cast<int16>(FMath::RoundToInt(Pawn->GetCurrentTilt() * 10.f));
+		P.Swim = static_cast<uint8>(Pawn->GetSwimState());
+		P.BreathPct = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Breath->GetBreathFraction() * 100.f), 0, 100));
+		P.SpeedInt = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Pawn->GetVelocity().Size()), 0, 65535));
+		P.Carry = Pawn->CarriedPuck.IsValid() ? 1 : 0;
+		P.DiveFlags = static_cast<uint8>(Pawn->GetReplayDiveFlags() & 0xFFu);
+		P.AnimFlags = static_cast<uint8>(Pawn->GetReplayAnimFlags() & 0xFFu);
+		P.ReachPct = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Pawn->GetReplayStickReachWeight() * 100.f), 0, 100));
+		P.Signal = static_cast<uint8>(Pawn->GetSignal());
+		Row.Pawns.push_back(P);
 	}
 
 	if (!RecordRing.empty())
@@ -555,23 +647,64 @@ void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
 		if (RecordRingCount == Cap)
 		{
 			RecordRingHead = (RecordRingHead + 1) % Cap;
+			++RecordDroppedRows;
 		}
 		else
 		{
 			++RecordRingCount;
 		}
 		RecordRing[WriteIdx] = std::move(Row);
+		LastWrittenRingIdx = WriteIdx;
+		bHasWrittenRingRow = true;
 	}
 
 	const double SampleUs = (FPlatformTime::Seconds() - TStart) * 1e6;
 	++RecordStats.SamplesRecorded;
 	RecordStats.TotalSampleUs += SampleUs;
 	if (SampleUs > RecordStats.MaxSampleUs) { RecordStats.MaxSampleUs = SampleUs; }
-	RecordStats.EstimatedMemoryBytes = RecordRingCount * (sizeof(UwhReplay::ReplayRow) + 15 * sizeof(UwhReplay::PawnSample));
+	RecordStats.EstimatedMemoryBytes = RecordRingCount * (sizeof(FCompactRecordRow) + 15 * sizeof(FCompactPawnSample));
 }
 
-bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const FString& ExcludeFromPrune)
+void UUwhReplaySubsystem::FlushPendingSaves()
 {
+	TArray<TFuture<void>> ToWait;
+	{
+		FScopeLock Lock(&GReplaySaveMutex);
+		for (FInFlightReplaySave& Item : GInFlightReplaySaves)
+		{
+			ToWait.Add(MoveTemp(Item.Future));
+		}
+		GInFlightReplaySaves.Reset();
+	}
+	for (TFuture<void>& F : ToWait)
+	{
+		if (F.IsValid()) { F.Wait(); }
+	}
+}
+
+void UUwhReplaySubsystem::WaitForPendingSave(const FString& Filename)
+{
+	if (Filename.IsEmpty()) { return; }
+	TFuture<void> ToWait;
+	{
+		FScopeLock Lock(&GReplaySaveMutex);
+		ReapFinishedSavesLocked();
+		for (int32 i = GInFlightReplaySaves.Num() - 1; i >= 0; --i)
+		{
+			if (GInFlightReplaySaves[i].Filename.Equals(Filename, ESearchCase::IgnoreCase))
+			{
+				ToWait = MoveTemp(GInFlightReplaySaves[i].Future);
+				GInFlightReplaySaves.RemoveAt(i);
+				break;
+			}
+		}
+	}
+	if (ToWait.IsValid()) { ToWait.Wait(); }
+}
+
+bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const FString& ExcludeFromPrune, bool bSynchronous)
+{
+	const double TStart = FPlatformTime::Seconds();
 	if (!bRecordingActive) { return false; }
 	bRecordingActive = false;
 
@@ -580,38 +713,27 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const 
 		RecordRing.clear();
 		RecordRingCount = 0;
 		RecordRingHead = 0;
+		RecordDroppedRows = 0;
+		bHasWrittenRingRow = false;
 		return false;
 	}
 
-	UwhReplay::ReplayData Data;
-	Data.header = RecordHeader;
-	Data.roster = RecordRoster;
-	Data.rows.reserve(RecordRingCount);
 	const size_t Cap = RecordRing.size();
-	for (size_t i = 0; i < RecordRingCount; ++i)
-	{
-		Data.rows.push_back(std::move(RecordRing[(RecordRingHead + i) % Cap]));
-	}
-	RecordRing.clear();
-	RecordRingCount = 0;
-	RecordRingHead = 0;
+	const size_t Count = RecordRingCount;
+	const size_t Head = RecordRingHead;
+	const size_t Dropped = RecordDroppedRows;
 
-	// Normalize t to start at 0 if the ring buffer wrapped.
-	const double T0 = Data.rows.front().t;
-	if (T0 > 0.0)
-	{
-		for (auto& R : Data.rows) { R.t = FMath::Max(0.0, R.t - T0); }
-	}
-	Data.header.duration = FMath::Max(0.0, Data.rows.back().t - Data.rows.front().t);
-	Data.header.score_white = Data.rows.back().score_white;
-	Data.header.score_black = Data.rows.back().score_black;
-	UwhReplay::DeriveEventsFromRows(Data.rows, Data.events);
+	// Compute summary header fields on the game thread in O(1) so LastMatchReplay and in-flight
+	// list entries are immediately accurate without blocking on serialization or disk I/O.
+	const FCompactRecordRow& FirstRow = RecordRing[Head % Cap];
+	const FCompactRecordRow& LastRow = RecordRing[(Head + Count - 1) % Cap];
+	const double Duration = FMath::Max(0.0, LastRow.T - FirstRow.T);
+	const int32 FinalScoreW = static_cast<int32>(LastRow.ScoreWhite);
+	const int32 FinalScoreB = static_cast<int32>(LastRow.ScoreBlack);
 
 	const FString Dir = GetReplaysDirectory();
-	IFileManager::Get().MakeDirectory(*Dir, true);
-
 	const FDateTime Utc = FDateTime::UtcNow();
-	const FString SafeSetup = FPaths::MakeValidFileName(ReplayFromUtf8(Data.header.setup), TEXT('_'));
+	const FString SafeSetup = FPaths::MakeValidFileName(ReplayFromUtf8(RecordHeader.setup), TEXT('_'));
 	const FString BaseName = FString::Printf(TEXT("%s%04d%02d%02d_%02d%02d%02d_%s.json"),
 		ANSI_TO_TCHAR(UwhReplay::kOwnedFilePrefix),
 		Utc.GetYear(), Utc.GetMonth(), Utc.GetDay(),
@@ -622,38 +744,189 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const 
 	if (!UwhReplay::IsOwnedReplayFilename(BaseUtf8))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[Replay] Generated filename failed safety check: %s"), *BaseName);
+		DiscardRecording();
 		return false;
 	}
 
-	const FString FinalPath = FPaths::Combine(Dir, BaseName);
-	const FString TmpPath = FinalPath + TEXT(".tmp");
-	const std::string JsonUtf8 = UwhReplay::SerializeReplayJson(Data);
-
-	const bool bWrote = FFileHelper::SaveArrayToFile(
-		TArrayView<const uint8>(reinterpret_cast<const uint8*>(JsonUtf8.data()), static_cast<int32>(JsonUtf8.size())),
-		*TmpPath);
-	if (!bWrote || !IFileManager::Get().Move(*FinalPath, *TmpPath, true, true))
+	// Move the compact ring & roster out in O(1) pointer swap so the game thread never stalls.
+	struct FSavePayload
 	{
-		IFileManager::Get().Delete(*TmpPath, false, true, true);
-		UE_LOG(LogSnorkeler, Warning, TEXT("[Replay] Failed to save replay file %s"), *BaseName);
-		return false;
-	}
+		UwhReplay::ReplayHeader Header;
+		std::vector<UwhReplay::RosterEntry> Roster;
+		std::vector<FCompactRecordRow> Ring;
+		size_t Head = 0;
+		size_t Count = 0;
+		size_t Dropped = 0;
+		FString Dir;
+		FString BaseName;
+		FString Exclude;
+		FUwhReplayRecordStats Stats;
+	};
+	TSharedRef<FSavePayload, ESPMode::ThreadSafe> Job = MakeShared<FSavePayload, ESPMode::ThreadSafe>();
+	Job->Header = RecordHeader;
+	Job->Header.duration = Duration;
+	Job->Header.score_white = FinalScoreW;
+	Job->Header.score_black = FinalScoreB;
+	Job->Header.truncated = (Dropped > 0);
+	Job->Header.dropped_rows = static_cast<int32_t>(Dropped);
+	Job->Roster = std::move(RecordRoster);
+	Job->Ring = std::move(RecordRing);
+	Job->Head = Head;
+	Job->Count = Count;
+	Job->Dropped = Dropped;
+	Job->Dir = Dir;
+	Job->BaseName = BaseName;
+	Job->Exclude = ExcludeFromPrune;
+	Job->Stats = RecordStats;
 
-	PruneOwnedReplays(ExcludeFromPrune);
+	RecordRing.clear();
+	RecordRoster.clear();
+	RecordRosterIndex.Reset();
+	RecordRingCount = 0;
+	RecordRingHead = 0;
+	RecordDroppedRows = 0;
+	bHasWrittenRingRow = false;
 
 	LastMatchReplay.bValid = true;
 	LastMatchReplay.Filename = BaseName;
-	LastMatchReplay.Setup = ReplayFromUtf8(Data.header.setup);
-	LastMatchReplay.ScoreWhite = Data.header.score_white;
-	LastMatchReplay.ScoreBlack = Data.header.score_black;
-	LastMatchReplay.Duration = Data.header.duration;
+	LastMatchReplay.Setup = ReplayFromUtf8(Job->Header.setup);
+	LastMatchReplay.ScoreWhite = FinalScoreW;
+	LastMatchReplay.ScoreBlack = FinalScoreB;
+	LastMatchReplay.Duration = Duration;
 
 	if (OutSavedFilename) { *OutSavedFilename = BaseName; }
 
-	const double AvgUs = (RecordStats.SamplesRecorded > 0) ? (RecordStats.TotalSampleUs / RecordStats.SamplesRecorded) : 0.0;
-	UE_LOG(LogSnorkeler, Log, TEXT("[Replay] Saved %s (%d rows, %.1f s, %d bytes, avg_sample=%.1f us, max=%.1f us)"),
-		*BaseName, static_cast<int32>(Data.rows.size()), Data.header.duration,
-		static_cast<int32>(JsonUtf8.size()), AvgUs, RecordStats.MaxSampleUs);
+	auto RunSave = [Job]()
+	{
+		const double BgStart = FPlatformTime::Seconds();
+		UwhReplay::ReplayData Data;
+		Data.header = Job->Header;
+		Data.roster = Job->Roster;
+		Data.rows.reserve(Job->Count);
+
+		const size_t RingCap = Job->Ring.size();
+		const double T0 = (Job->Dropped > 0 && Job->Count > 0 && RingCap > 0) ? Job->Ring[Job->Head % RingCap].T : 0.0;
+
+		for (size_t i = 0; i < Job->Count; ++i)
+		{
+			const FCompactRecordRow& CR = Job->Ring[(Job->Head + i) % RingCap];
+			UwhReplay::ReplayRow R;
+			R.t = FMath::Max(0.0, CR.T - T0);
+			R.has_clock = true;
+			R.clock = FMath::Max(0.0, static_cast<double>(CR.Clock) - T0);
+			R.puck = {static_cast<double>(CR.PuckX), static_cast<double>(CR.PuckY), static_cast<double>(CR.PuckZ)};
+			R.has_puck_rot = true;
+			R.puck_rot = {static_cast<double>(CR.PuckPitch), static_cast<double>(CR.PuckYaw), static_cast<double>(CR.PuckRoll)};
+			if (CR.CarrierIdx >= 0 && static_cast<size_t>(CR.CarrierIdx) < Data.roster.size())
+			{
+				R.carrier = Data.roster[static_cast<size_t>(CR.CarrierIdx)].name;
+			}
+			R.motion = static_cast<int32_t>(CR.Motion);
+			R.score_white = static_cast<int32_t>(CR.ScoreWhite);
+			R.score_black = static_cast<int32_t>(CR.ScoreBlack);
+			R.phase = ReplayCodeToPhase(CR.PhaseCode);
+			R.discontinuity = (CR.Discontinuity != 0);
+
+			R.pawns.reserve(CR.Pawns.size());
+			for (const FCompactPawnSample& CP : CR.Pawns)
+			{
+				if (static_cast<size_t>(CP.RosterIdx) >= Data.roster.size()) { continue; }
+				const UwhReplay::RosterEntry& RE = Data.roster[static_cast<size_t>(CP.RosterIdx)];
+				UwhReplay::PawnSample P;
+				P.name = RE.name;
+				P.team = RE.team;
+				P.pos = RE.pos;
+				P.ai = RE.ai;
+				P.loc = {static_cast<double>(CP.X), static_cast<double>(CP.Y), static_cast<double>(CP.Z)};
+				P.has_yaw = true;
+				P.yaw = static_cast<double>(CP.YawD10) * 0.1;
+				P.has_tilt = true;
+				P.tilt = static_cast<double>(CP.TiltD10) * 0.1;
+				P.swim = static_cast<int32_t>(CP.Swim);
+				P.breath = static_cast<double>(CP.BreathPct) * 0.01;
+				P.speed = static_cast<double>(CP.SpeedInt);
+				P.carry = (CP.Carry != 0);
+				P.dive_flags = static_cast<uint32_t>(CP.DiveFlags);
+				P.anim_flags = static_cast<uint32_t>(CP.AnimFlags);
+				P.reach = static_cast<double>(CP.ReachPct) * 0.01;
+				P.has_signal = true;
+				P.signal = static_cast<int32_t>(CP.Signal);
+				R.pawns.push_back(std::move(P));
+			}
+
+			if (!CR.PuckSub.empty())
+			{
+				R.puck_sub.reserve(CR.PuckSub.size());
+				for (const UwhReplay::PuckSubSample& SS : CR.PuckSub)
+				{
+					UwhReplay::PuckSubSample Adj = SS;
+					Adj.t = FMath::Max(0.0, SS.t - T0);
+					R.puck_sub.push_back(Adj);
+				}
+			}
+
+			Data.rows.push_back(std::move(R));
+		}
+
+		UwhReplay::DeriveEventsFromRows(Data.rows, Data.events);
+
+		IFileManager::Get().MakeDirectory(*Job->Dir, true);
+		const FString FinalPath = FPaths::Combine(Job->Dir, Job->BaseName);
+		const FString TmpPath = FinalPath + TEXT(".tmp");
+		const std::string JsonUtf8 = UwhReplay::SerializeReplayJson(Data);
+
+		const bool bWrote = FFileHelper::SaveArrayToFile(
+			TArrayView<const uint8>(reinterpret_cast<const uint8*>(JsonUtf8.data()), static_cast<int32>(JsonUtf8.size())),
+			*TmpPath);
+		if (!bWrote || !IFileManager::Get().Move(*FinalPath, *TmpPath, true, true))
+		{
+			IFileManager::Get().Delete(*TmpPath, false, true, true);
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Replay] Failed to save replay file %s"), *Job->BaseName);
+			return;
+		}
+
+		PruneOwnedReplays(Job->Exclude);
+
+		const double BgMs = (FPlatformTime::Seconds() - BgStart) * 1000.0;
+		const double AvgUs = (Job->Stats.SamplesRecorded > 0) ? (Job->Stats.TotalSampleUs / Job->Stats.SamplesRecorded) : 0.0;
+		UE_LOG(LogSnorkeler, Log, TEXT("[Replay] Saved %s (%d rows, %.1f s, %d bytes, truncated=%d, bg_ms=%.2f, avg_sample=%.1f us, max=%.1f us)"),
+			*Job->BaseName, static_cast<int32>(Data.rows.size()), Data.header.duration,
+			static_cast<int32>(JsonUtf8.size()), Data.header.truncated ? 1 : 0, BgMs, AvgUs, Job->Stats.MaxSampleUs);
+	};
+
+	if (bSynchronous)
+	{
+		RunSave();
+	}
+	else
+	{
+		FUwhReplayListEntry Pending;
+		Pending.Filename = BaseName;
+		Pending.Name = ReplayFromUtf8(Job->Header.name);
+		Pending.Date = ReplayFromUtf8(Job->Header.date);
+		Pending.Mode = ReplayFromUtf8(Job->Header.mode);
+		Pending.Setup = ReplayFromUtf8(Job->Header.setup);
+		Pending.Venue = ReplayFromUtf8(Job->Header.venue);
+		Pending.ScoreWhite = FinalScoreW;
+		Pending.ScoreBlack = FinalScoreB;
+		Pending.Duration = Duration;
+		Pending.FormatVersion = UwhReplay::kFormatVersion;
+		Pending.MTimeEpoch = Utc.ToUnixTimestamp();
+		Pending.bOwned = true;
+		Pending.bValid = true;
+		Pending.bTruncated = (Dropped > 0);
+		Pending.DroppedRows = static_cast<int32>(Dropped);
+
+		FScopeLock Lock(&GReplaySaveMutex);
+		ReapFinishedSavesLocked();
+		FInFlightReplaySave Slot;
+		Slot.Filename = BaseName;
+		Slot.PendingEntry = MoveTemp(Pending);
+		Slot.Future = Async(EAsyncExecution::ThreadPool, MoveTemp(RunSave));
+		GInFlightReplaySaves.Add(MoveTemp(Slot));
+	}
+
+	LastSaveGameThreadMs = (FPlatformTime::Seconds() - TStart) * 1000.0;
 	return true;
 }
 
@@ -661,8 +934,12 @@ void UUwhReplaySubsystem::DiscardRecording()
 {
 	bRecordingActive = false;
 	RecordRing.clear();
+	RecordRoster.clear();
+	RecordRosterIndex.Reset();
 	RecordRingCount = 0;
 	RecordRingHead = 0;
+	RecordDroppedRows = 0;
+	bHasWrittenRingRow = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -670,6 +947,16 @@ void UUwhReplaySubsystem::DiscardRecording()
 // ---------------------------------------------------------------------------
 void UUwhReplaySubsystem::PruneOwnedReplays(const FString& ExcludeFilename)
 {
+	TSet<FString> Protected;
+	if (!ExcludeFilename.IsEmpty()) { Protected.Add(ExcludeFilename.ToLower()); }
+	{
+		FScopeLock Lock(&GReplaySaveMutex);
+		for (const FInFlightReplaySave& Item : GInFlightReplaySaves)
+		{
+			Protected.Add(Item.Filename.ToLower());
+		}
+	}
+
 	const FString Dir = GetReplaysDirectory();
 	TArray<FString> Found;
 	IFileManager::Get().FindFiles(Found, *FPaths::Combine(Dir, TEXT("*.json")), true, false);
@@ -678,7 +965,7 @@ void UUwhReplaySubsystem::PruneOwnedReplays(const FString& ExcludeFilename)
 	Entries.reserve(Found.Num());
 	for (const FString& Name : Found)
 	{
-		if (!ExcludeFilename.IsEmpty() && Name.Equals(ExcludeFilename, ESearchCase::IgnoreCase)) { continue; }
+		if (Protected.Contains(Name.ToLower())) { continue; }
 		const std::string Utf8 = ReplayToUtf8(Name);
 		if (!UwhReplay::IsOwnedReplayFilename(Utf8)) { continue; }
 		const FDateTime Mod = IFileManager::Get().GetTimeStamp(*FPaths::Combine(Dir, Name));
@@ -701,6 +988,7 @@ void UUwhReplaySubsystem::PruneOwnedReplays(const FString& ExcludeFilename)
 TArray<FUwhReplayListEntry> UUwhReplaySubsystem::ListSavedReplays()
 {
 	TArray<FUwhReplayListEntry> Out;
+	TSet<FString> SeenFiles;
 	const FString Dir = GetReplaysDirectory();
 	TArray<FString> Found;
 	IFileManager::Get().FindFiles(Found, *FPaths::Combine(Dir, TEXT("*.json")), true, false);
@@ -716,29 +1004,80 @@ TArray<FUwhReplayListEntry> UUwhReplaySubsystem::ListSavedReplays()
 		Entry.bOwned = UwhReplay::IsOwnedReplayFilename(NameUtf8);
 		Entry.MTimeEpoch = IFileManager::Get().GetTimeStamp(*FullPath).ToUnixTimestamp();
 
-		TArray<uint8> Bytes;
-		if (FFileHelper::LoadFileToArray(Bytes, *FullPath) && Bytes.Num() > 0)
+		// Fast path: read only the first 4 KB header prefix (no full-file read or row parsing).
+		TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*FullPath));
+		if (Reader)
 		{
-			std::string Text(reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num()));
-			UwhReplay::ReplayData Parsed;
-			std::string Err;
-			if (UwhReplay::ParseReplayJson(Text, Parsed, Err))
+			const int64 TotalSize = Reader->TotalSize();
+			if (TotalSize > 0)
 			{
-				Entry.bValid = true;
-				Entry.Name = ReplayFromUtf8(Parsed.header.name);
-				Entry.Date = ReplayFromUtf8(Parsed.header.date);
-				Entry.Mode = ReplayFromUtf8(Parsed.header.mode);
-				Entry.Setup = ReplayFromUtf8(Parsed.header.setup);
-				Entry.Venue = ReplayFromUtf8(Parsed.header.venue);
-				Entry.ScoreWhite = Parsed.header.score_white;
-				Entry.ScoreBlack = Parsed.header.score_black;
-				Entry.Duration = Parsed.header.duration;
-				Entry.FormatVersion = Parsed.header.format_version;
+				const int64 PrefixLen = FMath::Min<int64>(TotalSize, static_cast<int64>(UwhReplay::kHeaderPrefixBytes));
+				std::string Prefix(static_cast<size_t>(PrefixLen), '\0');
+				Reader->Serialize(&Prefix[0], PrefixLen);
+				Reader->Close();
+
+				UwhReplay::ReplayHeader Hdr;
+				std::string Err;
+				if (UwhReplay::ParseReplayHeaderPrefix(Prefix, Hdr, Err))
+				{
+					Entry.bValid = true;
+					Entry.Name = ReplayFromUtf8(Hdr.name);
+					Entry.Date = ReplayFromUtf8(Hdr.date);
+					Entry.Mode = ReplayFromUtf8(Hdr.mode);
+					Entry.Setup = ReplayFromUtf8(Hdr.setup);
+					Entry.Venue = ReplayFromUtf8(Hdr.venue);
+					Entry.ScoreWhite = Hdr.score_white;
+					Entry.ScoreBlack = Hdr.score_black;
+					Entry.Duration = Hdr.duration;
+					Entry.FormatVersion = Hdr.format_version;
+					Entry.bTruncated = Hdr.truncated || (Hdr.dropped_rows > 0);
+					Entry.DroppedRows = Hdr.dropped_rows;
+				}
+				else if (Prefix.find("\"format_version\"") == std::string::npos && TotalSize <= 4 * 1024 * 1024)
+				{
+					// Legacy v0 sim-harness file without a leading header: fall back to full parse.
+					TArray<uint8> Bytes;
+					if (FFileHelper::LoadFileToArray(Bytes, *FullPath) && Bytes.Num() > 0)
+					{
+						std::string Text(reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num()));
+						UwhReplay::ReplayData Parsed;
+						if (UwhReplay::ParseReplayJson(Text, Parsed, Err))
+						{
+							Entry.bValid = true;
+							Entry.Name = ReplayFromUtf8(Parsed.header.name);
+							Entry.Date = ReplayFromUtf8(Parsed.header.date);
+							Entry.Mode = ReplayFromUtf8(Parsed.header.mode);
+							Entry.Setup = ReplayFromUtf8(Parsed.header.setup);
+							Entry.Venue = ReplayFromUtf8(Parsed.header.venue);
+							Entry.ScoreWhite = Parsed.header.score_white;
+							Entry.ScoreBlack = Parsed.header.score_black;
+							Entry.Duration = Parsed.header.duration;
+							Entry.FormatVersion = Parsed.header.format_version;
+							Entry.bTruncated = Parsed.header.truncated || (Parsed.header.dropped_rows > 0);
+							Entry.DroppedRows = Parsed.header.dropped_rows;
+						}
+						else
+						{
+							Entry.bValid = false;
+							Entry.Error = ReplayFromUtf8(Err);
+						}
+					}
+					else
+					{
+						Entry.bValid = false;
+						Entry.Error = TEXT("unreadable file");
+					}
+				}
+				else
+				{
+					Entry.bValid = false;
+					Entry.Error = ReplayFromUtf8(Err);
+				}
 			}
 			else
 			{
 				Entry.bValid = false;
-				Entry.Error = ReplayFromUtf8(Err);
+				Entry.Error = TEXT("empty file");
 			}
 		}
 		else
@@ -746,7 +1085,22 @@ TArray<FUwhReplayListEntry> UUwhReplaySubsystem::ListSavedReplays()
 			Entry.bValid = false;
 			Entry.Error = TEXT("unreadable file");
 		}
+		SeenFiles.Add(Name.ToLower());
 		Out.Add(MoveTemp(Entry));
+	}
+
+	// Surface any background save still being written so the list shows the just-finished match
+	// immediately without blocking the game thread.
+	{
+		FScopeLock Lock(&GReplaySaveMutex);
+		ReapFinishedSavesLocked();
+		for (const FInFlightReplaySave& Item : GInFlightReplaySaves)
+		{
+			if (!SeenFiles.Contains(Item.Filename.ToLower()))
+			{
+				Out.Add(Item.PendingEntry);
+			}
+		}
 	}
 
 	Out.Sort([](const FUwhReplayListEntry& A, const FUwhReplayListEntry& B)
@@ -811,6 +1165,9 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 		OutError = TEXT("invalid replay filename");
 		return false;
 	}
+
+	// Wait if the requested file is currently being written on a background thread.
+	WaitForPendingSave(FPaths::GetCleanFilename(FullPath));
 
 	// Load and validate BEFORE tearing down the active match so broken/cut/foreign files never
 	// disturb the player's current game.
@@ -1000,12 +1357,83 @@ ASnorkelerCharacter* UUwhReplaySubsystem::SpawnReplaySwimmer(
 		{
 			Swimmer->Handedness = ESnorkelerHandedness::Right;
 		}
+		if (Roster->has_suit_covers_torso)
+		{
+			Swimmer->SetSuitCoversTorso(Roster->suit_covers_torso);
+		}
+		if (Roster->has_build)
+		{
+			Swimmer->bHasReplayBuild = true;
+			Swimmer->ReplayBuild = static_cast<ESnkBuild>(FMath::Clamp(Roster->build, 0, 2));
+		}
+		if (Roster->has_face)
+		{
+			Swimmer->bHasReplayFace = true;
+			Swimmer->ReplayFace = Roster->face;
+		}
+		if (Roster->has_stubble)
+		{
+			Swimmer->bHasReplayStubble = true;
+			Swimmer->ReplayStubble = static_cast<float>(Roster->stubble);
+		}
 		if (Roster->has_cap && !Swimmer->bReferee)
 		{
 			Swimmer->CapTint = FLinearColor(
 				static_cast<float>(Roster->cap_r),
 				static_cast<float>(Roster->cap_g),
 				static_cast<float>(Roster->cap_b), 1.f);
+		}
+		if (Roster->has_skin)
+		{
+			Swimmer->bHasReplaySkin = true;
+			Swimmer->ReplaySkinColor = FLinearColor(
+				static_cast<float>(Roster->skin.r),
+				static_cast<float>(Roster->skin.g),
+				static_cast<float>(Roster->skin.b), 1.f);
+		}
+		if (Roster->has_hair)
+		{
+			Swimmer->bHasReplayHair = true;
+			Swimmer->ReplayHairColor = FLinearColor(
+				static_cast<float>(Roster->hair.r),
+				static_cast<float>(Roster->hair.g),
+				static_cast<float>(Roster->hair.b), 1.f);
+		}
+		if (Roster->has_eye)
+		{
+			Swimmer->bHasReplayEye = true;
+			Swimmer->ReplayEyeColor = FLinearColor(
+				static_cast<float>(Roster->eye.r),
+				static_cast<float>(Roster->eye.g),
+				static_cast<float>(Roster->eye.b), 1.f);
+		}
+		if (Roster->has_suit)
+		{
+			Swimmer->bHasReplaySuit = true;
+			Swimmer->ReplaySuitColor = FLinearColor(
+				static_cast<float>(Roster->suit.r),
+				static_cast<float>(Roster->suit.g),
+				static_cast<float>(Roster->suit.b), 1.f);
+		}
+		if (Roster->has_glove)
+		{
+			Swimmer->bHasReplayGlove = true;
+			Swimmer->ReplayGloveColor = FLinearColor(
+				static_cast<float>(Roster->glove.r),
+				static_cast<float>(Roster->glove.g),
+				static_cast<float>(Roster->glove.b), 1.f);
+		}
+		if (Roster->has_fin)
+		{
+			Swimmer->bHasReplayFin = true;
+			Swimmer->ReplayFinColor = FLinearColor(
+				static_cast<float>(Roster->fin.r),
+				static_cast<float>(Roster->fin.g),
+				static_cast<float>(Roster->fin.b), 1.f);
+		}
+		if (FMath::Abs(Roster->scale - 1.0) > 0.001)
+		{
+			Swimmer->SetActorScale3D(FVector(static_cast<float>(Roster->scale)));
 		}
 	}
 
@@ -1233,6 +1661,27 @@ double UUwhReplaySubsystem::GetPlaybackDuration() const
 {
 	return FMath::Max(0.0, GetPlaybackEndTime() - GetPlaybackStartTime());
 }
+
+ASnorkelerCharacter* UUwhReplaySubsystem::FindReplayActor(const FString& Name) const
+{
+	if (const TWeakObjectPtr<ASnorkelerCharacter>* Found = ReplayActors.Find(Name))
+	{
+		return Found->Get();
+	}
+	return nullptr;
+}
+
+#if !UE_BUILD_SHIPPING
+void UUwhReplaySubsystem::AppendTestSamples(UWorld* World, int32 Count, double StepSeconds)
+{
+	if (!bRecordingActive || !World || Count <= 0) { return; }
+	const double BaseT = GetRecordingElapsedTime();
+	for (int32 i = 1; i <= Count; ++i)
+	{
+		RecordSample(World, BaseT + i * StepSeconds);
+	}
+}
+#endif
 
 FString UUwhReplaySubsystem::GetReplayActorPositionTag(const ASnorkelerCharacter* Swimmer) const
 {

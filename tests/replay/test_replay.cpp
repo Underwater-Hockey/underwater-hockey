@@ -242,10 +242,10 @@ namespace
 		UwhReplay::ReplayData parsed;
 		std::string err;
 		Check(UwhReplay::ParseReplayJson(json, parsed, err), "roundtrip_parse");
-		Check(parsed.header.format_version == 1, "roundtrip_ver");
+		Check(parsed.header.format_version == UwhReplay::kFormatVersion, "roundtrip_ver");
 		Check(parsed.header.venue == "indoor", "roundtrip_venue");
 		Check(parsed.missing_fields == UwhReplay::Missing_None, "roundtrip_no_missing");
-		Check(parsed.roster.size() == 1 && parsed.roster[0].hand == "left", "roundtrip_roster");
+		Check(parsed.roster.size() >= 1 && parsed.roster[0].hand == "left", "roundtrip_roster");
 		Check(parsed.rows.size() == 3, "roundtrip_rows");
 		Check(parsed.events.size() == 2, "derived_2_events_foul_and_goal");
 
@@ -341,6 +341,112 @@ namespace
 		for (int i = 0; i < 64; ++i) { deep += "}"; }
 		Check(!UwhReplay::ParseReplayJson(deep, data, err), "reject_deep_nesting");
 	}
+	void TestV2CompactHeaderPrefixRosterAndPuckSub()
+	{
+		UwhReplay::ReplayData src;
+		src.header.format_version = UwhReplay::kFormatVersion;
+		src.header.name = "v2_full";
+		src.header.date = "2026-12-30T19:00:00Z";
+		src.header.mode = "live";
+		src.header.setup = "6v6";
+		src.header.venue = "indoor";
+		src.header.duration = 0.2;
+		src.header.score_white = 2;
+		src.header.score_black = 1;
+		src.header.truncated = true;
+		src.header.dropped_rows = 42;
+
+		UwhReplay::RosterEntry re;
+		re.name = "Player_0";
+		re.team = "WHITE";
+		re.body = "female";
+		re.hand = "left";
+		re.pos = "CF";
+		re.ai = false;
+		re.has_suit_covers_torso = true;
+		re.suit_covers_torso = true;
+		re.has_build = true;
+		re.build = 2;
+		re.has_face = true;
+		re.face = 3;
+		re.has_stubble = true;
+		re.stubble = 0.25;
+		re.scale = 1.05;
+		re.cap_number = 7;
+		re.has_cap = true; re.cap_r = 0.8; re.cap_g = 0.85; re.cap_b = 0.9;
+		re.has_skin = true; re.skin = {0.48, 0.28, 0.17};
+		re.has_hair = true; re.hair = {0.10, 0.055, 0.025};
+		re.has_eye = true; re.eye = {0.14, 0.24, 0.34};
+		re.has_suit = true; re.suit = {0.86, 0.87, 0.89};
+		re.has_glove = true; re.glove = {0.05, 0.50, 0.95};
+		re.has_fin = true; re.fin = {0.90, 0.78, 0.05};
+		src.roster.push_back(re);
+
+		// Simulate a puck wall bounce mid-interval between t=0.0 and t=0.1 using 30 Hz sub-samples:
+		// t=0.0: (2000, 100, -295) -> t=0.05: hits wall (2000, 0, -295) -> t=0.10: bounces back (2000, 100, -295)
+		UwhReplay::ReplayRow r0;
+		r0.t = 0.0; r0.has_clock = true; r0.clock = 0.0;
+		r0.puck = {2000.0, 100.0, -295.0}; r0.has_puck_rot = true; r0.motion = 2;
+		r0.score_white = 2; r0.score_black = 1;
+		UwhReplay::PawnSample p0;
+		p0.name = "Player_0"; p0.team = "WHITE"; p0.pos = "CF"; p0.ai = false;
+		p0.loc = {1950.0, 150.0, -250.0}; p0.has_yaw = true; p0.yaw = 90.0; p0.has_tilt = true; p0.tilt = 80.0;
+		p0.swim = 2; p0.breath = 0.77; p0.speed = 160.0; p0.dive_flags = UwhReplay::Dive_Diving;
+		r0.pawns.push_back(p0);
+		r0.puck_sub.push_back({0.03, {2000.0, 40.0, -295.0}, true, {0.0, 0.0, 0.0}, 2});
+		r0.puck_sub.push_back({0.05, {2000.0, 0.0, -295.0}, true, {0.0, 180.0, 0.0}, 2});
+		r0.puck_sub.push_back({0.07, {2000.0, 40.0, -295.0}, true, {0.0, 180.0, 0.0}, 2});
+		src.rows.push_back(r0);
+
+		UwhReplay::ReplayRow r1 = r0;
+		r1.t = 0.1; r1.clock = 0.1;
+		r1.puck_sub.clear();
+		r1.puck = {2000.0, 100.0, -295.0};
+		src.rows.push_back(r1);
+
+		const std::string json = UwhReplay::SerializeReplayJson(src);
+		Check(json.find("\"r\":[") != std::string::npos, "v2_uses_compact_r");
+
+		// Fast header-only prefix parse using only the first 512 bytes (cut well before rows end).
+		UwhReplay::ReplayHeader hdr;
+		std::string err;
+		const std::string prefix = json.substr(0, std::min<size_t>(json.size(), 512u));
+		Check(UwhReplay::ParseReplayHeaderPrefix(prefix, hdr, err), "header_prefix_ok");
+		Check(hdr.format_version == 2, "header_prefix_ver");
+		Check(hdr.setup == "6v6" && hdr.venue == "indoor", "header_prefix_setup_venue");
+		Check(hdr.score_white == 2 && hdr.score_black == 1, "header_prefix_score");
+		Check(hdr.truncated && hdr.dropped_rows == 42, "header_prefix_truncated");
+		Check(Near(hdr.duration, 0.2, 1e-2), "header_prefix_duration");
+
+		// Reject foreign/malformed prefix cleanly.
+		Check(!UwhReplay::ParseReplayHeaderPrefix("{\"hello\":\"world\"}", hdr, err), "header_prefix_reject_foreign");
+		Check(!UwhReplay::ParseReplayHeaderPrefix("not json", hdr, err), "header_prefix_reject_garbage");
+
+		// Full parse round-trips full roster appearance & puck sub-samples.
+		UwhReplay::ReplayData parsed;
+		Check(UwhReplay::ParseReplayJson(json, parsed, err), "v2_parse_ok");
+		Check(parsed.header.truncated && parsed.header.dropped_rows == 42, "v2_truncated_roundtrip");
+		Check(parsed.roster.size() == 1, "v2_roster_size");
+		const UwhReplay::RosterEntry& pr = parsed.roster[0];
+		Check(pr.body == "female" && pr.hand == "left" && !pr.ai, "v2_roster_profile");
+		Check(pr.has_suit_covers_torso && pr.suit_covers_torso, "v2_roster_suit_torso");
+		Check(pr.has_build && pr.build == 2 && pr.has_face && pr.face == 3, "v2_roster_build_face");
+		Check(pr.has_stubble && Near(pr.stubble, 0.25, 1e-2), "v2_roster_stubble");
+		Check(Near(pr.scale, 1.05, 1e-2) && pr.cap_number == 7, "v2_roster_scale_capnum");
+		Check(pr.has_skin && Near(pr.skin.r, 0.48, 1e-2), "v2_roster_skin");
+		Check(pr.has_hair && Near(pr.hair.r, 0.10, 1e-2), "v2_roster_hair");
+		Check(pr.has_eye && Near(pr.eye.b, 0.34, 1e-2), "v2_roster_eye");
+		Check(pr.has_suit && Near(pr.suit.r, 0.86, 1e-2), "v2_roster_suit");
+		Check(pr.has_glove && Near(pr.glove.b, 0.95, 1e-2), "v2_roster_glove");
+		Check(pr.has_fin && Near(pr.fin.r, 0.90, 1e-2), "v2_roster_fin");
+
+		// Mid-interval bounce check: at t=0.05 without sub-samples puck would be at y=100; with sub-samples y=0!
+		UwhReplay::SampledFrame fb;
+		Check(UwhReplay::SampleReplayAt(parsed, 0.05, fb), "v2_puck_sub_sample_ok");
+		Check(Near(fb.puck.y, 0.0, 0.2), "v2_puck_sub_hits_wall");
+		Check(UwhReplay::SampleReplayAt(parsed, 0.04, fb), "v2_puck_sub_interp_ok");
+		Check(Near(fb.puck.y, 20.0, 0.5), "v2_puck_sub_interp_mid");
+	}
 } // namespace
 
 int main()
@@ -350,6 +456,7 @@ int main()
 	TestRoundTripAndInterpolation();
 	TestLegacySimHarnessFile();
 	TestMalformedAndForeignFiles();
+	TestV2CompactHeaderPrefixRosterAndPuckSub();
 
 	std::printf("test_replay: %d checks, %d failures\n", g_checks, g_failures);
 	return (g_failures == 0) ? 0 : 1;

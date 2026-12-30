@@ -214,6 +214,7 @@ void ASnorkelerHUD::DrawHUD()
 		{
 			MutPC->ReplayScrubRect = FBox2D(ForceInit);
 			MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
+			MutPC->ReplayLeaveBtnRect = FBox2D(ForceInit);
 		}
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
 		return;
@@ -2023,6 +2024,7 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 	{
 		PC->ReplayScrubRect = FBox2D(ForceInit);
 		PC->ReplayEventBtnRect = FBox2D(ForceInit);
+		PC->ReplayLeaveBtnRect = FBox2D(ForceInit);
 	}
 	if (!Canvas || !InFont) { return; }
 	UWorld* World = GetWorld();
@@ -2034,10 +2036,22 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 
 	const float TopY = SafeAreaTop + Pt(8.f);
 	const float CentreX = Canvas->ClipX * 0.5f;
-	const float BannerW = FMath::Min(Canvas->ClipX - SafeAreaLeft - SafeAreaRight - Pt(140.f), Pt(560.f));
+	const float LeaveW = Pt(88.f);
+	const float LeaveH = Pt(44.f);
+	const float LeaveX = Canvas->ClipX - SafeAreaRight - Pt(8.f) - LeaveW;
+	const float SideClear = LeaveW + Pt(20.f);
+	const float BannerW = FMath::Max(Pt(180.f), FMath::Min(Canvas->ClipX - SafeAreaLeft - SafeAreaRight - 2.f * SideClear, Pt(540.f)));
 	const float BannerH = Pt(46.f);
 	const float BannerX = CentreX - BannerW * 0.5f;
 	DrawRect(FLinearColor(0.03f, 0.09f, 0.14f, 0.78f), BannerX, TopY, BannerW, BannerH);
+
+	DrawRect(FLinearColor(0.36f, 0.12f, 0.12f, 0.88f), LeaveX, TopY, LeaveW, LeaveH);
+	DrawUiText(FitUiText(SnkText(ESnorkelerText::MenuBack), 12.f, true, LeaveW - Pt(10.f)),
+		LeaveX + LeaveW * 0.5f, TopY + LeaveH * 0.5f, 12.f, true, UiTextColor, 0.5f, 0.5f, true);
+	if (PC)
+	{
+		PC->ReplayLeaveBtnRect = FBox2D(FVector2D(LeaveX, TopY), FVector2D(LeaveX + LeaveW, TopY + LeaveH));
+	}
 
 	const FString SetupTitle = !Data.header.setup.empty()
 		? FString(UTF8_TO_TCHAR(Data.header.setup.c_str())).ToUpper()
@@ -2081,10 +2095,22 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 			FLinearColor(1.f, 0.90f, 0.65f, 1.f), 0.5f, 0.5f, true);
 	}
 
-	const bool bHasTouchRow = PC && PC->GetTouchState().bCoachControls;
+	const bool bHasTouchRow = PC && PC->GetTouchState().bEnabled && PC->GetTouchState().bCoachControls;
 	const float BarH = Pt(44.f);
-	const float BottomPad = bHasTouchRow ? Pt(76.f) : Pt(26.f);
-	const float BarBottom = Canvas->ClipY - SafeAreaBottom - BottomPad;
+	float BarBottom = Canvas->ClipY - SafeAreaBottom - Pt(26.f);
+	if (bHasTouchRow)
+	{
+		const FSnorkelerTouchState& TS = PC->GetTouchState();
+		const int32 PlayIdx = static_cast<int32>(ESnorkelerTouchButton::CoachPlay);
+		if (TS.Buttons.IsValidIndex(PlayIdx) && TS.Buttons[PlayIdx].Radius > 0.f)
+		{
+			BarBottom = static_cast<float>(TS.Buttons[PlayIdx].Centre.Y) - TS.Buttons[PlayIdx].Radius - Pt(12.f);
+		}
+		else
+		{
+			BarBottom = Canvas->ClipY - SafeAreaBottom - Pt(84.f);
+		}
+	}
 	const float BarTop = BarBottom - BarH;
 	const float AreaLeft = SafeAreaLeft + Pt(16.f);
 	const float AreaRight = Canvas->ClipX - SafeAreaRight - Pt(16.f);

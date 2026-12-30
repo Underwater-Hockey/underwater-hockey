@@ -13,17 +13,23 @@
 
 namespace UwhReplay
 {
-	inline constexpr int32_t kFormatVersion = 1;
+	inline constexpr int32_t kFormatVersion = 2;
 	inline constexpr double kDefaultSampleHz = 10.0;
+	inline constexpr double kPuckSubSampleHz = 30.0;
 	inline constexpr double kTeleportThresholdCm = 350.0;
 	inline constexpr double kMaxInterpStepSeconds = 1.0;
 
 	// Bounded memory & disk retention limits (docs/replays.md).
-	inline constexpr size_t kMaxRecordedRowsPc = 6000;      // 10 min at 10 Hz
-	inline constexpr size_t kMaxRecordedRowsMobile = 3000;  // 5 min at 10 Hz
+	// A full CMAS championship match is 2 x 15 min = 30 min (+ 3 min halftime + 2 x 5 min overtime = 43 min).
+	// Compact in-memory recording rows (~520 B/row for 6v6 + 3 refs) fit:
+	//   - PC:     27,000 rows = 45 min at 10 Hz (~14 MB RAM)
+	//   - Mobile: 18,000 rows = 30 min at 10 Hz (~9.4 MB RAM, under 12 MB mobile budget)
+	inline constexpr size_t kMaxRecordedRowsPc = 27000;      // 45 min at 10 Hz
+	inline constexpr size_t kMaxRecordedRowsMobile = 18000;  // 30 min at 10 Hz
 	inline constexpr size_t kMaxSavedReplaysPc = 10;
 	inline constexpr size_t kMaxSavedReplaysMobile = 5;
 	inline constexpr size_t kMaxJsonBytes = 64u * 1024u * 1024u;
+	inline constexpr size_t kHeaderPrefixBytes = 4096u;
 	inline constexpr int kMaxJsonDepth = 32;
 	inline constexpr const char* kOwnedFilePrefix = "uwh_replay_";
 
@@ -70,6 +76,13 @@ namespace UwhReplay
 		double roll = 0.0;
 	};
 
+	struct Color3
+	{
+		double r = 0.0;
+		double g = 0.0;
+		double b = 0.0;
+	};
+
 	struct RosterEntry
 	{
 		std::string name;
@@ -78,10 +91,41 @@ namespace UwhReplay
 		std::string hand;   // "right" | "left" | ""
 		std::string pos;
 		bool ai = true;
+		bool suit_covers_torso = false;
+		bool has_suit_covers_torso = false;
+		int32_t build = 0;  // 0=Athletic, 1=Lean, 2=Stocky
+		bool has_build = false;
+		int32_t face = 0;   // 0..3
+		bool has_face = false;
+		double stubble = 0.0;
+		bool has_stubble = false;
+		double scale = 1.0;
+		int32_t cap_number = -1;
 		bool has_cap = false;
 		double cap_r = 0.88;
 		double cap_g = 0.88;
 		double cap_b = 0.90;
+		bool has_skin = false;
+		Color3 skin;
+		bool has_hair = false;
+		Color3 hair;
+		bool has_eye = false;
+		Color3 eye;
+		bool has_suit = false;
+		Color3 suit;
+		bool has_glove = false;
+		Color3 glove;
+		bool has_fin = false;
+		Color3 fin;
+	};
+
+	struct PuckSubSample
+	{
+		double t = 0.0;
+		Vec3 loc;
+		bool has_rot = false;
+		Rot3 rot;
+		int32_t motion = 0;
 	};
 
 	struct PawnSample
@@ -127,6 +171,7 @@ namespace UwhReplay
 		std::string play_phase_white;
 		std::string play_phase_black;
 		std::vector<PawnSample> pawns;
+		std::vector<PuckSubSample> puck_sub;
 	};
 
 	struct ReplayEvent
@@ -151,6 +196,8 @@ namespace UwhReplay
 		int32_t score_black = 0;
 		double duration = 0.0;
 		double sample_hz = kDefaultSampleHz;
+		bool truncated = false;
+		int32_t dropped_rows = 0;
 	};
 
 	struct ReplayData
@@ -232,7 +279,14 @@ namespace UwhReplay
 
 	// ---- Parse / Validate / Serialize -----------------------------------------------------------
 	bool ParseReplayJson(const std::string& json_text, ReplayData& out, std::string& out_error);
+	/** Fast header-only parse from the first kHeaderPrefixBytes of a v1/v2 replay file.
+	    Stops at the first large array ("roster", "events", "rows", "r") without needing the rest
+	    of the file. Returns false on malformed/foreign files or legacy v0 files without a leading
+	    format_version header. */
+	bool ParseReplayHeaderPrefix(const std::string& prefix_text, ReplayHeader& out_header, std::string& out_error);
 	bool ValidateReplay(const ReplayData& data, std::string& out_error);
+	/** Serializes ReplayData in compact format_version 2 JSON (header first, full roster, compact
+	    array rows "r", optional 30 Hz puck sub-samples). */
 	std::string SerializeReplayJson(const ReplayData& data);
 
 	// ---- Events & Playback Interpolation --------------------------------------------------------

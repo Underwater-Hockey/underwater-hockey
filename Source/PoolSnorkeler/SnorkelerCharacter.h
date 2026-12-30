@@ -97,9 +97,37 @@ public:
 	bool bReplayHasTilt = false;
 	float ReplayTilt = 0.f;
 	uint32 ReplayAnimFlagsPrev = 0u;
+	bool bHasReplaySkin = false;
+	FLinearColor ReplaySkinColor = FLinearColor(0.70f, 0.46f, 0.34f);
+	bool bHasReplayHair = false;
+	FLinearColor ReplayHairColor = FLinearColor(0.030f, 0.018f, 0.011f);
+	bool bHasReplayEye = false;
+	FLinearColor ReplayEyeColor = FLinearColor(0.10f, 0.045f, 0.018f);
+	bool bHasReplaySuit = false;
+	FLinearColor ReplaySuitColor = FLinearColor(0.86f, 0.87f, 0.89f);
+	bool bHasReplayGlove = false;
+	FLinearColor ReplayGloveColor = FLinearColor(0.05f, 0.50f, 0.95f);
+	bool bHasReplayFin = false;
+	FLinearColor ReplayFinColor = FLinearColor(0.90f, 0.78f, 0.05f);
+	bool bHasReplayBuild = false;
+	ESnkBuild ReplayBuild = ESnkBuild::Athletic;
+	bool bHasReplayFace = false;
+	int32 ReplayFace = 0;
+	bool bHasReplayStubble = false;
+	float ReplayStubble = 0.f;
 
 	virtual FVector GetVelocity() const override;
 	float GetCurrentTilt() const { return CurrentTilt; }
+	FLinearColor GetResolvedSkinColor() const { return ResolveSkinColor(); }
+	ESnkBuild GetResolvedBuild() const { return ResolveBuild(); }
+	int32 GetResolvedFace() const { return ResolveFace(); }
+	float GetResolvedStubble() const { return ResolveStubble(); }
+	void GetResolvedFaceColors(FLinearColor& OutHair, FLinearColor& OutEyes) const { ResolveFaceColors(OutHair, OutEyes); }
+	FLinearColor GetResolvedSuitColor() const;
+	FLinearColor GetResolvedGloveColor() const;
+	FLinearColor GetResolvedFinColor() const;
+	bool GetSuitCoversTorso() const { return bSuitCoversTorso; }
+	void SetSuitCoversTorso(bool bOn) { bSuitCoversTorso = bOn; }
 	uint32 GetReplayDiveFlags() const;
 	uint32 GetReplayAnimFlags() const;
 	float GetReplayStickReachWeight() const;

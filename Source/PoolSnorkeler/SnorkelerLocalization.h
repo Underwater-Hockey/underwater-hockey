@@ -206,6 +206,7 @@ enum class ESnorkelerText : uint16
 	ReplaysDeleteConfirm,
 	ReplaysLoadFailed,
 	ReplaysInvalidFile,
+	ReplaysTruncated,
 	ReplaysLastMatch,
 	HudReplayKeyHints,
 	HudReplayNextEvent,

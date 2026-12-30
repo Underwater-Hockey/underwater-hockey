@@ -1956,6 +1956,12 @@ bool ASnorkelerPlayerController::TryHandleReplayTimelineInput(const FVector2D& P
 		bDraggingReplayTimeline = false;
 		return false;
 	}
+	if (bIsPress && ReplayLeaveBtnRect.bIsValid && ReplayLeaveBtnRect.IsInside(Pos))
+	{
+		LeaveCoachMode();
+		OpenMenu();
+		return true;
+	}
 	if (bIsPress && ReplayEventBtnRect.bIsValid && ReplayEventBtnRect.IsInside(Pos))
 	{
 		Replay->JumpToEvent(+1);
@@ -2572,6 +2578,478 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 		return;
 	}
 
+	if (Options.Contains(TEXT("fullmatch")))
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+			if (!PC || !World || !GM || !Replay) { return false; }
+
+			Replay->SetRecordingEnabled(true);
+			PC->bMenuRequested = false;
+			GM->StartSetup(EUwhGameSetup::SixVSix);
+			GM->OnBuzzer();
+			PC->UpdateMenuState();
+
+			Replay->AppendTestSamples(World, 19799, 0.1);
+			const FUwhReplayRecordStats Stats33 = Replay->GetRecordingStats();
+			FString FullFile;
+			const double TSave0 = FPlatformTime::Seconds();
+			const bool bSaved = Replay->StopAndSaveRecording(&FullFile, FString(), false);
+			const double SaveGameThreadMs = (FPlatformTime::Seconds() - TSave0) * 1000.0;
+			Replay->FlushPendingSaves();
+			const double TotalSaveWaitMs = (FPlatformTime::Seconds() - TSave0) * 1000.0;
+
+			const FString Dir = UUwhReplaySubsystem::GetReplaysDirectory();
+			const FString FullPath = FPaths::Combine(Dir, FullFile);
+			const int64 FileBytes = IFileManager::Get().FileSize(*FullPath);
+
+			TArray<FString> TempCopies;
+			for (int32 i = 1; i <= 9; ++i)
+			{
+				const FString CopyName = FString::Printf(TEXT("uwh_replay_20260101_0000%02d_full33m.json"), i);
+				const FString CopyPath = FPaths::Combine(Dir, CopyName);
+				if (IFileManager::Get().Copy(*CopyPath, *FullPath) == COPY_OK)
+				{
+					TempCopies.Add(CopyName);
+				}
+			}
+
+			double ListMaxMs = 0.0, ListSumMs = 0.0;
+			int32 ListedValid = 0;
+			for (int32 Run = 0; Run < 5; ++Run)
+			{
+				const double TL0 = FPlatformTime::Seconds();
+				const TArray<FUwhReplayListEntry> Listed = UUwhReplaySubsystem::ListSavedReplays();
+				const double DtMs = (FPlatformTime::Seconds() - TL0) * 1000.0;
+				ListSumMs += DtMs;
+				if (DtMs > ListMaxMs) { ListMaxMs = DtMs; }
+				ListedValid = 0;
+				for (const FUwhReplayListEntry& E : Listed) { if (E.bValid) { ++ListedValid; } }
+			}
+			const double ListAvgMs = ListSumMs / 5.0;
+
+			Replay->StartRecording(TEXT("match"), TEXT("6v6"));
+			Replay->AppendTestSamples(World, 30050, 0.1);
+			FString TruncFile;
+			Replay->StopAndSaveRecording(&TruncFile, FString(), true);
+			bool bSawTruncated = false;
+			int32 SawDropped = 0;
+			for (const FUwhReplayListEntry& E : UUwhReplaySubsystem::ListSavedReplays())
+			{
+				if (E.Filename.Equals(TruncFile, ESearchCase::IgnoreCase))
+				{
+					bSawTruncated = E.bTruncated;
+					SawDropped = E.DroppedRows;
+					break;
+				}
+			}
+
+			FString DelErr;
+			UUwhReplaySubsystem::DeleteSavedReplay(FullFile, DelErr);
+			UUwhReplaySubsystem::DeleteSavedReplay(TruncFile, DelErr);
+			for (const FString& C : TempCopies) { UUwhReplaySubsystem::DeleteSavedReplay(C, DelErr); }
+
+			const bool bPass = bSaved && FileBytes > 0 && SaveGameThreadMs < 50.0 && ListMaxMs < 50.0 && bSawTruncated && SawDropped > 0;
+			UE_LOG(LogSnorkeler, Log, TEXT("[ReplayFullMatch] rows=19800 mem_mb=%.2f file_mb=%.2f save_gt_ms=%.2f save_bg_total_ms=%.2f list_10files_avg_ms=%.2f list_10files_max_ms=%.2f listed_valid=%d trunc_flag=%d dropped=%d PASS=%d"),
+				static_cast<double>(Stats33.EstimatedMemoryBytes) / (1024.0 * 1024.0),
+				static_cast<double>(FileBytes) / (1024.0 * 1024.0),
+				SaveGameThreadMs, TotalSaveWaitMs, ListAvgMs, ListMaxMs, ListedValid,
+				bSawTruncated ? 1 : 0, SawDropped, bPass ? 1 : 0);
+
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}));
+		return;
+	}
+
+	if (Options.Contains(TEXT("fidelity")))
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		struct FLivePawnSnap { FString Name; FVector Loc; float Yaw = 0.f; };
+		struct FLiveFrameSnap { double T = 0.0; FVector PuckLoc; TArray<FLivePawnSnap> Pawns; };
+		struct FFidelityState
+		{
+			int32 Stage = 0;
+			double StartWorld = 0.0;
+			FString SavedFile;
+			TArray<FLiveFrameSnap> Frames;
+			int32 DiveFrames = 0;
+			int32 FastPuckFrames = 0;
+		};
+		TSharedRef<FFidelityState> FState = MakeShared<FFidelityState>();
+
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, FState, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+			if (!PC || !World || !GM || !Replay) { return false; }
+
+			if (FState->Stage == 0)
+			{
+				Replay->SetRecordingEnabled(true);
+				PC->bMenuRequested = false;
+				GM->StartSetup(EUwhGameSetup::SixVSix);
+				GM->OnBuzzer();
+				PC->UpdateMenuState();
+				FState->StartWorld = World->GetTimeSeconds();
+				FState->Stage = 1;
+				return true;
+			}
+			if (FState->Stage == 1)
+			{
+				const double RecT = Replay->GetRecordingElapsedTime();
+				FLiveFrameSnap Snap;
+				Snap.T = RecT;
+				for (TActorIterator<APuckActor> It(World); It; ++It)
+				{
+					Snap.PuckLoc = It->GetActorLocation();
+					const EPuckMotion M = It->GetMotionState();
+					if (M == EPuckMotion::Sliding || M == EPuckMotion::Flying) { ++FState->FastPuckFrames; }
+					break;
+				}
+				for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+				{
+					if (!IsValid(*It) || It->bSpectator || !It->GetBreath()) { continue; }
+					FLivePawnSnap PS;
+					PS.Name = It->Skills.Name.IsEmpty() ? It->GetName() : It->Skills.Name;
+					PS.Loc = It->GetActorLocation();
+					PS.Yaw = FRotator::NormalizeAxis(It->GetActorRotation().Yaw);
+					if (It->GetReplayDiveFlags() != 0u) { ++FState->DiveFrames; }
+					Snap.Pawns.Add(MoveTemp(PS));
+				}
+				if (FState->Frames.Num() == 0 || RecT > FState->Frames.Last().T + 1e-5)
+				{
+					FState->Frames.Add(MoveTemp(Snap));
+				}
+				if (RecT < 20.0 || (FState->FastPuckFrames == 0 && RecT < 45.0)) { return true; }
+
+				Replay->StopAndSaveRecording(&FState->SavedFile, FString(), true);
+				FString Err;
+				if (!PC->StartReplayPlayback(FState->SavedFile, false, Err))
+				{
+					UE_LOG(LogSnorkeler, Error, TEXT("[ReplayFidelity] playback failed: %s"), *Err);
+					if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+					return false;
+				}
+				Replay->SetPlaybackPaused(true);
+
+				TArray<double> SwimPosErrs, SwimYawErrs, PuckPosErrs;
+				SwimPosErrs.Reserve(FState->Frames.Num() * 15);
+				SwimYawErrs.Reserve(FState->Frames.Num() * 15);
+				PuckPosErrs.Reserve(FState->Frames.Num());
+
+				const double StartT = Replay->GetPlaybackStartTime();
+				const double EndT = Replay->GetPlaybackEndTime();
+				for (const FLiveFrameSnap& F : FState->Frames)
+				{
+					if (F.T < StartT || F.T > EndT) { continue; }
+					Replay->SeekPlayback(F.T);
+					for (TActorIterator<APuckActor> It(World); It; ++It)
+					{
+						PuckPosErrs.Add(FVector::Dist(F.PuckLoc, It->GetActorLocation()));
+						break;
+					}
+					for (const FLivePawnSnap& PS : F.Pawns)
+					{
+						if (const ASnorkelerCharacter* Act = Replay->FindReplayActor(PS.Name))
+						{
+							SwimPosErrs.Add(FVector::Dist(PS.Loc, Act->GetActorLocation()));
+							const float DYaw = FMath::Abs(FRotator::NormalizeAxis(PS.Yaw - Act->GetActorRotation().Yaw));
+							SwimYawErrs.Add(static_cast<double>(DYaw));
+						}
+					}
+				}
+
+				auto Pct = [](TArray<double>& Arr, double P) -> double
+				{
+					if (Arr.Num() == 0) { return 0.0; }
+					Arr.Sort();
+					const int32 Idx = FMath::Clamp(FMath::FloorToInt(P * (Arr.Num() - 1)), 0, Arr.Num() - 1);
+					return Arr[Idx];
+				};
+				const double SwimPosMed = Pct(SwimPosErrs, 0.50), SwimPosP95 = Pct(SwimPosErrs, 0.95), SwimPosMax = Pct(SwimPosErrs, 1.0);
+				const double SwimYawMed = Pct(SwimYawErrs, 0.50), SwimYawP95 = Pct(SwimYawErrs, 0.95), SwimYawMax = Pct(SwimYawErrs, 1.0);
+				const double PuckPosMed = Pct(PuckPosErrs, 0.50), PuckPosP95 = Pct(PuckPosErrs, 0.95), PuckPosMax = Pct(PuckPosErrs, 1.0);
+
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayFidelity] frames=%d dive_frames=%d fast_puck_frames=%d | swimmer_pos_cm(med=%.2f p95=%.2f max=%.2f) | swimmer_yaw_deg(med=%.2f p95=%.2f max=%.2f) | puck_pos_cm(med=%.2f p95=%.2f max=%.2f)"),
+					FState->Frames.Num(), FState->DiveFrames, FState->FastPuckFrames,
+					SwimPosMed, SwimPosP95, SwimPosMax,
+					SwimYawMed, SwimYawP95, SwimYawMax,
+					PuckPosMed, PuckPosP95, PuckPosMax);
+
+				PC->EndGameNow();
+				FString DelErr;
+				UUwhReplaySubsystem::DeleteSavedReplay(FState->SavedFile, DelErr);
+				if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+				return false;
+			}
+			return false;
+		}));
+		return;
+	}
+
+	if (Options.Contains(TEXT("appearance")))
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		struct FAppSnap
+		{
+			FString Name;
+			bool bRef = false;
+			bool bHuman = false;
+			ESnorkelerBodyType Body = ESnorkelerBodyType::Male;
+			ESnorkelerHandedness Hand = ESnorkelerHandedness::Right;
+			bool bTorso = false;
+			int32 Build = 0;
+			int32 Face = 0;
+			float Stubble = 0.f;
+			float Scale = 1.f;
+			FLinearColor Cap, Skin, Hair, Eye, Suit, Glove, Fin;
+		};
+		struct FAppState
+		{
+			int32 Stage = 0;
+			double WaitUntil = 0.0;
+			ESnorkelerBodyType OrigBody = ESnorkelerBodyType::Male;
+			ESnorkelerHandedness OrigHand = ESnorkelerHandedness::Right;
+			TArray<FAppSnap> LiveSnaps;
+			FString SavedFile;
+		};
+		TSharedRef<FAppState> AState = MakeShared<FAppState>();
+
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, AState, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+			if (!PC || !World || !GM || !Replay) { return false; }
+			const double Now = FPlatformTime::Seconds();
+
+			if (AState->Stage == 0)
+			{
+				AState->OrigBody = USnorkelerPlayerProfile::GetBodyType();
+				AState->OrigHand = USnorkelerPlayerProfile::GetHandedness();
+				USnorkelerPlayerProfile::SetBodyType(World, ESnorkelerBodyType::Female);
+				USnorkelerPlayerProfile::SetHandedness(World, ESnorkelerHandedness::Left);
+
+				Replay->SetRecordingEnabled(true);
+				PC->bMenuRequested = false;
+				GM->StartSetup(EUwhGameSetup::SixVSix);
+				GM->OnBuzzer();
+				PC->UpdateMenuState();
+				AState->WaitUntil = Now + 1.5;
+				AState->Stage = 1;
+				return true;
+			}
+			if (AState->Stage == 1)
+			{
+				if (Now < AState->WaitUntil) { return true; }
+				for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+				{
+					if (!IsValid(*It) || It->bSpectator || !It->GetBreath()) { continue; }
+					FAppSnap S;
+					S.Name = It->Skills.Name.IsEmpty() ? It->GetName() : It->Skills.Name;
+					S.bRef = It->bReferee;
+					S.bHuman = (!It->bAiPawn && !It->bReferee);
+					S.Body = It->GetBodyType();
+					S.Hand = It->GetHandedness();
+					S.bTorso = It->GetSuitCoversTorso();
+					S.Build = static_cast<int32>(It->GetResolvedBuild());
+					S.Face = It->GetResolvedFace();
+					S.Stubble = It->GetResolvedStubble();
+					S.Scale = static_cast<float>(It->GetActorScale3D().X);
+					S.Cap = It->CapTint;
+					S.Skin = It->GetResolvedSkinColor();
+					It->GetResolvedFaceColors(S.Hair, S.Eye);
+					S.Suit = It->GetResolvedSuitColor();
+					S.Glove = It->GetResolvedGloveColor();
+					S.Fin = It->GetResolvedFinColor();
+					AState->LiveSnaps.Add(MoveTemp(S));
+				}
+
+				Replay->StopAndSaveRecording(&AState->SavedFile, FString(), true);
+
+				USnorkelerPlayerProfile::SetBodyType(World, ESnorkelerBodyType::Male);
+				USnorkelerPlayerProfile::SetHandedness(World, ESnorkelerHandedness::Right);
+
+				FString Err;
+				if (!PC->StartReplayPlayback(AState->SavedFile, false, Err))
+				{
+					UE_LOG(LogSnorkeler, Error, TEXT("[ReplayAppearance] playback failed: %s"), *Err);
+					USnorkelerPlayerProfile::SetBodyType(World, AState->OrigBody);
+					USnorkelerPlayerProfile::SetHandedness(World, AState->OrigHand);
+					if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+					return false;
+				}
+				Replay->SetPlaybackPaused(true);
+				AState->WaitUntil = Now + 0.2;
+				AState->Stage = 2;
+				return true;
+			}
+			if (AState->Stage == 2)
+			{
+				if (Now < AState->WaitUntil) { return true; }
+				auto NearCol = [](const FLinearColor& A, const FLinearColor& B)
+				{
+					return FMath::Abs(A.R - B.R) < 0.015f && FMath::Abs(A.G - B.G) < 0.015f && FMath::Abs(A.B - B.B) < 0.015f;
+				};
+				int32 ActorsChecked = 0, PropsChecked = 0, Mismatches = 0, HumanChecked = 0, RefChecked = 0;
+				for (const FAppSnap& S : AState->LiveSnaps)
+				{
+					const ASnorkelerCharacter* Act = Replay->FindReplayActor(S.Name);
+					if (!Act)
+					{
+						UE_LOG(LogSnorkeler, Error, TEXT("[ReplayAppearance] MISSING actor %s"), *S.Name);
+						++Mismatches;
+						continue;
+					}
+					++ActorsChecked;
+					if (S.bHuman) { ++HumanChecked; }
+					if (S.bRef) { ++RefChecked; }
+
+					FLinearColor RHair, REye;
+					Act->GetResolvedFaceColors(RHair, REye);
+					auto CheckProp = [&](const TCHAR* Field, bool bOk)
+					{
+						++PropsChecked;
+						if (!bOk)
+						{
+							++Mismatches;
+							UE_LOG(LogSnorkeler, Error, TEXT("[ReplayAppearance] MISMATCH %s.%s"), *S.Name, Field);
+						}
+					};
+					CheckProp(TEXT("body"), Act->GetBodyType() == S.Body);
+					CheckProp(TEXT("hand"), Act->GetHandedness() == S.Hand);
+					CheckProp(TEXT("suit_covers_torso"), Act->GetSuitCoversTorso() == S.bTorso);
+					CheckProp(TEXT("build"), static_cast<int32>(Act->GetResolvedBuild()) == S.Build);
+					CheckProp(TEXT("face"), Act->GetResolvedFace() == S.Face);
+					CheckProp(TEXT("stubble"), FMath::Abs(Act->GetResolvedStubble() - S.Stubble) < 0.02f);
+					CheckProp(TEXT("scale"), FMath::Abs(static_cast<float>(Act->GetActorScale3D().X) - S.Scale) < 0.01f);
+					if (!S.bRef) { CheckProp(TEXT("cap"), NearCol(Act->CapTint, S.Cap)); }
+					CheckProp(TEXT("skin"), NearCol(Act->GetResolvedSkinColor(), S.Skin));
+					CheckProp(TEXT("hair"), NearCol(RHair, S.Hair));
+					CheckProp(TEXT("eye"), NearCol(REye, S.Eye));
+					CheckProp(TEXT("suit"), NearCol(Act->GetResolvedSuitColor(), S.Suit));
+					CheckProp(TEXT("glove"), NearCol(Act->GetResolvedGloveColor(), S.Glove));
+					CheckProp(TEXT("fin"), NearCol(Act->GetResolvedFinColor(), S.Fin));
+				}
+
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayAppearance] actors=%d (human=%d ref=%d) props=%d mismatches=%d PASS=%d"),
+					ActorsChecked, HumanChecked, RefChecked, PropsChecked, Mismatches, (Mismatches == 0 && ActorsChecked >= 15 && HumanChecked == 1 && RefChecked >= 3) ? 1 : 0);
+
+				PC->EndGameNow();
+				USnorkelerPlayerProfile::SetBodyType(World, AState->OrigBody);
+				USnorkelerPlayerProfile::SetHandedness(World, AState->OrigHand);
+				FString DelErr;
+				UUwhReplaySubsystem::DeleteSavedReplay(AState->SavedFile, DelErr);
+				if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+				return false;
+			}
+			return false;
+		}));
+		return;
+	}
+
+	if (Options.Contains(TEXT("touchshot")))
+	{
+		FString OutPath;
+		FParse::Value(*Options, TEXT("out="), OutPath);
+		if (OutPath.IsEmpty()) { OutPath = ShotDir / TEXT("replay_touch_es31.png"); }
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		struct FTouchShotState
+		{
+			int32 Stage = 0;
+			double WaitUntil = 0.0;
+			FString SavedFile;
+		};
+		TSharedRef<FTouchShotState> TState = MakeShared<FTouchShotState>();
+
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, TState, OutPath, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+			if (!PC || !World || !GM || !Replay) { return false; }
+			const double Now = FPlatformTime::Seconds();
+
+			if (TState->Stage == 0)
+			{
+				if (IConsoleVariable* TouchCV = IConsoleManager::Get().FindConsoleVariable(TEXT("snorkeler.TouchControls")))
+				{
+					TouchCV->Set(1, ECVF_SetByCode);
+				}
+				Replay->SetRecordingEnabled(true);
+				PC->bMenuRequested = false;
+				GM->StartSetup(EUwhGameSetup::SixVSix);
+				GM->OnBuzzer();
+				PC->UpdateMenuState();
+				TState->WaitUntil = Now + 3.0;
+				TState->Stage = 1;
+				return true;
+			}
+			if (TState->Stage == 1)
+			{
+				if (Now < TState->WaitUntil) { return true; }
+				Replay->StopAndSaveRecording(&TState->SavedFile, FString(), true);
+				FString Err;
+				PC->StartReplayPlayback(TState->SavedFile, false, Err);
+				Replay->SetPlaybackPaused(false);
+				TState->WaitUntil = Now + 0.6;
+				TState->Stage = 2;
+				return true;
+			}
+			if (TState->Stage == 2)
+			{
+				if (Now < TState->WaitUntil) { return true; }
+				int32 VX = 0, VY = 0;
+				PC->GetViewportSize(VX, VY);
+				const float PtPx = FMath::Max(0.1f, PC->GetTouchState().PointScale);
+				const FSnorkelerTouchState& TS = PC->GetTouchState();
+				const ESnorkelerTouchButton Expected[] = {
+					ESnorkelerTouchButton::Menu, ESnorkelerTouchButton::CoachReplay,
+					ESnorkelerTouchButton::CoachPlay, ESnorkelerTouchButton::CoachNext,
+					ESnorkelerTouchButton::CoachSpeed, ESnorkelerTouchButton::CoachCamera
+				};
+				float MinPt = 999.f;
+				int32 ActiveBtns = 0;
+				for (const ESnorkelerTouchButton B : Expected)
+				{
+					const FSnorkelerTouchButtonState& BS = TS.Buttons[static_cast<int32>(B)];
+					if (BS.Radius > 0.f)
+					{
+						++ActiveBtns;
+						MinPt = FMath::Min(MinPt, (BS.Radius * 2.f) / PtPx);
+					}
+				}
+				const float LeaveH = PC->ReplayLeaveBtnRect.bIsValid ? static_cast<float>(PC->ReplayLeaveBtnRect.GetSize().Y) / PtPx : 0.f;
+				const float EventH = PC->ReplayEventBtnRect.bIsValid ? static_cast<float>(PC->ReplayEventBtnRect.GetSize().Y) / PtPx : 0.f;
+				const float ScrubH = PC->ReplayScrubRect.bIsValid ? static_cast<float>(PC->ReplayScrubRect.GetSize().Y) / PtPx : 0.f;
+				MinPt = FMath::Min(MinPt, FMath::Min(LeaveH, FMath::Min(EventH, ScrubH)));
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayTouchShot] viewport=%dx%d pt_px=%.3f enabled=%d coach=%d active_btns=%d leave_pt=%.1f event_pt=%.1f scrub_pt=%.1f min_target_pt=%.1f out=%s"),
+					VX, VY, PtPx, TS.bEnabled ? 1 : 0, TS.bCoachControls ? 1 : 0, ActiveBtns, LeaveH, EventH, ScrubH, MinPt, *OutPath);
+				FScreenshotRequest::RequestScreenshot(OutPath, true, false);
+				TState->WaitUntil = Now + 0.35;
+				TState->Stage = 3;
+				return true;
+			}
+			if (Now < TState->WaitUntil) { return true; }
+			PC->EndGameNow();
+			FString DelErr;
+			UUwhReplaySubsystem::DeleteSavedReplay(TState->SavedFile, DelErr);
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}));
+		return;
+	}
+
 	if (Options.Contains(TEXT("stills")))
 	{
 		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
@@ -2591,6 +3069,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 			FString SavedFile;
 			FStillMoment Moments[3];
 			int32 ReplayIdx = 0;
+			int32 PendingLiveIdx = -1;
 		};
 		TSharedRef<FStillState> SState = MakeShared<FStillState>();
 		SState->Moments[0].Tag = TEXT("ref");
@@ -2631,6 +3110,18 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 				const double RecT = Replay->GetRecordingElapsedTime();
 
 				// Check for moments: 0=ref signal, 1=dive, 2=strike/flick
+				if (SState->PendingLiveIdx >= 0)
+				{
+					const FStillMoment& M = SState->Moments[SState->PendingLiveIdx];
+					const FString Path = ShotDir / FString::Printf(TEXT("live_%s.png"), *M.Tag);
+					FScreenshotRequest::RequestScreenshot(Path, false, false);
+					UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] LIVE %s t=%.3f"), *M.Tag, M.ReplayT);
+					SState->PendingLiveIdx = -1;
+					UGameplayStatics::SetGamePaused(World, false);
+					SState->WaitUntil = Now + 0.25;
+					return true;
+				}
+
 				auto CaptureLive = [&](int32 Idx, const FVector& FocusLoc, const FVector& Offset)
 				{
 					FStillMoment& M = SState->Moments[Idx];
@@ -2638,14 +3129,13 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 					M.ReplayT = RecT;
 					M.CamLoc = FocusLoc + Offset;
 					M.CamRot = (FocusLoc - M.CamLoc).Rotation();
+					UGameplayStatics::SetGamePaused(World, true);
 					if (PC->CoachCamera)
 					{
 						PC->CoachCamera->SetActorLocationAndRotation(M.CamLoc, M.CamRot);
 						PC->SetControlRotation(M.CamRot);
 					}
-					const FString Path = ShotDir / FString::Printf(TEXT("live_%s.png"), *M.Tag);
-					FScreenshotRequest::RequestScreenshot(Path, false, false);
-					UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] LIVE %s t=%.3f focus=(%.0f,%.0f,%.0f)"), *M.Tag, M.ReplayT, FocusLoc.X, FocusLoc.Y, FocusLoc.Z);
+					SState->PendingLiveIdx = Idx;
 					SState->WaitUntil = Now + 0.25;
 				};
 
@@ -2828,6 +3318,7 @@ void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
 
 			const bool bSaved = Replay->StopAndSaveRecording(&State->SavedFile);
 			Check(bSaved && !State->SavedFile.IsEmpty(), FString::Printf(TEXT("saved_replay (%s)"), *State->SavedFile));
+			Replay->WaitForPendingSave(State->SavedFile);
 			if (!bSaved) { return Finish(); }
 
 			const FString FullPath = FPaths::Combine(UUwhReplaySubsystem::GetReplaysDirectory(), State->SavedFile);
@@ -3200,9 +3691,21 @@ void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
 		if (E.bValid)
 		{
 			FString DateDisp = E.Date;
-			DateDisp.ReplaceInline(TEXT("T"), TEXT(" "));
-			DateDisp.ReplaceInline(TEXT("Z"), TEXT(""));
-			if (DateDisp.Len() > 16) { DateDisp = DateDisp.Left(16); }
+			FDateTime UtcDt;
+			if (FDateTime::ParseIso8601(*E.Date, UtcDt))
+			{
+				const int64 TzMinutes = FMath::RoundToInt64((FDateTime::Now() - FDateTime::UtcNow()).GetTotalMinutes());
+				const FDateTime LocalDt = UtcDt + FTimespan::FromMinutes(static_cast<double>(TzMinutes));
+				DateDisp = FString::Printf(TEXT("%04d-%02d-%02d %02d:%02d"),
+					LocalDt.GetYear(), LocalDt.GetMonth(), LocalDt.GetDay(),
+					LocalDt.GetHour(), LocalDt.GetMinute());
+			}
+			else
+			{
+				DateDisp.ReplaceInline(TEXT("T"), TEXT(" "));
+				DateDisp.ReplaceInline(TEXT("Z"), TEXT(""));
+				if (DateDisp.Len() > 16) { DateDisp = DateDisp.Left(16); }
+			}
 			const FString SetupDisp = E.Setup.IsEmpty() ? E.Mode.ToUpper() : E.Setup.ToUpper();
 			const int32 DurSec = FMath::Max(0, FMath::RoundToInt32(E.Duration));
 			const FString LenDisp = FString::Printf(TEXT("%d:%02d"), DurSec / 60, DurSec % 60);
@@ -3212,6 +3715,10 @@ void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
 			Watch.Detail = FString::Printf(TEXT("%s %d - %d %s  |  %s"),
 				SnkText(ESnorkelerText::TeamWhite), E.ScoreWhite,
 				E.ScoreBlack, SnkText(ESnorkelerText::TeamBlack), *LenDisp);
+			if (E.bTruncated)
+			{
+				Watch.Detail += FString::Printf(TEXT("  |  %s"), SnkText(ESnorkelerText::ReplaysTruncated));
+			}
 		}
 		else
 		{

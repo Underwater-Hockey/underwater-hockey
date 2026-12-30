@@ -598,13 +598,13 @@ void ASnorkelerCharacter::BeginPlay()
 	// Body type, stick hand and preferred position, before anything is built from them: the human's
 	// come from the player profile (never in a render-less process, so a headless sim is the same on
 	// every machine), an AI pawn's body from its name (a fixed mix; its hand is set by the game mode).
-	if (!bAiPawn && !bReferee && bUsePlayerProfile && FApp::CanEverRender())
+	if (!bReplayPlayback && !bAiPawn && !bReferee && bUsePlayerProfile && FApp::CanEverRender())
 	{
 		BodyType = USnorkelerPlayerProfile::GetBodyType();
 		Handedness = USnorkelerPlayerProfile::GetHandedness();
 		PreferredPosition = USnorkelerPlayerProfile::GetPreferredPosition();
 	}
-	else if (bAiPawn && bPickBodyTypeByName)
+	else if (!bReplayPlayback && bAiPawn && bPickBodyTypeByName)
 	{
 		BodyType = PickBodyTypeForName(Skills.Name.IsEmpty() ? GetName() : Skills.Name);
 	}
@@ -1617,8 +1617,28 @@ namespace
 	}
 }
 
+FLinearColor ASnorkelerCharacter::GetResolvedSuitColor() const
+{
+	if (bHasReplaySuit) { return ReplaySuitColor; }
+	return (Team == EUwhTeam::Black) ? BlackTeamSuitColor : WhiteTeamSuitColor;
+}
+
+FLinearColor ASnorkelerCharacter::GetResolvedGloveColor() const
+{
+	if (bHasReplayGlove) { return ReplayGloveColor; }
+	if (bReferee) { return RefereeGloveColor; }
+	return (Team == EUwhTeam::Black) ? BlackTeamGloveColor : GloveColor;
+}
+
+FLinearColor ASnorkelerCharacter::GetResolvedFinColor() const
+{
+	if (bHasReplayFin) { return ReplayFinColor; }
+	return FLinearColor(0.90f, 0.78f, 0.05f);
+}
+
 FLinearColor ASnorkelerCharacter::ResolveSkinColor() const
 {
+	if (bHasReplaySkin) { return ReplaySkinColor; }
 	if (!bVarySkinTone || (!bAiPawn && !bReferee)) { return SkinColor; }
 	// Six tones from light to dark (linear albedo). Keyed off the actor name, so a bot keeps its tone
 	// through every SetTeam re-tint and a given spawn order always looks the same.
@@ -1637,6 +1657,7 @@ FLinearColor ASnorkelerCharacter::ResolveSkinColor() const
 
 ESnkBuild ASnorkelerCharacter::ResolveBuild() const
 {
+	if (bHasReplayBuild) { return ReplayBuild; }
 	if (!bVaryBuild || (!bAiPawn && !bReferee)) { return ESnkBuild::Athletic; }
 	// Half the swimmers are athletic, a quarter lean and a quarter stocky, by a salted name hash like the
 	// body type's. Looks only: nothing in the movement or the skills reads it.
@@ -1646,6 +1667,7 @@ ESnkBuild ASnorkelerCharacter::ResolveBuild() const
 
 int32 ASnorkelerCharacter::ResolveFace() const
 {
+	if (bHasReplayFace) { return FMath::Clamp(ReplayFace, 0, FSnkHeadOptions::NumFaces - 1); }
 	if (!bAiPawn && !bReferee) { return FMath::Clamp(FaceShape, 0, FSnkHeadOptions::NumFaces - 1); }
 	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#face")));
 	return static_cast<int32>(Hash % static_cast<uint32>(FSnkHeadOptions::NumFaces));
@@ -1653,8 +1675,14 @@ int32 ASnorkelerCharacter::ResolveFace() const
 
 void ASnorkelerCharacter::ResolveFaceColors(FLinearColor& OutHair, FLinearColor& OutEyes) const
 {
-	OutHair = HairColor;
-	OutEyes = EyeColor;
+	if (bHasReplayHair && bHasReplayEye)
+	{
+		OutHair = ReplayHairColor;
+		OutEyes = ReplayEyeColor;
+		return;
+	}
+	OutHair = bHasReplayHair ? ReplayHairColor : HairColor;
+	OutEyes = bHasReplayEye ? ReplayEyeColor : EyeColor;
 	if (!bAiPawn && !bReferee) { return; }
 	// Dark to light; only fair skin draws from the whole range, dark skin from the first two.
 	static const FLinearColor Hairs[] =
@@ -1674,13 +1702,14 @@ void ASnorkelerCharacter::ResolveFaceColors(FLinearColor& OutHair, FLinearColor&
 	};
 	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#hair")));
 	const bool bFair = ResolveSkinColor().R > 0.55f;
-	OutHair = Hairs[Hash % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Hairs)) : 2u)];
-	OutEyes = Eyes[(Hash >> 8) % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Eyes)) : 2u)];
+	if (!bHasReplayHair) { OutHair = Hairs[Hash % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Hairs)) : 2u)]; }
+	if (!bHasReplayEye) { OutEyes = Eyes[(Hash >> 8) % (bFair ? static_cast<uint32>(UE_ARRAY_COUNT(Eyes)) : 2u)]; }
 }
 
 float ASnorkelerCharacter::ResolveStubble() const
 {
 	if (BodyType == ESnorkelerBodyType::Female) { return 0.f; }
+	if (bHasReplayStubble) { return FMath::Clamp(ReplayStubble, 0.f, 1.f); }
 	if (!bAiPawn && !bReferee) { return StubbleAmount; }
 	const uint32 Hash = FCrc::StrCrc32(*((Skills.Name.IsEmpty() ? GetName() : Skills.Name) + TEXT("#stubble")));
 	return static_cast<float>(Hash % 1000u) / 1000.f;
@@ -3590,11 +3619,11 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 	// Clear glass; without its asset, dark tempered glass that reads by its reflections.
 	UMaterialInterface* Lens = MaskGlassMaterial.LoadSynchronous();
 	if (!Lens) { Lens = MID(FLinearColor(0.025f, 0.04f, 0.05f), 0.04f); }
-	UMaterialInterface* FinCol = MID(FLinearColor(0.90f, 0.78f, 0.05f), 0.45f);   // high-visibility yellow blades
+	UMaterialInterface* FinCol = MID(GetResolvedFinColor(), 0.45f);   // high-visibility yellow blades
 	// CMAS caps are white or black by team; the AI opponent plays Black, so its cap, suit and glove
 	// are tinted from the Gear|Team colours and read as a different swimmer at a glance.
 	const bool bBlackTeam = (Team == EUwhTeam::Black);
-	UMaterialInterface* Suit   = MID(bBlackTeam ? BlackTeamSuitColor : WhiteTeamSuitColor, 0.6f);
+	UMaterialInterface* Suit   = MID(GetResolvedSuitColor(), 0.6f);
 	// Skin gets its own base when it exists (subsurface scattering; see M_Skin in build_level.py).
 	UMaterialInterface* Skin = nullptr;
 	if (UMaterialInterface* SkinBase = SkinMaterial.LoadSynchronous())
@@ -3617,7 +3646,7 @@ void ASnorkelerCharacter::ApplyGearMaterials()
 	// The whole kit follows the team: White swims in white (suit, headgear, stick), Black in black. The
 	// glove keeps a contrasting colour, as CMAS requires it to contrast with the stick.
 	UMaterialInterface* StickCol = MID(bBlackTeam ? StickColor : WhiteTeamStickColor, 0.35f);
-	UMaterialInterface* GloveCol = MID(bBlackTeam ? BlackTeamGloveColor : GloveColor, 0.55f);  // contrasting, never orange
+	UMaterialInterface* GloveCol = MID(GetResolvedGloveColor(), 0.55f);  // contrasting, never orange
 	UMaterialInterface* HeadgearCol = MID(bBlackTeam ? BlackTeamHeadgearColor : WhiteTeamHeadgearColor, 0.45f);
 
 	for (UStaticMeshComponent* C : GearMeshes)
