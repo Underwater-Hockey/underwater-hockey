@@ -158,6 +158,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorTileBandColor = FLinearColor(0.16f, 0.50f, 0.58f);
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorGlassColor = FLinearColor(0.62f, 0.74f, 0.80f);
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorSeatColor = FLinearColor(0.08f, 0.22f, 0.52f);
+	/** People sitting in the hall's stand (0 = an empty stand). One static mesh, see SnorkelerHallCrowd.h. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Indoor", meta = (ClampMin = "0", ClampMax = "120")) int32 IndoorSpectators = 34;
+	/** The same on phones and on the ES3.1 renderer, where triangles are dearer. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Indoor", meta = (ClampMin = "0", ClampMax = "120")) int32 IndoorSpectatorsMobile = 16;
+	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") int32 IndoorSpectatorSeed = 3;
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorFixtureColor = FLinearColor(1.f, 1.f, 0.97f);
 	/** Pool-surface reflection indoors: the ceiling, not a blue sky. M_Water parameters. */
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorWaterHorizonColor = FLinearColor(0.55f, 0.56f, 0.54f);
@@ -273,6 +278,8 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> DeckTexts;
 	/** Text shown with the OUTDOOR venue only (the changing block's sign). */
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> OutdoorTexts;
+	/** The spectators in the indoor stand, shown with the INDOOR venue only. */
+	UPROPERTY(Transient) TObjectPtr<class UProceduralMeshComponent> IndoorCrowd;
 	UPROPERTY(Transient) TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> KitCache;
 	/** Low-poly sphere (SM_SphereLow from build_level.py) for tree canopies; the engine sphere if missing. */
 	UPROPERTY() TObjectPtr<UStaticMesh> SphereMesh;

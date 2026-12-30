@@ -39,6 +39,7 @@ X -630..5630, Y -630..3130 at Z 0; the grass sits at Z -20.
 | Steel | mullions every 6 m, trusses every 8.2 m at Z 1060..1150, purlins along the roof-light edges | `M_Metal` |
 | Light fittings | 21 slim boxes hung at Z 980..1000 in three rows over the pool | white tint |
 | Stand | 6 stepped tiers on the north side, X 400..4600, Y 3330..4300, up to Z 360 | seat blue |
+| Spectators | 34 people (16 on phones and ES3.1) seated on the stand in groups of one to five, heads turned to the pitch; see "Spectators" in section 6 | `M_Skin`, tinted `M_Plastic` |
 | Banners | club banners (170 x 300) every 9 m along the south wall and at both ends of the north wall, above the tiled band, with a white stripe | banner red / blue / white |
 
 Lighting (all tunables under `Venue|Indoor`):
@@ -210,6 +211,26 @@ GPU notes:
 * The beach sea is opaque (no added overdraw).
 * All venue materials are the cheapest lit kind (`M_Plastic`: constants only).
 
+**Spectators** (`SnorkelerHallCrowd.h/.cpp`, indoor only, not in the table above). The people in the
+stand are the game's own generated body and head (`FSnorkelerBodyMeshBuilder`: T-shirt, shorts, bare
+head with hair), posed sitting once when the hall is first built and merged into **one static**
+`UProceduralMeshComponent`: a section per skin tone (4) and per clothing colour (4 shirts, 2 shorts),
+so the whole crowd is at most **10 draws** however many people there are. Nothing ticks, nothing is
+re-skinned, no collision, no shadows. `PickSeats` seats them in groups with an empty seat either
+side, the middle tiers first; three poses (upright with hands on the thighs, leaning in, leaning
+back) with small per-person differences, and the same seed gives the same crowd.
+
+| Renderer | People | Body detail | Triangles | Draws |
+|---|---:|---|---:|---:|
+| Desktop | `IndoorSpectators` 34 | tier 1 | 79,216 | 10 |
+| iOS / Android / ES3.1 | `IndoorSpectatorsMobile` 16 | tier 2 | 13,568 | 10 |
+
+Counts are the `[Venue] hall spectators: ...` log line. On phones this is the largest single item in
+the hall (the rest of the indoor dressing is ~2,900 triangles), still small against the ~61k pawn
+total; set `IndoorSpectatorsMobile` to 0 for an empty stand. `snorkeler.HallSpectators 0` hides them
+(read when a venue is chosen). They are one component, so they are culled as one: all of them draw
+whenever any part of the stand is in view.
+
 ## 7. Headless and editor behaviour
 
 * **Render-less processes:** `ASnorkelerVenue::FindOrSpawn` and `ApplySavedVenueOnce` return early
@@ -231,6 +252,9 @@ Every colour, intensity scale, fog value and water-reflection value is `EditAnyw
 `ASnorkelerVenue` under `Venue|Materials`, `Venue|Indoor` and `Venue|Beach`. There are no
 per-venue light rotations: the sun keeps the level's own direction, because changing a stationary
 light's mobility at runtime changes the mobile shading path.
+
+The spectators do not move, clap or react to goals, their feet hang a hand's width above the tread
+below (the tiers are 60 cm high), and a player who climbs the stand walks through them.
 
 Not seen yet (no editor or device view was available when this was written):
 * the look of either new venue, including whether the indoor exposure and fog feel right;

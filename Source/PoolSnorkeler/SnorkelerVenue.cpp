@@ -20,9 +20,16 @@
 #include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
 #include "UObject/ConstructorHelpers.h"
+#include "ProceduralMeshComponent.h"
+#include "SnorkelerHallCrowd.h"
 
 // Everything in here is prefixed SnorkelerVenue: UBT unity-builds the module into one translation
 // unit, so an anonymous-namespace helper called `DeckX0` would collide with somebody else's.
+static TAutoConsoleVariable<int32> CVarSnorkelerHallSpectators(
+	TEXT("snorkeler.HallSpectators"), 1,
+	TEXT("1 = people sit in the indoor hall's stand, 0 = an empty stand. Read when a venue is chosen."),
+	ECVF_Default);
+
 namespace
 {
 	const TCHAR* SnorkelerVenueConfigSection = TEXT("/Script/PoolSnorkeler.SnorkelerVenue");
@@ -354,6 +361,7 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 {
 	const bool bIndoor = (NewVenue == EUwhVenue::Indoor);
 	const bool bBeach = (NewVenue == EUwhVenue::Beach);
+	if (IsValid(IndoorCrowd)) { IndoorCrowd->SetVisibility(bIndoor && CVarSnorkelerHallSpectators.GetValueOnGameThread() != 0); }
 
 	// Lights: the fields are written directly and the render state rebuilt, rather than going
 	// through SetLightColor, because that round-trips the colour through sRGB and OUTDOOR has to
@@ -453,6 +461,26 @@ void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 	{
 		bIndoorBuilt = true;
 		BuildIndoor();
+		// The people in the stand. Geometry must match BuildIndoor's stand: six 60 cm tiers 150 cm deep
+		// from Y 3330, X 400..4600.
+		{
+			bool bMobile = (PLATFORM_IOS || PLATFORM_ANDROID);
+			if (const UWorld* World = GetWorld()) { bMobile = bMobile || World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1; }
+			FSnorkelerHallCrowdSpec Crowd;
+			Crowd.MinX = 520.0;
+			Crowd.MaxX = 4480.0;
+			Crowd.FrontY = 3330.0;
+			Crowd.Count = bMobile ? IndoorSpectatorsMobile : IndoorSpectators;
+			Crowd.Seed = IndoorSpectatorSeed;
+			Crowd.MeshTier = bMobile ? 2 : 1;
+			Crowd.LookAt = FVector(2500.0, 1250.0, 0.0);
+			Crowd.SkinBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_Skin.M_Skin"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+			Crowd.ClothBase = LoadMaterial(PlasticMaterial);
+			FSnorkelerHallCrowdStats CrowdStats;
+			IndoorCrowd = SnorkelerHallCrowd::Build(this, GetRootComponent(), Crowd, &CrowdStats);
+			UE_LOG(LogSnorkeler, Log, TEXT("[Venue] hall spectators: %d people, %d triangles, %d draw calls"),
+				CrowdStats.People, CrowdStats.Triangles, CrowdStats.Sections);
+		}
 	}
 	else if (ForVenue == EUwhVenue::Beach && !bBeachBuilt)
 	{
