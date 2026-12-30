@@ -184,19 +184,44 @@ void ASnorkelerVenue::BeginPlay()
 	// tagged IsSky and reads the atmosphere through the SkyAtmosphere material nodes. Without one the
 	// sky is black on the phone (first store captures, 2026-09-16) and a Development build prints
 	// "On mobile the SkyAtmosphere component needs a mesh with a material tagged as IsSky ..." over the
-	// game. The engine ships exactly that material, SkyAtmosphere_MaterialSkyDome (unlit, opaque, IsSky:
-	// the atmosphere's view luminance, the sun disk and a thin 2D cloud layer lit by the sun), so it
-	// goes on the engine's inward-facing sky sphere, both cooked via DirectoriesToAlwaysCook
-	// /Engine/EngineSky in DefaultGame.ini. It replaced BP_Sky_Sphere, the classic hand-painted sky,
-	// which is not an IsSky material, so the warning stayed and the sky did not follow the atmosphere.
+	// game. Scripts/build_level.py puts such a dome in the level (label SkySphere, M_SkySphere: unlit,
+	// IsSky, emissive = SkyAtmosphereViewLuminance), so normally there is nothing to do here.
+	//
+	// This used to spawn a second dome regardless, with the engine's SkyAtmosphere_MaterialSkyDome.
+	// That material's emissive ends in a multiply by a vector parameter whose default is black, so the
+	// dome drew a black sky, and being the larger of the two it was the one seen: under the mobile
+	// renderer the outdoor and beach sky came out near black at the zenith, lit only by the height fog
+	// near the horizon. So: keep the level's dome when it is there, and only when a level has none
+	// spawn one with the project's own sky material (the engine material stays as the last resort,
+	// because even a black IsSky dome removes the on-screen warning).
 	// Keyed off the world's feature level, not the platform, so the editor's mobile preview and a
 	// desktop -featureleveles31 run show the same sky; the deferred desktop renderer draws the
 	// atmosphere itself and gets nothing.
 	if (UWorld* World = GetWorld(); World && FApp::CanEverRender() && World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1)
 	{
+		const AStaticMeshActor* LevelDome = nullptr;
+		for (TActorIterator<AStaticMeshActor> It(World); It && !LevelDome; ++It)
+		{
+			const UStaticMeshComponent* const Component = It->GetStaticMeshComponent();
+			const UMaterialInterface* const DomeLook = Component ? Component->GetMaterial(0) : nullptr;
+			const UMaterial* const Base = DomeLook ? DomeLook->GetMaterial() : nullptr;
+			if (Base && Base->bIsSky && Component->IsVisible()) { LevelDome = *It; }
+		}
+		if (LevelDome)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("[Venue] mobile sky: the level's own sky dome is used (%s, %s)"),
+				*LevelDome->GetName(), *GetNameSafe(LevelDome->GetStaticMeshComponent()->GetMaterial(0)));
+			return;
+		}
+
 		UStaticMesh* const DomeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere"));
-		UMaterialInterface* const DomeMaterial = LoadObject<UMaterialInterface>(nullptr,
-			TEXT("/Engine/EngineSky/SkyAtmosphere/SkyAtmosphere_MaterialSkyDome.SkyAtmosphere_MaterialSkyDome"));
+		UMaterialInterface* DomeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_SkySphere.M_SkySphere"));
+		if (!DomeMaterial)
+		{
+			DomeMaterial = LoadObject<UMaterialInterface>(nullptr,
+				TEXT("/Engine/EngineSky/SkyAtmosphere/SkyAtmosphere_MaterialSkyDome.SkyAtmosphere_MaterialSkyDome"));
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] M_SkySphere not found - the mobile sky dome falls back to the engine material and will look dark"));
+		}
 		if (DomeMesh && DomeMaterial)
 		{
 			FActorSpawnParameters Params;
@@ -218,8 +243,8 @@ void ASnorkelerVenue::BeginPlay()
 				const double MeshRadius = FMath::Max(1.0, static_cast<double>(DomeMesh->GetBounds().SphereRadius));
 				Dome->SetActorScale3D(FVector(SkyDomeRadiusCm / MeshRadius));
 				MobileSkySphere = Dome;
-				UE_LOG(LogSnorkeler, Log, TEXT("[Venue] mobile sky dome spawned (%s): mesh radius %.0f cm, scale %.0f"),
-					*Dome->GetName(), MeshRadius, SkyDomeRadiusCm / MeshRadius);
+				UE_LOG(LogSnorkeler, Log, TEXT("[Venue] mobile sky dome spawned (%s, %s): mesh radius %.0f cm, scale %.0f"),
+					*Dome->GetName(), *DomeMaterial->GetName(), MeshRadius, SkyDomeRadiusCm / MeshRadius);
 			}
 		}
 		else
