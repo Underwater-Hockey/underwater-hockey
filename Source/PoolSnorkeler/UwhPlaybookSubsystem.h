@@ -314,9 +314,9 @@ public:
 	static FString ValidatePlay(const FString& Json);
 	UFUNCTION(BlueprintPure, Category = "UWH|Playbook")
 	static FString DumpVocabulary();
-	/** The run spec (docs/sim_harness.md) a play's setup stages, as JSON. Team "White" / "Black". */
+	/** The run spec (docs/sim_harness.md) a play's setup stages, as JSON. Team "White" / "Black", Court "standard" / "club". */
 	UFUNCTION(BlueprintPure, Category = "UWH|Playbook")
-	static FString PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName);
+	static FString PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName, const FString& Court = TEXT("standard"));
 
 	// ---- M2: presentation (docs/coach_mode.md "Part 2") ---------------------
 	/** Mode is "overhead" / "follow" / "eye" / "free" / "off"; Position ("RW", may be empty) is the

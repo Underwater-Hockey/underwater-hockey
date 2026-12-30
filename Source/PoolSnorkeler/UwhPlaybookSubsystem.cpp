@@ -3324,7 +3324,7 @@ FString UUwhPlaybookLibrary::DumpVocabulary()
 	return FUwhPlayLoader::DumpVocabulary();
 }
 
-FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName)
+FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName, const FString& Court)
 {
 	FUwhPlay Play;
 	TArray<FString> Errors;
@@ -3336,9 +3336,14 @@ FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& T
 
 	bool bOk = false;
 	const EUwhTeam Side = UwhPlaybookTeamFromString(Team, bOk);
-	// No world here (this is a pure function for the converter), so the shipped court is used.
+	const UwhCourt::ECourtSize CourtSize = Court.TrimStartAndEnd().Equals(TEXT("club"), ESearchCase::IgnoreCase)
+		? UwhCourt::ECourtSize::Club : UwhCourt::ECourtSize::Standard;
+	const UwhCourt::CourtGeometry Geom = UwhCourt::MakeCourtGeometry(CourtSize);
+	const FBox CourtBox(
+		FVector(Geom.court.min.x, Geom.court.min.y, Geom.court.min.z),
+		FVector(Geom.court.max.x, Geom.court.max.y, Geom.court.max.z));
 	const FString Name = RunName.IsEmpty() ? FString(TEXT("coach")) : RunName;
-	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Side, UwhPlaybookDefaultCourt, nullptr, Name);
+	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Side, CourtBox, nullptr, Name);
 	if (!Spec.IsValid()) { return TEXT("{\"error\":\"the play's setup could not be turned into a run spec\"}"); }
 
 	FString Out;

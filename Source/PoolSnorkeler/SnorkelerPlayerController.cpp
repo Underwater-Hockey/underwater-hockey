@@ -4147,11 +4147,152 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 			return true;
 		}
 
-		// Step 11: Verify substitution occurred on Club, then toggle COURT -> STANDARD mid-game (must defer!).
+		// Step 11: Verify substitution occurred on Club, test packaged-build actor discovery parity
+		// and Club Scenario Editor vs TRY IT world positions (wall-swing.json with cm distances),
+		// then toggle COURT -> STANDARD mid-game (must defer!).
 		if (S->Step == 11)
 		{
 			S->Check(GM->GetHumanBenchState() != EUwhBenchState::None, TEXT("substitution triggered in CLUB sub box"));
 
+			// MUST FIX #6: packaged-build fallback (material + floor band) must find the exact same actor
+			// set as editor UWH_* labels, and forcing snorkeler.CourtIgnoreActorNames=1 must still switch cleanly.
+			int32 ByName = 0, ByFallback = 0, Diffs = 0;
+			const bool bFallbackExact = GM->VerifyPackagedCourtFallback(ByName, ByFallback, Diffs);
+			S->Check(bFallbackExact, *FString::Printf(
+				TEXT("packaged fallback matches label discovery exactly (by_name=%d by_fallback=%d diffs=%d)"),
+				ByName, ByFallback, Diffs));
+			if (IConsoleVariable* IgnoreVar = IConsoleManager::Get().FindConsoleVariable(TEXT("snorkeler.CourtIgnoreActorNames")))
+			{
+				IgnoreVar->Set(1, ECVF_SetByCode);
+				GM->ResetShippedCourtCaptureCache();
+				GM->ApplyCourtSize(EUwhCourtSize::Standard);
+				GM->ApplyCourtSize(EUwhCourtSize::Club);
+				S->Check(GM->GetCourtSize() == EUwhCourtSize::Club,
+					TEXT("switching to CLUB via packaged fallback (CourtIgnoreActorNames=1) succeeds"));
+				IgnoreVar->Set(0, ECVF_SetByCode);
+			}
+
+			// MUST FIX #3: open shipped play with cm relative distances (two-on-one.json: RF go_to ahead=120, side=300)
+			// in Scenario Editor on CLUB court, verify cm distance target resolves to exact Club world coordinates,
+			// run TRY IT, and check every placed swimmer + puck by name against editor UV->World within 5 cm.
+			const UwhCourt::CourtGeometry ClubGeom = GM->GetCourtGeometry();
+			const FString TwoOnOnePath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Playbook/two-on-one.json"));
+			FString EdErr;
+			const bool bOpened = PC->ScenarioEditor.OpenExisting(PC, TwoOnOnePath, true, TEXT("two-on-one.json"), EdErr);
+			S->Check(bOpened, *FString::Printf(TEXT("ScenarioEditor opened two-on-one.json on CLUB (%s)"), *EdErr));
+			if (bOpened)
+			{
+				const UwhScenario::State& EdState = PC->ScenarioEditor.Model().GetState();
+				double PuckEx = 0.0, PuckEy = 0.0;
+				UwhScenario::UVToWorld(EdState.puck_u, EdState.puck_v, EdState.attacking_black, PuckEx, PuckEy, ClubGeom);
+				double RfTargetErrCm = 1e9;
+				for (const UwhScenario::Swimmer& Sw : EdState.swimmers)
+				{
+					if (!Sw.is_opponent && Sw.pos == "RF")
+					{
+						double Tx = 0.0, Ty = 0.0;
+						UwhScenario::UVToWorld(Sw.target_u, Sw.target_v, EdState.attacking_black, Tx, Ty, ClubGeom);
+						RfTargetErrCm = FMath::Sqrt(FMath::Square(Tx - (PuckEx + 120.0)) + FMath::Square(Ty - (PuckEy + 300.0)));
+					}
+				}
+				S->Check(RfTargetErrCm <= 1.0, *FString::Printf(
+					TEXT("two-on-one on CLUB: RF ahead=120/side=300 target uses club geometry (err=%.2f cm <= 1 cm)"),
+					RfTargetErrCm));
+
+				FString TryErr;
+				const bool bTried = PC->ScenarioEditor.TryIt(PC, TryErr);
+				S->Check(bTried, *FString::Printf(TEXT("ScenarioEditor TRY IT succeeded on CLUB (%s)"), *TryErr));
+
+				// Check immediately after TryIt (before bots swim away) for every placed swimmer by name + puck.
+				// Note: two-on-one.json specifies formation "3-3" with opponent_players "FB", so C++ BuildRunSpec
+				// spawns the single Black bot as N-LF (3-3 has no FB slot); match CF, RF by name and check puck.
+				const TSet<FString> PlacedOur = { TEXT("CF"), TEXT("RF") };
+				double MaxErrCm = 0.0;
+				int32 MatchedCount = 0;
+				for (const UwhScenario::Swimmer& Sw : EdState.swimmers)
+				{
+					const FString WantedPos = UTF8_TO_TCHAR(Sw.pos.c_str());
+					if (Sw.is_opponent || !PlacedOur.Contains(WantedPos)) { continue; }
+					double Ex = 0.0, Ey = 0.0;
+					UwhScenario::UVToWorld(Sw.u, Sw.v, EdState.attacking_black, Ex, Ey, ClubGeom);
+					const EUwhTeam WantedTeam = EdState.attacking_black ? EUwhTeam::Black : EUwhTeam::White;
+					const FString Suffix = FString(TEXT("-")) + WantedPos;
+					for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+					{
+						ASnorkelerCharacter* Ch = *It;
+						if (!IsValid(Ch) || !Ch->bAiPawn || Ch->bReferee || Ch->GetTeam() != WantedTeam) { continue; }
+						if (Ch->Skills.Name.EndsWith(Suffix, ESearchCase::IgnoreCase))
+						{
+							const FVector Loc = Ch->GetActorLocation();
+							const double ErrCm = FMath::Sqrt(FMath::Square(Loc.X - Ex) + FMath::Square(Loc.Y - Ey));
+							MaxErrCm = FMath::Max(MaxErrCm, ErrCm);
+							++MatchedCount;
+							break;
+						}
+					}
+				}
+				double PuckErrCm = 1e9;
+				if (APuckActor* Puck = FindPuck(World))
+				{
+					const FVector PL = Puck->GetActorLocation();
+					PuckErrCm = FMath::Sqrt(FMath::Square(PL.X - PuckEx) + FMath::Square(PL.Y - PuckEy));
+				}
+				S->Check(MatchedCount == 2 && MaxErrCm <= 5.0 && PuckErrCm <= 5.0,
+					*FString::Printf(TEXT("two-on-one on CLUB: editor vs TRY IT world by name matched=%d/2 max_err=%.2f cm puck_err=%.2f cm <= 5 cm"),
+						MatchedCount, MaxErrCm, PuckErrCm));
+			}
+
+			// Also verify wall-swing.json (8 explicitly placed swimmers across both teams + cm phase distances)
+			// on CLUB court: editor vs TRY IT world by name <= 5 cm.
+			const FString WallSwingPath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Playbook/wall-swing.json"));
+			FString WsErr;
+			const bool bWsOpened = PC->ScenarioEditor.OpenExisting(PC, WallSwingPath, true, TEXT("wall-swing.json"), WsErr);
+			if (bWsOpened)
+			{
+				const UwhScenario::State& WsState = PC->ScenarioEditor.Model().GetState();
+				FString WsTryErr;
+				const bool bWsTried = PC->ScenarioEditor.TryIt(PC, WsTryErr);
+				const TSet<FString> WsOur = { TEXT("RW"), TEXT("LW"), TEXT("C"), TEXT("RF"), TEXT("LF"), TEXT("FB") };
+				const TSet<FString> WsOpp = { TEXT("LB"), TEXT("CB") };
+				double WsMaxErr = 0.0;
+				int32 WsMatched = 0;
+				for (const UwhScenario::Swimmer& Sw : WsState.swimmers)
+				{
+					const FString WantedPos = UTF8_TO_TCHAR(Sw.pos.c_str());
+					if (Sw.is_opponent ? !WsOpp.Contains(WantedPos) : !WsOur.Contains(WantedPos)) { continue; }
+					double Ex = 0.0, Ey = 0.0;
+					UwhScenario::UVToWorld(Sw.u, Sw.v, WsState.attacking_black, Ex, Ey, ClubGeom);
+					const EUwhTeam WantedTeam = (Sw.is_opponent != WsState.attacking_black) ? EUwhTeam::Black : EUwhTeam::White;
+					const FString Suffix = FString(TEXT("-")) + WantedPos;
+					for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+					{
+						ASnorkelerCharacter* Ch = *It;
+						if (!IsValid(Ch) || !Ch->bAiPawn || Ch->bReferee || Ch->GetTeam() != WantedTeam) { continue; }
+						if (Ch->Skills.Name.EndsWith(Suffix, ESearchCase::IgnoreCase))
+						{
+							const FVector Loc = Ch->GetActorLocation();
+							WsMaxErr = FMath::Max(WsMaxErr, FMath::Sqrt(FMath::Square(Loc.X - Ex) + FMath::Square(Loc.Y - Ey)));
+							++WsMatched;
+							break;
+						}
+					}
+				}
+				S->Check(bWsTried && WsMatched == 8 && WsMaxErr <= 5.0,
+					*FString::Printf(TEXT("wall-swing on CLUB: editor vs TRY IT world by name matched=%d/8 max_err=%.2f cm <= 5 cm"),
+						WsMatched, WsMaxErr));
+			}
+
+			PC->LeaveCoachMode();
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			GM->OnBuzzer();
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+
+		// Step 12: Test mid-game COURT -> STANDARD defer rule, then start next game.
+		if (S->Step == 12)
+		{
 			PC->OpenMenu();
 			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
 			PC->ChooseMenuItem(SnorkelerMenuAction_Court);
@@ -4168,8 +4309,8 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 			return true;
 		}
 
-		// Step 12: Verify STANDARD restored (geometry, triggers, collision), position overhead camera.
-		if (S->Step == 12)
+		// Step 13: Verify STANDARD restored (geometry, triggers, collision), position overhead camera.
+		if (S->Step == 13)
 		{
 			S->Check(GM->GetCourtSize() == EUwhCourtSize::Standard, TEXT("next game switched active court back to STANDARD"));
 			const FBox Arena = GM->GetArena();
@@ -4194,8 +4335,8 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 			return true;
 		}
 
-		// Step 13: Sample Standard perf at identical overhead pose, then capture Standard top view.
-		if (S->Step == 13)
+		// Step 14: Sample Standard perf at identical overhead pose, then capture Standard top view.
+		if (S->Step == 14)
 		{
 			S->StdFrameSumMs += static_cast<double>(DeltaTime) * 1000.0;
 			S->StdDrawSum += GNumDrawCallsRHI[0];
@@ -4208,8 +4349,8 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 			return true;
 		}
 
-		// Step 14: Score at Standard East goal.
-		if (S->Step == 14)
+		// Step 15: Score at Standard East goal.
+		if (S->Step == 15)
 		{
 			PC->SetCoachCamera(ECoachCameraMode::Off);
 			if (APuckActor* Puck = FindPuck(World))
@@ -4221,7 +4362,7 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 			return true;
 		}
 
-		// Step 15: Confirm Standard goal scored, log perf comparison, clean up and quit.
+		// Step 16: Confirm Standard goal scored, log perf comparison, clean up and quit.
 		S->Check(GM->ScoreWhite == 1, TEXT("scored at STANDARD East goal after switching back"));
 		const double ClubMs = S->ClubSamples > 0 ? (S->ClubFrameSumMs / S->ClubSamples) : 0.0;
 		const double ClubDC = S->ClubSamples > 0 ? (static_cast<double>(S->ClubDrawSum) / S->ClubSamples) : 0.0;
@@ -6145,9 +6286,13 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	const float FormationH = FMath::Max(60.f * PointPx, Available - VenueH);
 
 	// --- VENUE: choosing one applies it at once (the dimmed world behind the menu changes); the page stays.
+	const ASnorkelerGameMode* GMForHeader = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const bool bMatchRunningForSettings = GMForHeader && !GMForHeader->IsAwaitingSetup();
 	FSnorkelerMenuHeading VenueHeading;
 	VenueHeading.Text = SnkText(ESnorkelerText::SettingsVenue);
-	VenueHeading.Detail = SnkText(bTouchControlsEnabled ? ESnorkelerText::MenuChangesApply : ESnorkelerText::SettingsKeys);
+	VenueHeading.Detail = SnkText(bTouchControlsEnabled
+		? (bMatchRunningForSettings ? ESnorkelerText::MenuChangesApplyCourtNext : ESnorkelerText::MenuChangesApply)
+		: ESnorkelerText::SettingsKeys);
 	VenueHeading.Anchor = FVector2D(AreaLeft, CursorY + 8.f * PointPx);
 	MenuState.Headings.Add(VenueHeading);
 	CursorY += HeadingH;

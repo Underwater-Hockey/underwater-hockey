@@ -2301,14 +2301,34 @@ void ASnorkelerGameMode::Court(const FString& SizeName)
 		UwhCourtSizeToken(Parsed), bAppliedNow ? TEXT("applied now") : TEXT("takes effect next game"));
 }
 
-void ASnorkelerGameMode::CaptureShippedCourtActors()
+static TAutoConsoleVariable<int32> CVarCourtIgnoreActorNames(
+	TEXT("snorkeler.CourtIgnoreActorNames"),
+	0,
+	TEXT("1 = ignore UWH_* actor names/labels when discovering shipped court actors (forces the packaged-build material+box fallback)."),
+	ECVF_Default);
+
+int32 ASnorkelerGameMode::CollectShippedCourtActors(bool bUseNameLabels, TArray<AActor*>& OutActors) const
 {
-	if (bShippedCourtCaptured) { return; }
+	OutActors.Reset();
 	UWorld* const World = GetWorld();
-	if (!World) { return; }
-	bShippedCourtCaptured = true;
-	ShippedCourtActors.Reset();
-	ShippedCourtActorCollides.Reset();
+	if (!World) { return 0; }
+
+	auto MatchesCourtMaterial = [](const UMaterialInterface* Mat) -> bool
+	{
+		if (!Mat) { return false; }
+		auto NameMatches = [](const FString& Name) -> bool
+		{
+			return Name.Contains(TEXT("M_CourtLine"))
+				|| Name.Contains(TEXT("M_Kerb"))
+				|| Name.Contains(TEXT("M_Goal"));
+		};
+		if (NameMatches(Mat->GetName())) { return true; }
+		if (const UMaterial* Base = Mat->GetMaterial())
+		{
+			if (NameMatches(Base->GetName())) { return true; }
+		}
+		return false;
+	};
 
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
@@ -2322,21 +2342,24 @@ void ASnorkelerGameMode::CaptureShippedCourtActors()
 		}
 		else if (const AStaticMeshActor* const MeshActor = Cast<AStaticMeshActor>(Actor))
 		{
-			const FString ObjName = Actor->GetName();
-			if (ObjName.StartsWith(TEXT("UWH_")))
+			if (bUseNameLabels)
 			{
-				bIsShippedCourt = true;
-			}
+				if (Actor->GetName().StartsWith(TEXT("UWH_")))
+				{
+					bIsShippedCourt = true;
+				}
 #if WITH_EDITOR
-			if (!bIsShippedCourt && Actor->GetActorLabel().StartsWith(TEXT("UWH_")))
-			{
-				bIsShippedCourt = true;
-			}
+				if (!bIsShippedCourt && Actor->GetActorLabel().StartsWith(TEXT("UWH_")))
+				{
+					bIsShippedCourt = true;
+				}
 #endif
-			// Packaged-build fallback (actor labels are stripped outside the editor): identify
-			// court lines, kerbs, and goal troughs by their court materials inside the floor band.
-			if (!bIsShippedCourt)
+			}
+			else
 			{
+				// Packaged-build fallback (actor labels are stripped outside the editor): identify
+				// court lines, kerbs (including bolted-section M_Kerb), and goal troughs (including
+				// satin-steel M_Goal) by their court materials/base materials inside the floor band.
 				const FVector Loc = Actor->GetActorLocation();
 				if (Loc.Z >= -310.0 && Loc.Z <= -240.0
 					&& Loc.X >= 1150.0 && Loc.X <= 3850.0
@@ -2344,15 +2367,9 @@ void ASnorkelerGameMode::CaptureShippedCourtActors()
 				{
 					if (const UStaticMeshComponent* const SMC = MeshActor->GetStaticMeshComponent())
 					{
-						if (const UMaterialInterface* const Mat = SMC->GetMaterial(0))
+						if (MatchesCourtMaterial(SMC->GetMaterial(0)))
 						{
-							const FString MatName = Mat->GetName();
-							if (MatName.Contains(TEXT("M_CourtLine"))
-								|| MatName.Contains(TEXT("M_Kerb"))
-								|| MatName.Contains(TEXT("M_Goal")))
-							{
-								bIsShippedCourt = true;
-							}
+							bIsShippedCourt = true;
 						}
 					}
 				}
@@ -2361,20 +2378,79 @@ void ASnorkelerGameMode::CaptureShippedCourtActors()
 
 		if (bIsShippedCourt)
 		{
-			ShippedCourtActors.Add(Actor);
-			bool bCollides = Actor->GetActorEnableCollision();
-			if (const AStaticMeshActor* const MeshActor = Cast<AStaticMeshActor>(Actor))
-			{
-				if (const UStaticMeshComponent* const SMC = MeshActor->GetStaticMeshComponent())
-				{
-					bCollides = bCollides && (SMC->GetCollisionEnabled() != ECollisionEnabled::NoCollision);
-				}
-			}
-			ShippedCourtActorCollides.Add(bCollides);
+			OutActors.Add(Actor);
 		}
 	}
+	return OutActors.Num();
+}
 
-	UE_LOG(LogSnorkeler, Log, TEXT("[Court] captured %d shipped standard-court actors"), ShippedCourtActors.Num());
+bool ASnorkelerGameMode::VerifyPackagedCourtFallback(int32& OutByNameCount, int32& OutByFallbackCount, int32& OutDiffCount) const
+{
+	TArray<AActor*> ByName;
+	TArray<AActor*> ByFallback;
+	OutByNameCount = CollectShippedCourtActors(/*bUseNameLabels=*/true, ByName);
+	OutByFallbackCount = CollectShippedCourtActors(/*bUseNameLabels=*/false, ByFallback);
+
+	TSet<AActor*> NameSet(ByName);
+	TSet<AActor*> FallbackSet(ByFallback);
+	OutDiffCount = 0;
+	for (AActor* A : NameSet)
+	{
+		if (!FallbackSet.Contains(A))
+		{
+			++OutDiffCount;
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Court] fallback missed shipped actor: %s"), *A->GetName());
+		}
+	}
+	for (AActor* A : FallbackSet)
+	{
+		if (!NameSet.Contains(A))
+		{
+			++OutDiffCount;
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Court] fallback picked extra actor: %s"), *A->GetName());
+		}
+	}
+	return OutByNameCount > 0 && OutByNameCount == OutByFallbackCount && OutDiffCount == 0;
+}
+
+void ASnorkelerGameMode::CaptureShippedCourtActors()
+{
+	if (bShippedCourtCaptured) { return; }
+	UWorld* const World = GetWorld();
+	if (!World) { return; }
+	bShippedCourtCaptured = true;
+	ShippedCourtActors.Reset();
+	ShippedCourtActorCollides.Reset();
+
+	const bool bIgnoreNames = (CVarCourtIgnoreActorNames.GetValueOnGameThread() != 0);
+	TArray<AActor*> Found;
+	if (!bIgnoreNames)
+	{
+		CollectShippedCourtActors(/*bUseNameLabels=*/true, Found);
+	}
+	// In packaged builds (no editor labels, or when forced by snorkeler.CourtIgnoreActorNames=1),
+	// fall back to material + floor-band discovery.
+	if (bIgnoreNames || Found.Num() <= 2)
+	{
+		CollectShippedCourtActors(/*bUseNameLabels=*/false, Found);
+	}
+
+	for (AActor* const Actor : Found)
+	{
+		ShippedCourtActors.Add(Actor);
+		bool bCollides = Actor->GetActorEnableCollision();
+		if (const AStaticMeshActor* const MeshActor = Cast<AStaticMeshActor>(Actor))
+		{
+			if (const UStaticMeshComponent* const SMC = MeshActor->GetStaticMeshComponent())
+			{
+				bCollides = bCollides && (SMC->GetCollisionEnabled() != ECollisionEnabled::NoCollision);
+			}
+		}
+		ShippedCourtActorCollides.Add(bCollides);
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Court] captured %d shipped standard-court actors (mode=%s)"),
+		ShippedCourtActors.Num(), bIgnoreNames ? TEXT("packaged-fallback") : TEXT("labels"));
 }
 
 void ASnorkelerGameMode::EnsureClubCourtBuilt()
@@ -2665,6 +2741,45 @@ void ASnorkelerGameMode::RefreshSubBoxMarkerGeometry()
 void ASnorkelerGameMode::ApplyCourtSize(EUwhCourtSize Size)
 {
 	if (Size >= EUwhCourtSize::Count) { Size = EUwhCourtSize::Standard; }
+
+	// Safety guard: never switch to club unless the shipped standard-court actors (2 goal triggers
+	// plus court meshes) were actually discovered and can be hidden cleanly, so two courts can never
+	// render or collide on top of each other.
+	if (Size == EUwhCourtSize::Club)
+	{
+		CaptureShippedCourtActors();
+		int32 ShippedGoals = 0;
+		int32 ShippedMeshes = 0;
+		for (const TWeakObjectPtr<AActor>& WeakA : ShippedCourtActors)
+		{
+			if (const AActor* A = WeakA.Get())
+			{
+				if (A->IsA<AUwhGoalActor>()) { ++ShippedGoals; }
+				else if (A->IsA<AStaticMeshActor>()) { ++ShippedMeshes; }
+			}
+		}
+		if (ShippedGoals != 2 || ShippedMeshes < 16)
+		{
+			UE_LOG(LogSnorkeler, Error,
+				TEXT("[Court] refusing switch to club: captured %d shipped actors (%d goals, %d meshes; need 2 goals and >=16 court meshes); staying on standard to avoid overlapping courts."),
+				ShippedCourtActors.Num(), ShippedGoals, ShippedMeshes);
+			Size = EUwhCourtSize::Standard;
+		}
+#if WITH_EDITOR
+		else if (CVarCourtIgnoreActorNames.GetValueOnGameThread() == 0)
+		{
+			int32 ByName = 0, ByFallback = 0, Diffs = 0;
+			if (!VerifyPackagedCourtFallback(ByName, ByFallback, Diffs))
+			{
+				UE_LOG(LogSnorkeler, Error,
+					TEXT("[Court] refusing switch to club: packaged fallback mismatch (by_name=%d by_fallback=%d diffs=%d); staying on standard."),
+					ByName, ByFallback, Diffs);
+				Size = EUwhCourtSize::Standard;
+			}
+		}
+#endif
+	}
+
 	ActiveCourtSize = Size;
 	PendingCourtSize = Size;
 	CourtGeom = UwhCourt::MakeCourtGeometry(ToEngineFreeCourt(Size));

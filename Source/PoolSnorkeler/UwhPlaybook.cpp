@@ -2528,6 +2528,7 @@ TSharedPtr<FJsonObject> FUwhPlayLoader::BuildRunSpec(const FUwhPlay& Play, EUwhT
 	// ---- the spec ---------------------------------------------------------------------
 	TSharedPtr<FJsonObject> Spec = MakeShared<FJsonObject>();
 	Spec->SetStringField(TEXT("name"), RunName.IsEmpty() ? Play.Name : RunName);
+	Spec->SetStringField(TEXT("court"), (Court.GetSize().X <= 2300.0) ? TEXT("club") : TEXT("standard"));
 	Spec->SetNumberField(TEXT("seed"), Setup.Seed);
 	Spec->SetNumberField(TEXT("seconds"), static_cast<double>(Setup.Seconds));
 	Spec->SetNumberField(TEXT("referees"), Setup.Referees);

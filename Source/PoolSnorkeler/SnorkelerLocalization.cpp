@@ -74,6 +74,7 @@ namespace
 		SNORKELER_TEXT_ROW(MenuCurrent, "CURRENT", "ACTUEL", "ACTUAL", "AKTIV", "HUIDIG", "ATTUALE", "ATUAL", "SEÇİLİ", "選択中", "当前"),
 		SNORKELER_TEXT_ROW(MenuPlaying, "PLAYING", "EN COURS", "EN JUEGO", "LÄUFT", "BEZIG", "IN CORSO", "EM JOGO", "OYNANIYOR", "プレー中", "进行中"),
 		SNORKELER_TEXT_ROW(MenuChangesApply, "Changes apply right away", "Les changements s’appliquent aussitôt", "Los cambios se aplican al instante", "Änderungen gelten sofort", "Wijzigingen gelden meteen", "Le modifiche valgono subito", "As mudanças valem na hora", "Değişiklikler hemen uygulanır", "変更はすぐに反映されます", "更改立即生效"),
+		SNORKELER_TEXT_ROW(MenuChangesApplyCourtNext, "Changes apply right away (Court: next game)", "Changements immédiats (Terrain : partie suivante)", "Los cambios se aplican al instante (Campo: siguiente partida)", "Änderungen gelten sofort (Feld: nächstes Spiel)", "Wijzigingen gelden meteen (Veld: volgend spel)", "Le modifiche valgono subito (Campo: prossima partita)", "As mudanças valem na hora (Quadra: próximo jogo)", "Değişiklikler hemen uygulanır (Saha: sonraki oyun)", "変更はすぐ反映（コートは次回から）", "更改立即生效（场地于下局生效）"),
 
 		// ---- home / pause page --------------------------------------------------------------------
 		SNORKELER_TEXT_ROW(HomeWordmarkTop, "UNDERWATER", "HOCKEY", "HOCKEY", "UNTERWASSER", "ONDERWATER", "HOCKEY", "HÓQUEI", "SUALTI", "水中", "水下"),

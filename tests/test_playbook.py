@@ -460,6 +460,59 @@ def test_play_metrics_of_a_scripted_run():
     assert not M.has_plays([plain]) and 'play_expect_pass' not in M.summary_table(plain)
 
 
+def test_club_court_frame_and_run_spec():
+    """claude_playbook.py supports court='club' (21x12 m) with standard as default, and writes 'court' into specs."""
+    f_std = PB.frame('White')
+    f_club = PB.frame('White', court='club')
+    assert f_std['length'] == 2500.0 and f_std['width'] == 1500.0
+    assert f_club['length'] == 2100.0 and f_club['width'] == 1200.0
+    assert f_club['own_goal'] == (1450.0, 1250.0)
+    assert PB.frame('Black', court='club')['own_goal'] == (3550.0, 1250.0)
+
+    # Round-trip to_world / to_uv on club for both teams.
+    for team in ('White', 'Black'):
+        x, y, z = PB.to_world(0.25, 0.75, team, court='club')
+        u, v = PB.to_uv(x, y, team, court='club')
+        assert abs(u - 0.25) < 1e-9 and abs(v - 0.75) < 1e-9 and z == PB.FLOOR_Z
+    # White (0, 0) = (1450, 650); (1, 1) = (3550, 1850).
+    assert PB.to_world(0.0, 0.0, 'White', court='club')[:2] == (1450.0, 650.0)
+    assert PB.to_world(1.0, 1.0, 'White', court='club')[:2] == (3550.0, 1850.0)
+
+    # Shipped play with relative cm distances ('wall-swing') resolves on club using club length/width
+    # and writes 'court': 'club' into the run spec.
+    play = PB.load_play(os.path.join(PLAYBOOK_DIR, 'wall-swing.json'))
+    spec_std = PB.run_spec_from_play(play, team='White', name='ws_std')
+    spec_club = PB.run_spec_from_play(play, team='White', name='ws_club', court='club')
+    assert spec_std['court'] == 'standard'
+    assert spec_club['court'] == 'club'
+    assert spec_club['puck'] != spec_std['puck']
+    # All club placed swimmers & puck must lie inside the club arena (1414..3586, 650..1850).
+    px, py = spec_club['puck']
+    assert 1414.0 <= px <= 3586.0 and 650.0 <= py <= 1850.0, spec_club['puck']
+    for row in spec_club.get('place', []):
+        if 'x' in row and 'y' in row:
+            assert 1414.0 <= row['x'] <= 3586.0 and 650.0 <= row['y'] <= 1850.0, row
+    # Relative cm distance check: in wall-swing, a relative point with 'behind': 200 cm must be
+    # exactly 200 cm behind its anchor in world coordinates on BOTH courts.
+    rel_play = {
+        'version': 1, 'name': 'rel-check', 'formation': '3-3',
+        'setup': {
+            'puck': {'u': 0.5, 'v': 0.5},
+            'players': {
+                'CF': {'at': {'u': 0.5, 'v': 0.5}, 'down': True},
+                'CB': {'at': {'from': 'CF', 'behind': 200, 'side': 150}, 'down': True},
+            },
+        },
+        'phases': [{'id': 'p0', 'rules': {}}],
+    }
+    rs_club = PB.run_spec_from_play(rel_play, team='White', court='club')
+    by_bot = {r['bot']: r for r in rs_club['place']}
+    cf_idx = next(i for i, b in enumerate(rs_club['bots']) if b['position'] == 'CF' and b['team'] == 'White')
+    cb_idx = next(i for i, b in enumerate(rs_club['bots']) if b['position'] == 'CB' and b['team'] == 'White')
+    assert abs((by_bot[cf_idx]['x'] - by_bot[cb_idx]['x']) - 200.0) < 0.2
+    assert abs((by_bot[cb_idx]['y'] - by_bot[cf_idx]['y']) - 150.0) < 0.2
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
     print('vocabulary from %s: %d sensors, %d verbs, %d landmarks'

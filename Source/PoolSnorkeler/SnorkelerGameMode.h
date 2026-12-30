@@ -143,6 +143,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "UWH|Arena") void ApplyCourtSize(EUwhCourtSize Size);
 	/** If a mid-game change is pending, apply it now (called at StartSetup / ResetMatch / ReturnToSetupMenu). */
 	void ApplyPendingCourtSizeIfNeeded();
+	/** Testable collector for shipped standard-court actors: bUseNameLabels=false runs the packaged-build
+	    material+box fallback (also forced at runtime by snorkeler.CourtIgnoreActorNames 1). */
+	int32 CollectShippedCourtActors(bool bUseNameLabels, TArray<AActor*>& OutActors) const;
+	/** Verify that the packaged-build fallback finds the exact same actor set as the editor label path. */
+	bool VerifyPackagedCourtFallback(int32& OutByNameCount, int32& OutByFallbackCount, int32& OutDiffCount) const;
+	/** Reset captured shipped-court cache (for smoke testing both discovery paths). */
+	void ResetShippedCourtCaptureCache() { bShippedCourtCaptured = false; }
+
 	/** Console: `Court standard` / `Court club` (saves choice; defers if a match is running). */
 	UFUNCTION(Exec) void Court(const FString& SizeName);
 	static EUwhCourtSize LoadSavedCourtSize();

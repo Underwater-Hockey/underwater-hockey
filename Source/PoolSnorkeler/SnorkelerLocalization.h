@@ -84,6 +84,7 @@ enum class ESnorkelerText : uint16
 	MenuCurrent,
 	MenuPlaying,
 	MenuChangesApply,
+	MenuChangesApplyCourtNext,
 
 	// ---- home / pause page ----------------------------------------------------------------------
 	HomeWordmarkTop,
