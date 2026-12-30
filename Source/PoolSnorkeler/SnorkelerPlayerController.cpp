@@ -1841,10 +1841,17 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 	UE_LOG(LogSnorkeler, Warning, TEXT("[GraphicsMenuSmoke] not available in Shipping."));
 #else
 	const bool bQuitWhenDone = Options.Contains(TEXT("quit"));
-	const bool bStillsMode = Options.Contains(TEXT("stills"));
+	const bool bBannerStills = Options.Contains(TEXT("banner_stills"));
+	const bool bStillsMode = !bBannerStills && Options.Contains(TEXT("stills"));
+	const bool bVerifyResQuit = Options.Contains(TEXT("verify_res_quit"));
+	const bool bResQuit = !bVerifyResQuit && Options.Contains(TEXT("res_quit"));
 	const bool bVerifyRestart = Options.Contains(TEXT("verify_restart"));
 	FString Prefix = TEXT("i27");
 	FParse::Value(*Options, TEXT("prefix="), Prefix);
+	int32 ExpectW = 0, ExpectH = 0, ExpectMode = -1;
+	FParse::Value(*Options, TEXT("expect_w="), ExpectW);
+	FParse::Value(*Options, TEXT("expect_h="), ExpectH);
+	FParse::Value(*Options, TEXT("expect_mode="), ExpectMode);
 
 	struct FState
 	{
@@ -1852,12 +1859,15 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 		int32 Failures = 0;
 		double StageTime = 0.0;
 		int32 LangIdx = 0;
+		FIntPoint TimeoutExpectRes = FIntPoint::ZeroValue;
+		EWindowMode::Type TimeoutExpectMode = EWindowMode::Windowed;
+		int32 PresetShadowNow = 0;
 	};
 	TSharedRef<FState> State = MakeShared<FState>();
 	State->StageTime = FPlatformTime::Seconds();
 	TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
 
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, State, bQuitWhenDone, bStillsMode, bVerifyRestart, Prefix](float) -> bool
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, State, bQuitWhenDone, bBannerStills, bStillsMode, bVerifyResQuit, bResQuit, bVerifyRestart, Prefix, ExpectW, ExpectH, ExpectMode](float) -> bool
 	{
 		ASnorkelerPlayerController* PC = WeakThis.Get();
 		if (!PC) { return false; }
@@ -1869,6 +1879,37 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 		{
 			UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] %s %s"), bOk ? TEXT("PASS") : TEXT("FAIL"), *What);
 			if (!bOk) { ++State->Failures; }
+		};
+		auto ReadIniDisplay = [](FIntPoint& OutRes, int32& OutMode, bool& OutVSync) -> bool
+		{
+			const FString IniPath = FPaths::FileExists(GGameUserSettingsIni)
+				? GGameUserSettingsIni
+				: (FPaths::GeneratedConfigDir() / ANSI_TO_TCHAR(FPlatformProperties::PlatformName()) / TEXT("GameUserSettings.ini"));
+			FString Text;
+			if (!FFileHelper::LoadFileToString(Text, *IniPath)) { return false; }
+			TArray<FString> Lines;
+			Text.ParseIntoArrayLines(Lines);
+			bool bInSection = false;
+			bool bHasX = false, bHasY = false, bHasMode = false, bHasVSync = false;
+			for (const FString& Raw : Lines)
+			{
+				const FString Line = Raw.TrimStartAndEnd();
+				if (Line.StartsWith(TEXT("[")))
+				{
+					bInSection = Line.Equals(TEXT("[/Script/PoolSnorkeler.SnorkelerGameUserSettings]"), ESearchCase::IgnoreCase);
+					continue;
+				}
+				if (!bInSection) { continue; }
+				FString K, V;
+				if (!Line.Split(TEXT("="), &K, &V)) { continue; }
+				K.TrimStartAndEndInline();
+				V.TrimStartAndEndInline();
+				if (K == TEXT("ResolutionSizeX")) { OutRes.X = FCString::Atoi(*V); bHasX = true; }
+				else if (K == TEXT("ResolutionSizeY")) { OutRes.Y = FCString::Atoi(*V); bHasY = true; }
+				else if (K == TEXT("FullscreenMode")) { OutMode = FCString::Atoi(*V); bHasMode = true; }
+				else if (K == TEXT("bUseVSync")) { OutVSync = V.Equals(TEXT("True"), ESearchCase::IgnoreCase) || V == TEXT("1"); bHasVSync = true; }
+			}
+			return bHasX && bHasY && bHasMode && bHasVSync;
 		};
 		auto TouchAction = [PC](int32 Action) -> bool
 		{
@@ -1892,6 +1933,120 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
 			return false;
 		};
+
+		if (bBannerStills)
+		{
+			const FString ShotDir = FPaths::ScreenShotDir() / TEXT("Issue27");
+			IFileManager::Get().MakeDirectory(*ShotDir, true);
+			if (State->Stage == 0)
+			{
+				if (InStage < 0.8) { return true; }
+				USnorkelerLocalization::SetLanguage(ESnorkelerLanguage::English);
+				PC->OpenGraphics();
+				State->Stage = 1;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 1)
+			{
+				if (InStage < 0.7) { return true; }
+				// Open confirmation banner at current 1280x720 so the offscreen render target stays 1280x720.
+				USnorkelerGraphicsSettings::SetScreenResolutionPending(FIntPoint(1280, 720), USnorkelerGraphicsSettings::DefaultResolutionConfirmSeconds);
+				PC->UpdateMenuState();
+				State->Stage = 2;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 2)
+			{
+				if (InStage < 0.25) { return true; }
+				const FString ShotName = ShotDir / TEXT("pc_720p_confirm_en.png");
+				FScreenshotRequest::RequestScreenshot(ShotName, true, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] screenshot %s"), *ShotName);
+				State->Stage = 3;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 3)
+			{
+				if (InStage < 0.25) { return true; }
+				USnorkelerLocalization::SetLanguage(ESnorkelerLanguage::German);
+				PC->UpdateMenuState();
+				State->Stage = 4;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 4)
+			{
+				if (InStage < 0.25) { return true; }
+				const FString ShotName = ShotDir / TEXT("pc_720p_confirm_de.png");
+				FScreenshotRequest::RequestScreenshot(ShotName, true, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] screenshot %s"), *ShotName);
+				State->Stage = 5;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 5)
+			{
+				if (InStage < 0.25) { return true; }
+				USnorkelerGraphicsSettings::RevertPendingResolution();
+				USnorkelerLocalization::SetLanguage(ESnorkelerLanguage::English);
+				PC->ChooseMenuItem(SnorkelerMenuAction_GraphicsPresetAuto);
+				PC->ChooseMenuItem(SnorkelerMenuAction_GraphicsScenery);
+				PC->UpdateMenuState();
+				State->Stage = 6;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 6)
+			{
+				if (InStage < 0.25) { return true; }
+				const FString ShotName = ShotDir / TEXT("pc_720p_custom_en.png");
+				FScreenshotRequest::RequestScreenshot(ShotName, true, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] screenshot %s"), *ShotName);
+				State->Stage = 7;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 7)
+			{
+				if (InStage < 0.3) { return true; }
+				return Finish();
+			}
+			return Finish();
+		}
+
+		if (bResQuit)
+		{
+			if (InStage < 0.8) { return true; }
+			PC->OpenGraphics();
+			PC->UpdateMenuState();
+			const FIntPoint Res0 = USnorkelerGraphicsSettings::GetScreenResolution();
+			const EWindowMode::Type Mode0 = USnorkelerGraphicsSettings::GetWindowMode();
+			Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq5_touch_res"));
+			Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("seq5_pending_before_quit"));
+			Check(USnorkelerGraphicsSettings::GetScreenResolution() != Res0, TEXT("seq5_live_changed_before_quit"));
+			UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] SEQ5_EXPECT w=%d h=%d mode=%d"), Res0.X, Res0.Y, static_cast<int32>(Mode0));
+			// Exit immediately while confirmation is pending (exercises UGameEngine::PreExit -> SaveSettings).
+			return Finish();
+		}
+
+		if (bVerifyResQuit)
+		{
+			if (InStage < 0.5) { return true; }
+			const FIntPoint LiveRes = USnorkelerGraphicsSettings::GetScreenResolution();
+			const int32 LiveMode = static_cast<int32>(USnorkelerGraphicsSettings::GetWindowMode());
+			FIntPoint IniRes = FIntPoint::ZeroValue;
+			int32 IniMode = -1;
+			bool IniVSync = false;
+			const bool bRead = ReadIniDisplay(IniRes, IniMode, IniVSync);
+			Check(bRead, TEXT("seq5_restart_ini_read"));
+			Check(LiveRes == FIntPoint(ExpectW, ExpectH), FString::Printf(TEXT("seq5_restart_live_res (%dx%d==%dx%d)"), LiveRes.X, LiveRes.Y, ExpectW, ExpectH));
+			Check(LiveMode == ExpectMode, FString::Printf(TEXT("seq5_restart_live_mode (%d==%d)"), LiveMode, ExpectMode));
+			Check(IniRes == FIntPoint(ExpectW, ExpectH), FString::Printf(TEXT("seq5_restart_ini_res (%dx%d==%dx%d)"), IniRes.X, IniRes.Y, ExpectW, ExpectH));
+			Check(IniMode == ExpectMode, FString::Printf(TEXT("seq5_restart_ini_mode (%d==%d)"), IniMode, ExpectMode));
+			return Finish();
+		}
 
 		if (bVerifyRestart)
 		{
@@ -2054,24 +2209,118 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 				Check(TouchAction(SnorkelerMenuAction_GraphicsAntiAliasing), TEXT("touch_aa"));
 				Check(USnorkelerGraphicsSettings::GetActiveSettings(World).AntiAliasingQuality != AaBefore, TEXT("aa_changed"));
 
-				// Verify VSync, WindowMode, Resolution confirm/revert do NOT undo our active preset CVars.
-				const int32 PresetShadowNow = USnorkelerGraphicsSettings::GetActiveSettings(World).ShadowQuality;
-				const bool VSyncBefore = USnorkelerGraphicsSettings::GetVSyncEnabled();
+				// Verify VSync, WindowMode, and Resolution confirmation sequences (live + ini on disk).
+				State->PresetShadowNow = USnorkelerGraphicsSettings::GetActiveSettings(World).ShadowQuality;
+				FIntPoint IniRes = FIntPoint::ZeroValue;
+				int32 IniMode = -1;
+				bool IniVSync = false;
+
+				// Baseline: toggle VSync and WindowMode once outside confirmation so ini has a known baseline.
+				const bool VSyncInit = USnorkelerGraphicsSettings::GetVSyncEnabled();
 				Check(TouchAction(SnorkelerMenuAction_GraphicsVSync), TEXT("touch_vsync"));
-				Check(USnorkelerGraphicsSettings::GetVSyncEnabled() != VSyncBefore, TEXT("vsync_toggled"));
+				Check(USnorkelerGraphicsSettings::GetVSyncEnabled() != VSyncInit, TEXT("vsync_toggled"));
 				Check(TouchAction(SnorkelerMenuAction_GraphicsWindowMode), TEXT("touch_window_mode"));
 
-				// Test resolution pending + revert.
-				const FIntPoint ResBefore = USnorkelerGraphicsSettings::GetScreenResolution();
-				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("touch_resolution"));
-				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("res_confirm_pending"));
-				Check(TouchAction(SnorkelerMenuAction_GraphicsRevertResolution), TEXT("touch_revert_resolution"));
-				Check(!USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("res_reverted_not_pending"));
-				Check(USnorkelerGraphicsSettings::GetScreenResolution() == ResBefore, TEXT("res_reverted_value"));
+				// Seq 1: RES -> VSYNC -> KEEP
+				const FIntPoint Seq1Res0 = USnorkelerGraphicsSettings::GetScreenResolution();
+				const EWindowMode::Type Seq1Mode0 = USnorkelerGraphicsSettings::GetWindowMode();
+				const bool Seq1VSync0 = USnorkelerGraphicsSettings::GetVSyncEnabled();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq1_res"));
+				const FIntPoint Seq1Res1 = USnorkelerGraphicsSettings::GetScreenResolution();
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending() && Seq1Res1 != Seq1Res0, TEXT("seq1_res_pending"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsVSync), TEXT("seq1_vsync"));
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("seq1_still_pending_after_vsync"));
+				Check(USnorkelerGraphicsSettings::GetScreenResolution() == Seq1Res1, TEXT("seq1_live_res_kept_after_vsync"));
+				const bool bS1a = ReadIniDisplay(IniRes, IniMode, IniVSync);
+				Check(bS1a && IniRes == Seq1Res0 && IniMode == static_cast<int32>(Seq1Mode0) && IniVSync == !Seq1VSync0,
+					FString::Printf(TEXT("seq1_ini_old_res_new_vsync (ini=%dx%d m=%d v=%d)"), IniRes.X, IniRes.Y, IniMode, IniVSync ? 1 : 0));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsConfirmResolution), TEXT("seq1_keep"));
+				Check(!USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("seq1_not_pending_after_keep"));
+				Check(USnorkelerGraphicsSettings::GetScreenResolution() == Seq1Res1 && USnorkelerGraphicsSettings::GetVSyncEnabled() == !Seq1VSync0, TEXT("seq1_live_after_keep"));
+				const bool bS1b = ReadIniDisplay(IniRes, IniMode, IniVSync);
+				Check(bS1b && IniRes == Seq1Res1 && IniMode == static_cast<int32>(Seq1Mode0) && IniVSync == !Seq1VSync0,
+					FString::Printf(TEXT("seq1_ini_after_keep (ini=%dx%d m=%d v=%d)"), IniRes.X, IniRes.Y, IniMode, IniVSync ? 1 : 0));
 
-				const IConsoleVariable* ShadowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
-				Check(ShadowCVar && ShadowCVar->GetInt() == PresetShadowNow, TEXT("gus_did_not_undo_preset_shadow"));
+				// Seq 2: RES -> WINDOW MODE -> REVERT
+				const FIntPoint Seq2Res0 = USnorkelerGraphicsSettings::GetScreenResolution();
+				const EWindowMode::Type Seq2Mode0 = USnorkelerGraphicsSettings::GetWindowMode();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq2_res"));
+				const FIntPoint Seq2Res1 = USnorkelerGraphicsSettings::GetScreenResolution();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsWindowMode), TEXT("seq2_winmode"));
+				const EWindowMode::Type Seq2Mode1 = USnorkelerGraphicsSettings::GetWindowMode();
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending() && Seq2Res1 != Seq2Res0 && Seq2Mode1 != Seq2Mode0, TEXT("seq2_live_changed_pending"));
+				const bool bS2a = ReadIniDisplay(IniRes, IniMode, IniVSync);
+				Check(bS2a && IniRes == Seq2Res0 && IniMode == static_cast<int32>(Seq2Mode0),
+					FString::Printf(TEXT("seq2_ini_kept_old_during_pending (ini=%dx%d m=%d)"), IniRes.X, IniRes.Y, IniMode));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsRevertResolution), TEXT("seq2_revert"));
+				Check(!USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("seq2_not_pending_after_revert"));
+				Check(USnorkelerGraphicsSettings::GetScreenResolution() == Seq2Res0 && USnorkelerGraphicsSettings::GetWindowMode() == Seq2Mode0, TEXT("seq2_live_reverted_both"));
+				Check(ReadIniDisplay(IniRes, IniMode, IniVSync) && IniRes == Seq2Res0 && IniMode == static_cast<int32>(Seq2Mode0),
+					FString::Printf(TEXT("seq2_ini_reverted_both (ini=%dx%d m=%d)"), IniRes.X, IniRes.Y, IniMode));
+
+				// Seq 4: RES -> RES -> REVERT (back to the first one)
+				const FIntPoint Seq4Res0 = USnorkelerGraphicsSettings::GetScreenResolution();
+				const EWindowMode::Type Seq4Mode0 = USnorkelerGraphicsSettings::GetWindowMode();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq4_res_first"));
+				const FIntPoint Seq4Res1 = USnorkelerGraphicsSettings::GetScreenResolution();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq4_res_second"));
+				const FIntPoint Seq4Res2 = USnorkelerGraphicsSettings::GetScreenResolution();
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending() && Seq4Res1 != Seq4Res0 && Seq4Res2 != Seq4Res1, TEXT("seq4_two_distinct_res"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsRevertResolution), TEXT("seq4_revert"));
+				Check(!USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("seq4_not_pending_after_revert"));
+				Check(USnorkelerGraphicsSettings::GetScreenResolution() == Seq4Res0 && USnorkelerGraphicsSettings::GetWindowMode() == Seq4Mode0,
+					FString::Printf(TEXT("seq4_live_back_to_first (%dx%d==%dx%d)"), USnorkelerGraphicsSettings::GetScreenResolution().X, USnorkelerGraphicsSettings::GetScreenResolution().Y, Seq4Res0.X, Seq4Res0.Y));
+				const bool bS4 = ReadIniDisplay(IniRes, IniMode, IniVSync);
+				Check(bS4 && IniRes == Seq4Res0 && IniMode == static_cast<int32>(Seq4Mode0),
+					FString::Printf(TEXT("seq4_ini_back_to_first (ini=%dx%d m=%d)"), IniRes.X, IniRes.Y, IniMode));
+
+				// Seq 3: RES -> WINDOW MODE -> timeout (10 s countdown ticks in Stage 1)
+				State->TimeoutExpectRes = USnorkelerGraphicsSettings::GetScreenResolution();
+				State->TimeoutExpectMode = USnorkelerGraphicsSettings::GetWindowMode();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("seq3_res"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsWindowMode), TEXT("seq3_winmode"));
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending()
+					&& USnorkelerGraphicsSettings::GetScreenResolution() != State->TimeoutExpectRes
+					&& USnorkelerGraphicsSettings::GetWindowMode() != State->TimeoutExpectMode, TEXT("seq3_pending_live_changed"));
+				Check(ReadIniDisplay(IniRes, IniMode, IniVSync) && IniRes == State->TimeoutExpectRes && IniMode == static_cast<int32>(State->TimeoutExpectMode),
+					TEXT("seq3_ini_kept_old_during_pending"));
+				State->Stage = 1;
+				State->StageTime = Now;
+				return true;
 			}
+
+			// Phone path finishes here.
+			Check(TouchAction(SnorkelerMenuAction_Back), TEXT("touch_back"));
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Settings, TEXT("back_returned_to_settings"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Custom, TEXT("back_kept_custom"));
+			return Finish();
+		}
+
+		if (State->Stage == 1)
+		{
+			// Wait for the real 10 s resolution confirmation timeout in PlayerTick.
+			if (USnorkelerGraphicsSettings::IsResolutionConfirmPending())
+			{
+				if (InStage < 12.5) { return true; }
+				Check(false, TEXT("seq3_timeout_did_not_fire_within_12.5s"));
+			}
+			else
+			{
+				Check(InStage >= 9.0, FString::Printf(TEXT("seq3_timeout_fired_at_%.1fs"), InStage));
+			}
+			FIntPoint IniRes = FIntPoint::ZeroValue;
+			int32 IniMode = -1;
+			bool IniVSync = false;
+			Check(USnorkelerGraphicsSettings::GetScreenResolution() == State->TimeoutExpectRes
+				&& USnorkelerGraphicsSettings::GetWindowMode() == State->TimeoutExpectMode, TEXT("seq3_live_reverted_both"));
+			const bool bS3 = ReadIniDisplay(IniRes, IniMode, IniVSync);
+			Check(bS3
+				&& IniRes == State->TimeoutExpectRes
+				&& IniMode == static_cast<int32>(State->TimeoutExpectMode),
+				FString::Printf(TEXT("seq3_ini_reverted_both (ini=%dx%d m=%d)"), IniRes.X, IniRes.Y, IniMode));
+
+			const IConsoleVariable* ShadowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+			Check(ShadowCVar && ShadowCVar->GetInt() == State->PresetShadowNow, TEXT("gus_did_not_undo_preset_shadow"));
 
 			// Verify BACK returns to Settings and keeps the saved state.
 			Check(TouchAction(SnorkelerMenuAction_Back), TEXT("touch_back"));

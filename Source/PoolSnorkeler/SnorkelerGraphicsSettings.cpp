@@ -818,10 +818,20 @@ void USnorkelerGameUserSettings::LoadSettings(bool bForceReload)
 
 void USnorkelerGameUserSettings::SaveSettings()
 {
-	// Never persist an unconfirmed resolution on engine shutdown (e.g. Alt+F4 / PreExit).
+	// While a resolution confirmation is open, write the last confirmed resolution and
+	// window mode to disk while leaving the live object on the unconfirmed preview mode.
+	// That way VSync/WindowMode saves or engine shutdown (PreExit) never persist an
+	// unconfirmed mode, and pressing KEEP still saves what is currently on screen.
 	if (GSnkResConfirmPending && GSnkPendingPrevRes.X > 0 && GSnkPendingPrevRes.Y > 0)
 	{
+		const FIntPoint LiveRes = GetScreenResolution();
+		const EWindowMode::Type LiveMode = GetFullscreenMode();
 		SetScreenResolution(GSnkPendingPrevRes);
+		SetFullscreenMode(GSnkPendingPrevMode);
+		Super::SaveSettings();
+		SetScreenResolution(LiveRes);
+		SetFullscreenMode(LiveMode);
+		return;
 	}
 	Super::SaveSettings();
 }
@@ -866,7 +876,10 @@ void USnorkelerGraphicsSettings::SetWindowMode(EWindowMode::Type Mode)
 	if (!GUS) { return; }
 	GUS->SetFullscreenMode(Mode);
 	GUS->ApplyResolutionSettings(false);
-	GUS->ConfirmVideoMode();
+	if (!GSnkResConfirmPending)
+	{
+		GUS->ConfirmVideoMode();
+	}
 	GUS->SaveSettings();
 }
 
@@ -942,6 +955,7 @@ void USnorkelerGraphicsSettings::RevertPendingResolution()
 			GUS->SetFullscreenMode(GSnkPendingPrevMode);
 			GUS->ApplyResolutionSettings(false);
 			GUS->ConfirmVideoMode();
+			GUS->SaveSettings();
 		}
 	}
 }
