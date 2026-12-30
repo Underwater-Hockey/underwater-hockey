@@ -170,6 +170,8 @@ struct FSnkDiveSurfaceState
 	float StickArmLeadWeight = 0.f, StickArmLeadVel = 0.f;
 	float DiveLiftZCm = 0.f,       DiveLiftZVel = 0.f;
 	float RiseFinClearWeight = 0.f;
+	float RiseFinWeightL = 0.f;
+	float RiseFinWeightR = 0.f;
 	float RiseExtraLiftZCm   = 0.f;
 	float RiseExtraLiftZVel  = 0.f;
 	float PrevDrawnPelvisZ   = 0.f;
@@ -198,7 +200,7 @@ struct FSnkDiveSurfaceState
 		AnklePitchDeg = AnklePitchVel = 0.f;
 		StickArmLeadWeight = StickArmLeadVel = 0.f;
 		DiveLiftZCm = DiveLiftZVel = 0.f;
-		RiseFinClearWeight = 0.f;
+		RiseFinClearWeight = RiseFinWeightL = RiseFinWeightR = 0.f;
 		RiseExtraLiftZCm = RiseExtraLiftZVel = 0.f;
 		PrevDrawnPelvisZ = PrevOffPelvisZ = PrevCapsuleZ = 0.f;
 		bPrevPelvisZValid = false;
@@ -211,6 +213,8 @@ struct FSnkDiveSurfaceState
 			&& SurfaceAscentWeight < Eps
 			&& SurfaceFloatWeight < Eps
 			&& RiseFinClearWeight < Eps
+			&& RiseFinWeightL < Eps
+			&& RiseFinWeightR < Eps
 			&& FMath::Abs(RiseExtraLiftZCm) < Eps
 			&& FMath::Abs(PelvisPitchDeg) < Eps
 			&& FMath::Abs(SpinePitchDeg) < Eps

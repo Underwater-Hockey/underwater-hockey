@@ -3432,16 +3432,19 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		&& (MC->bAscendHeld || Vel.Z > 1.f)
 		&& (FloorClrCm < 145.f);
 
-	// Probe base fin tips against the floor during near-floor rise so fins clear the tile without snapping
-	float RiseFinDeficitCm = 0.f;
-	double RiseFloorZ = BasinFloorZ;
-	if (bNearFloorRise)
+	// Probe each base fin tip independently against the floor during near-floor rise;
+	// only correct a fin while it would actually be under the tile, gone by FloorClrCm >= 145 cm.
+	float RiseDeficitL = 0.f;
+	float RiseDeficitR = 0.f;
+	const float RiseHeightFade = bNearFloorRise ? FMath::Clamp((145.f - FloorClrCm) / 30.f, 0.f, 1.f) : 0.f;
+	if (bNearFloorRise && RiseHeightFade > 0.f)
 	{
 		const FVector FinLW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)].TransformPosition(RealFinTipL));
 		const FVector FinRW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].TransformPosition(RealFinTipR));
-		const FVector LowestFin = (FinLW.Z <= FinRW.Z) ? FinLW : FinRW;
-		RiseFloorZ = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, LowestFin, BasinFloorZ, ActorLoc.Z);
-		RiseFinDeficitCm = static_cast<float>((RiseFloorZ + 4.0) - LowestFin.Z);
+		const double FloorZL = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, FinLW, BasinFloorZ, ActorLoc.Z);
+		const double FloorZR = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, FinRW, BasinFloorZ, ActorLoc.Z);
+		RiseDeficitL = static_cast<float>((FloorZL + 1.0) - FinLW.Z);
+		RiseDeficitR = static_cast<float>((FloorZR + 1.0) - FinRW.Z);
 	}
 
 	// Smooth weights
@@ -3454,20 +3457,25 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 	const float TargetFloatW = bSurfaceFloatActive
 		? FMath::Clamp((1.10f - State.SurfaceElapsed) / 0.45f, 0.f, 1.f)
 		: 0.f;
-	// Start bending knees & pointing ankles early as soon as ascent begins near the bottom (before fins swing down)
-	const float EarlyFloorRiseW = bNearFloorRise ? FMath::Clamp((125.f - FloorClrCm) / 45.f, 0.f, 1.f) : 0.f;
-	const float DeficitRiseW    = (bNearFloorRise && RiseFinDeficitCm > 0.f) ? FMath::Clamp(RiseFinDeficitCm / 10.f, 0.f, 1.f) : 0.f;
-	const float TargetRiseFinW  = FMath::Max(EarlyFloorRiseW, DeficitRiseW);
+	const float TargetRiseWL = (bNearFloorRise && RiseDeficitL > 0.f)
+		? FMath::Clamp(RiseDeficitL / 18.f, 0.f, 1.f) * RiseHeightFade
+		: 0.f;
+	const float TargetRiseWR = (bNearFloorRise && RiseDeficitR > 0.f)
+		? FMath::Clamp(RiseDeficitR / 18.f, 0.f, 1.f) * RiseHeightFade
+		: 0.f;
 
 	State.DiveWeight          = FMath::FInterpTo(State.DiveWeight,          TargetDiveW,    Dt, bDiveActive ? 16.f : 8.f);
 	State.SurfaceAscentWeight = FMath::FInterpTo(State.SurfaceAscentWeight, TargetAscentW,  Dt, bAscendingToSurface ? 6.f : 5.f);
 	State.SurfaceFloatWeight  = FMath::FInterpTo(State.SurfaceFloatWeight,  TargetFloatW,   Dt, bSurfaceFloatActive ? 8.f : 5.f);
-	State.RiseFinClearWeight  = FMath::FInterpTo(State.RiseFinClearWeight,  TargetRiseFinW, Dt, (TargetRiseFinW > State.RiseFinClearWeight) ? 10.f : 4.5f);
+	// Ease each fin in and out within ~0.2 s (5.0/s)
+	State.RiseFinWeightL      = FMath::FInterpConstantTo(State.RiseFinWeightL, TargetRiseWL, Dt, 5.0f);
+	State.RiseFinWeightR      = FMath::FInterpConstantTo(State.RiseFinWeightR, TargetRiseWR, Dt, 5.0f);
+	State.RiseFinClearWeight  = FMath::Max(State.RiseFinWeightL, State.RiseFinWeightR);
 
 	// Early out when completely inactive and settled to zero (zero cost in normal play!)
 	if (!bDiveActive && !bAscendingToSurface && !bSurfaceFloatActive && !bNearFloorRise && State.IsNearlyZero(0.02f))
 	{
-		State.DiveWeight = State.SurfaceAscentWeight = State.SurfaceFloatWeight = State.RiseFinClearWeight = 0.f;
+		State.DiveWeight = State.SurfaceAscentWeight = State.SurfaceFloatWeight = State.RiseFinClearWeight = State.RiseFinWeightL = State.RiseFinWeightR = 0.f;
 		State.RiseExtraLiftZCm = 0.f;
 		State.PelvisPitchDeg = State.SpinePitchDeg = State.NeckHeadPitchDeg = 0.f;
 		State.HipFlexDeg = State.KneeFlexDeg = State.AnklePitchDeg = State.StickArmLeadWeight = State.DiveLiftZCm = 0.f;
@@ -3559,16 +3567,6 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		const float W = State.SurfaceAscentWeight;
 		TargetNeckHead   = -30.f * W;
 		TargetSpinePitch = -8.f * W;
-		if (bNearFloorRise)
-		{
-			// Clear fins mainly via early knee bend + pointed ankles + modest hip flexion + slightly slower
-			// head-up torso pitch near the tile. Pelvis lift is handled separately below (<= 12 cm, eased both ways).
-			const float RW = TargetRiseFinW;
-			TargetPelvisPitch = 0.f;
-			TargetHipFlex     = 28.f * RW;
-			TargetKneeFlex    = -84.f * RW;
-			TargetAnklePitch  = 0.f;
-		}
 	}
 
 	// Rate-limit every DOF with smooth acceleration:
@@ -3665,33 +3663,33 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, TargetAnkQ, DiveLegBlend).GetNormalized());
 		}
 	}
-	else if (RiseLegBlend > 0.01f)
+	else if (RiseLegBlend > 0.005f)
 	{
-		// Use the exact same proven ApplyBottomPosture leg-lift axes (+RightVector = hip extension + knee flexion
-		// lifting thigh, shin and pointed fin UP away from the tile), keeping base pointed plantarflexion.
-		const float HipLiftDeg  = FMath::Clamp(State.HipFlexDeg * 0.65f, 0.f, 18.f) * RiseLegBlend;
-		const float KneeLiftDeg = FMath::Clamp(-State.KneeFlexDeg, 0.f, 95.f) * RiseLegBlend;
+		// Bounded per-fin correction while that fin would be under the tile:
+		// <= 15 deg extra hip, <= 25 deg extra knee, <= 70 deg total knee, gentle ankle point,
+		// preserving the alternating flutter kick and trailing legs.
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
+			const float SideW = (Side == 0) ? State.RiseFinWeightL : State.RiseFinWeightR;
+			if (SideW <= 0.005f) { continue; }
 			const int32 HipIdx   = static_cast<int32>(Side == 0 ? ESnkBodyBone::HipL   : ESnkBodyBone::HipR);
 			const int32 KneeIdx  = static_cast<int32>(Side == 0 ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR);
 			const int32 AnkleIdx = static_cast<int32>(Side == 0 ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
 
 			const FQuat BaseHipQ = BoneLocal[HipIdx].GetRotation();
-			const FQuat HipLiftQ(FVector::RightVector, FMath::DegreesToRadians(HipLiftDeg));
+			const FQuat HipLiftQ(FVector::RightVector, FMath::DegreesToRadians(15.f * SideW));
 			const FQuat CandHipQ = (BaseHipQ * HipLiftQ).GetNormalized();
 			BoneLocal[HipIdx].SetRotation(ClampHipLocalRotation(BaseHipQ, CandHipQ, Side));
 
 			const FQuat BaseKneeQ = BoneLocal[KneeIdx].GetRotation();
 			const float BaseKD = MeasureKneeFlexDeg(BaseKneeQ);
-			const float SafeAddKnee = FMath::Clamp(KneeLiftDeg, 0.f, FMath::Max(0.f, FMath::Max(125.f, BaseKD) - BaseKD));
+			const float SafeAddKnee = FMath::Clamp(25.f * SideW, 0.f, FMath::Max(0.f, 70.f - BaseKD));
 			const FQuat KneeLiftQ(FVector::RightVector, FMath::DegreesToRadians(SafeAddKnee));
 			BoneLocal[KneeIdx].SetRotation((BaseKneeQ * KneeLiftQ).GetNormalized());
 
-			// Point toes slightly more (-64 deg) so the fin blade trails clear instead of dipping down
 			const FQuat BaseAnkQ = BoneLocal[AnkleIdx].GetRotation();
 			const FQuat PointAnkQ = FRotator(-64.f, 0.f, 0.f).Quaternion();
-			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, PointAnkQ, RiseLegBlend * 0.7f).GetNormalized());
+			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, PointAnkQ, SideW * 0.45f).GetNormalized());
 		}
 	}
 
@@ -3733,7 +3731,7 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		const float RemDeficit = static_cast<float>((PostFloorZ + 2.0) - PostLowFin.Z);
 		if (RemDeficit > 0.f)
 		{
-			TargetExtraLift = FMath::Clamp(RemDeficit, 0.f, 12.f);
+			TargetExtraLift = FMath::Clamp(RemDeficit, 0.f, 12.f) * RiseHeightFade;
 		}
 	}
 	float RiseLiftStep = 0.f, RiseLiftSpd = 0.f;
