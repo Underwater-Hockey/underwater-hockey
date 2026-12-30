@@ -229,6 +229,7 @@ private:
 	bool bPlaybackPaused = false;
 	double PlaybackTime = 0.0;
 	double LastSeekMs = 0.0;
+	int64 LastSettledSnapRow = -1;
 	float PlaybackSpeed = 1.0f;
 	FString ActiveReplayFilename;
 	FString LegacyNotice;

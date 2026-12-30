@@ -476,6 +476,8 @@ namespace
 		const double kdeg = kf.pawns[0].kick_phase * (180.0 / 3.14159265358979323846);
 		Check(Near(kdeg, 10.0, 1.0), "v2_kick_phase_wrap_interp");
 		Check(kf.pawns[0].has_body_roll && Near(kf.pawns[0].body_roll, 10.0, 1.0), "v2_body_roll_interp");
+		Check(UwhReplay::kMaxRecordedRowsMobile >= 33u * 60u * 10u, "mobile_cap_covers_33min_match");
+		Check(UwhReplay::kMaxRecordedRowsPc >= UwhReplay::kMaxRecordedRowsMobile, "pc_cap_ge_mobile_cap");
 	}
 } // namespace
 

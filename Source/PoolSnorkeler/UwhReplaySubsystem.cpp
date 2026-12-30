@@ -362,12 +362,15 @@ void UUwhReplaySubsystem::Tick(float DeltaTime)
 		UwhReplay::SampledFrame Frame;
 		if (UwhReplay::SampleReplayAt(PlaybackData, PlaybackTime, Frame))
 		{
-			if (Frame.snapped)
+			const int64 RowIdx = static_cast<int64>(Frame.row_index);
+			if (Frame.snapped && RowIdx != LastSettledSnapRow)
 			{
+				LastSettledSnapRow = RowIdx;
 				SettlePlaybackAt(World, PlaybackTime);
 			}
 			else
 			{
+				if (!Frame.snapped) { LastSettledSnapRow = -1; }
 				ApplySampledFrame(World, Frame, static_cast<float>(Step), true, false);
 			}
 		}
@@ -1685,6 +1688,7 @@ void UUwhReplaySubsystem::SettlePlaybackAt(UWorld* World, double TargetTime)
 	{
 		const float FinalDt = static_cast<float>(FMath::Clamp(TargetTime - (T - StepDt), 1.0 / 60.0, StepDt));
 		ApplySampledFrame(World, FinalFrame, FinalDt, true, true);
+		LastSettledSnapRow = FinalFrame.snapped ? static_cast<int64>(FinalFrame.row_index) : -1;
 	}
 
 	LastSeekMs = (FPlatformTime::Seconds() - T0) * 1000.0;

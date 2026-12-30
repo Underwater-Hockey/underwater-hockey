@@ -23,9 +23,9 @@ namespace UwhReplay
 	// A full CMAS championship match is 2 x 15 min = 30 min (+ 3 min halftime + 2 x 5 min overtime = 43 min).
 	// Compact in-memory recording rows (~520 B/row for 6v6 + 3 refs) fit:
 	//   - PC:     27,000 rows = 45 min at 10 Hz (~14 MB RAM)
-	//   - Mobile: 18,000 rows = 30 min at 10 Hz (~9.4 MB RAM, under 12 MB mobile budget)
+	//   - Mobile: 19,800 rows = 33 min at 10 Hz (~10.3 MB RAM, under 12 MB mobile budget)
 	inline constexpr size_t kMaxRecordedRowsPc = 27000;      // 45 min at 10 Hz
-	inline constexpr size_t kMaxRecordedRowsMobile = 18000;  // 30 min at 10 Hz
+	inline constexpr size_t kMaxRecordedRowsMobile = 19800;  // 33 min at 10 Hz (full regulation match)
 	inline constexpr size_t kMaxSavedReplaysPc = 10;
 	inline constexpr size_t kMaxSavedReplaysMobile = 5;
 	inline constexpr size_t kMaxJsonBytes = 64u * 1024u * 1024u;
