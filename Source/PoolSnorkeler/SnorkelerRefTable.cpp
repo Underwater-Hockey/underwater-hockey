@@ -7,6 +7,7 @@
 #include "SnorkelerRefTable.h"
 #include "PoolSnorkeler.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerGraphicsSettings.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerMovementComponent.h"
 #include "PuckActor.h"
@@ -402,6 +403,8 @@ void ASnorkelerRefTable::SpawnOfficials()
 			break;   // keep the seat order: seat 1 waits for seat 0
 		}
 	}
+
+	USnorkelerGraphicsSettings::ApplySceneryToWorld(GetWorld(), false);
 
 	if (!bAllStanding)
 	{
