@@ -693,6 +693,109 @@ def build_goal_material():
     return mat
 
 
+# The pitch barrier (M_Kerb). Everything below is read off the world position, so the four long
+# boxes build_uwh_court lays down need no extra meshes, UVs or draw calls. Shared by the colour and
+# the roughness node: `along` runs the length of the barrier face being shaded, `h` is the height
+# above the pool floor. Seams sit half a section off the grid so none lands on a corner.
+_KERB_COMMON_HLSL = r"""
+float3 an = abs(N);
+float h = WPos.z - FloorZ;
+float sx = WPos.x / SectionLength + 0.5;
+float sy = WPos.y / SectionLength + 0.5;
+// distance (cm) to the nearest section joint along the face; the top face tests both axes
+float dx = abs(frac(sx) - 0.5) * SectionLength;
+float dy = abs(frac(sy) - 0.5) * SectionLength;
+float dj = an.z > 0.5 ? min(dx, dy) : (an.x > an.y ? dy : dx);
+float sec = an.x > an.y ? floor(sy) : floor(sx);
+float side = 1.0 - step(0.5, an.z);
+float joint = 1.0 - smoothstep(0.15, 0.45, dj);
+// two shallow grooves along the extrusion, and a rubber seal against the tile
+float g1 = 1.0 - smoothstep(0.25, 0.7, abs(h - Height * 0.34));
+float g2 = 1.0 - smoothstep(0.25, 0.7, abs(h - Height * 0.67));
+float groove = side * max(g1, g2);
+float seal = side * (1.0 - smoothstep(SealHeight - 0.3, SealHeight + 0.3, h));
+// a bolt each side of every joint, low and high on the face
+float bh = min(abs(h - Height * 0.17), abs(h - Height * 0.84));
+float bd = length(float2(abs(dj - 7.0), bh));
+float bolt = side * (1.0 - smoothstep(0.75, 1.0, bd));
+float boltRing = side * (1.0 - smoothstep(1.05, 1.35, bd)) * (1.0 - bolt);
+"""
+
+_KERB_COLOR_HLSL = _KERB_COMMON_HLSL + r"""
+// each section a touch lighter or darker than its neighbours, as separate anodised lengths are
+float tone = 0.94 + 0.12 * frac(sin(sec * 12.9898) * 43758.5453);
+// faint brushing along the length
+float along = an.x > an.y ? WPos.y : WPos.x;
+float brush = 0.97 + 0.03 * sin(h * 9.0 + sin(along * 0.05) * 2.0);
+float3 c = Metal * tone * brush;
+c *= 1.0 - 0.45 * groove;
+c *= 1.0 - 0.75 * joint;
+c *= 1.0 - 0.55 * boltRing;
+c = lerp(c, Metal * 1.25, bolt);
+c = lerp(c, Seal, seal);
+return c;
+"""
+
+_KERB_ROUGH_HLSL = _KERB_COMMON_HLSL + r"""
+float r = Rough;
+r = lerp(r, 0.75, max(groove, joint));
+r = lerp(r, 0.28, bolt);
+r = lerp(r, 0.85, seal);
+return r;
+"""
+
+
+def build_kerb_material(floor_z=FLOOR_Z, height=40.0):
+    """M_Kerb: the barrier round the pitch as sections of anodised aluminium.
+
+    Where a side line is not a pool wall the sport uses a low barrier, and the portable ones are
+    lengths of aluminium fixed to the pool bottom. This draws that on the plain boxes: 2.5 m
+    sections with a dark joint and four bolts at each, two grooves along the extrusion and a rubber
+    seal on the tile. Colour and roughness only (no normal map, no texture), so it costs a few
+    arithmetic operations a pixel and is the same graph on ES3.1. It was one flat dark grey."""
+    mat = new_material("M_Kerb")
+    wpos = node(mat, unreal.MaterialExpressionWorldPosition, -900, 0)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -900, 120)
+    metal = node(mat, unreal.MaterialExpressionVectorParameter, -900, 240, parameter_name="Color",
+                 default_value=unreal.LinearColor(0.38, 0.42, 0.45, 1.0))
+    metal3 = node(mat, unreal.MaterialExpressionComponentMask, -720, 240, r=True, g=True, b=True, a=False)
+    connect(metal, "", metal3, "Input")
+    seal = node(mat, unreal.MaterialExpressionVectorParameter, -900, 420, parameter_name="SealColor",
+                default_value=unreal.LinearColor(0.025, 0.027, 0.03, 1.0))
+    seal3 = node(mat, unreal.MaterialExpressionComponentMask, -720, 420, r=True, g=True, b=True, a=False)
+    connect(seal, "", seal3, "Input")
+    scalars = {}
+    for i, (name, value) in enumerate((("FloorZ", floor_z), ("Height", height), ("SectionLength", 250.0),
+                                       ("SealHeight", 2.5), ("Roughness", 0.42))):
+        scalars[name] = node(mat, unreal.MaterialExpressionScalarParameter, -900, 600 + i * 90,
+                             parameter_name=name, default_value=value)
+    shared = ["WPos", "N", "FloorZ", "Height", "SectionLength", "SealHeight"]
+
+    def wire(n):
+        connect(wpos, "", n, "WPos")
+        connect(nrm, "", n, "N")
+        for name in shared[2:]:
+            connect(scalars[name], "", n, name)
+
+    col = custom_node(mat, -420, 0, _KERB_COLOR_HLSL, shared + ["Metal", "Seal"], "CMOT_FLOAT3", "BarrierColour")
+    wire(col)
+    connect(metal3, "", col, "Metal")
+    connect(seal3, "", col, "Seal")
+    connect_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = custom_node(mat, -420, 320, _KERB_ROUGH_HLSL, shared + ["Rough"], "CMOT_FLOAT1", "BarrierRoughness")
+    wire(rough)
+    connect(scalars["Roughness"], "", rough, "Rough")
+    connect_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Mostly a dielectric on purpose: the phone renderer has no reflections to light a metal with,
+    # and drew a metallic barrier near black.
+    met = node(mat, unreal.MaterialExpressionConstant, -420, 560, r=0.15)
+    connect_prop(met, "", unreal.MaterialProperty.MP_METALLIC)
+    spec = node(mat, unreal.MaterialExpressionConstant, -420, 640, r=0.6)
+    connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(mat)
+    return mat
+
+
 _GRASS_MACRO_HLSL = r"""
 // Dual-scale rotated turf sampling + organic sunlit/shaded meadow patches so 200 m lawns never stripe.
 float2 uv1 = WPos.xy / 370.0;
@@ -1975,7 +2078,7 @@ def build_materials(tex):
                      ("metal", lambda: build_simple("M_Metal", (0.88, 0.90, 0.92, 1), 0.18, metallic=1.0)),
                      ("courtline", build_courtline_material),
                      ("goal", build_goal_material),
-                     ("kerb", lambda: build_simple("M_Kerb", (0.11, 0.13, 0.15, 1), 0.55, metallic=0.05)),
+                     ("kerb", build_kerb_material),
                      ("grate", build_grate_material),
                      ("skin", build_skin_material),
                      ("mask_glass", build_mask_glass_material),
