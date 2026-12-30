@@ -17,6 +17,7 @@
 #include "InputCoreTypes.h"
 // ECoachCameraMode is a UENUM parameter of SetCoachCamera, so UHT needs the whole type.
 #include "CoachCameraPawn.h"
+#include "UwhReplaySubsystem.h"
 #include "SnorkelerPlayerController.generated.h"
 
 class ASnorkelerCharacter;
@@ -78,6 +79,8 @@ enum class ESnorkelerMenuPage : uint8
 	Coach,
 	/** GRAPHICS, under GAME SETTINGS (docs/graphics_settings.md); BACK returns to GAME SETTINGS. */
 	Graphics,
+	/** REPLAYS, under COACH (docs/replays.md); BACK returns to COACH. */
+	Replays,
 };
 
 /** FSnorkelerMenuItem::Action values. 0..4 are EUwhGameSetup values; everything else is listed here.
@@ -140,6 +143,13 @@ enum ESnorkelerMenuAction : int32
 	/** PLAYBOOK: SnorkelerMenuAction_PlayFirst + index into the scanned play list (400 .. 499). */
 	SnorkelerMenuAction_PlayFirst = 400,
 	SnorkelerMenuAction_PlayLast = 499,
+	/** REPLAYS (docs/replays.md): free block 500..689. */
+	SnorkelerMenuAction_OpenReplays = 500,
+	SnorkelerMenuAction_WatchLastReplay = 501,
+	SnorkelerMenuAction_ReplayWatchFirst = 510,
+	SnorkelerMenuAction_ReplayWatchLast = 599,
+	SnorkelerMenuAction_ReplayDeleteFirst = 600,
+	SnorkelerMenuAction_ReplayDeleteLast = 689,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -584,6 +594,16 @@ public:
 	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachReplay();
 	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachCycleSpeed();
 	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachCycleCamera();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachNextEvent();
+	UFUNCTION(Exec, BlueprintCallable, Category = "Coach") void CoachPrevEvent();
+	/** Load and play a saved replay under the coach camera (docs/replays.md). */
+	bool StartReplayPlayback(const FString& FilenameOrPath, bool bAllowAbsolutePath, FString& OutError);
+	/** Automated replay verification test (dev builds only): record 6v6, play back, measure error, controls, leave, new match. */
+	UFUNCTION(Exec) void ReplaySmokeTest(const FString& Options = TEXT(""));
+	/** Timeline scrubber & next-event button rects set by HUD during replay playback for click/touch seeking. */
+	FBox2D ReplayScrubRect = FBox2D(ForceInit);
+	FBox2D ReplayEventBtnRect = FBox2D(ForceInit);
+	FBox2D ReplayLeaveBtnRect = FBox2D(ForceInit);
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
 	    screenshot per stage. `CoachSmokeTest quit` exits when done. Used to check the flow on a desktop. */
@@ -707,6 +727,9 @@ protected:
 	void UpdateLanguageLayout(int32 SizeX, int32 SizeY);
 	/** The GRAPHICS page: presets, sliders, toggles, live fps/ms readout; BACK at the top-left. */
 	void UpdateGraphicsLayout(int32 SizeX, int32 SizeY);
+	void UpdateReplaysLayout(int32 SizeX, int32 SizeY);
+	void ScanSavedReplays();
+	bool TryHandleReplayTimelineInput(const FVector2D& Pos, bool bIsPress);
 	/** The PLAYBOOK page: one tile per play (name + description), the loaded one marked PLAYING; BACK at the top-left. */
 	void UpdateCoachLayout(int32 SizeX, int32 SizeY);
 	/** Lists the .json files in Content/Playbook into CoachPlays (name and description read from each file). Cheap enough to
@@ -718,6 +741,8 @@ protected:
 	void OnCoachKeyReplay();
 	void OnCoachKeySpeed();
 	void OnCoachKeyCamera();
+	void OnCoachKeyNextEvent();
+	void OnCoachKeyPrevEvent();
 	/** The touch button pressed, as the matching Coach* action. */
 	void PressCoachButton(ESnorkelerTouchButton Button);
 	/** Clears the laid-out page, keeping bOpen / Page, and sets the point scale. */
@@ -864,6 +889,11 @@ protected:
 	FString ActiveCoachPlayFile;
 	/** Why the last StartCoachPlay failed, shown in the PLAYBOOK header until the page is left. */
 	FString CoachMenuError;
+	TArray<FUwhReplayListEntry> SavedReplays;
+	FString ReplayMenuError;
+	int32 ReplayDeleteArmedIndex = INDEX_NONE;
+	double ReplayDeleteArmedUntil = 0.0;
+	bool bDraggingReplayTimeline = false;
 	/** PAUSE froze the world (SetGamePaused) as well as the play clock, so a menu closing over it re-freezes. */
 	bool bCoachFrozen = false;
 };

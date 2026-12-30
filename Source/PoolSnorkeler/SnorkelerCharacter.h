@@ -52,6 +52,7 @@ public:
 	/** Read-only presentation state for USnorkelerWaterAudioComponent (docs/audio.md). */
 	float GetUnderwaterBlend() const { return UnderwaterBlend; }
 	float GetKickPhase() const { return KickPhase; }
+	float GetReplayPhaseRad() const { return (GetSwimState() == ESwimState::Surface && GetVelocity().Size() < 45.f) ? FMath::Fmod(IdleTreadPhase + IdlePhaseOffset, 2.f * UE_PI) : KickPhase; }
 	float GetKickWeight() const { return KickWeight; }
 	USceneComponent* GetHeadGear() const { return HeadGear; }
 	USceneComponent* GetFootGearL() const { return FootGearL; }
@@ -90,6 +91,72 @@ public:
 	    ResetPlayerToOwnWall leaves a spectator human where it is, and the sampler does not list
 	    them. Default false: nothing changes for a normal match. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") bool bSpectator = false;
+	/** Replay playback mode (docs/replays.md): passive visual swimmer driven by UUwhReplaySubsystem. */
+	bool bReplayPlayback = false;
+	ESwimState ReplaySwimState = ESwimState::Surface;
+	FVector ReplayVelocity = FVector::ZeroVector;
+	bool bReplayHasTilt = false;
+	float ReplayTilt = 0.f;
+	bool bReplayHasKickPhase = false;
+	float ReplayKickPhase = 0.f;
+	bool bReplayHasBodyRoll = false;
+	float ReplayBodyRoll = 0.f;
+	float ReplayReachWeight = 0.f;
+	uint32 ReplayAnimFlagsPrev = 0u;
+	bool bHasReplaySkin = false;
+	FLinearColor ReplaySkinColor = FLinearColor(0.70f, 0.46f, 0.34f);
+	bool bHasReplayHair = false;
+	FLinearColor ReplayHairColor = FLinearColor(0.030f, 0.018f, 0.011f);
+	bool bHasReplayEye = false;
+	FLinearColor ReplayEyeColor = FLinearColor(0.10f, 0.045f, 0.018f);
+	bool bHasReplaySuit = false;
+	FLinearColor ReplaySuitColor = FLinearColor(0.86f, 0.87f, 0.89f);
+	bool bHasReplayGlove = false;
+	FLinearColor ReplayGloveColor = FLinearColor(0.05f, 0.50f, 0.95f);
+	bool bHasReplayFin = false;
+	FLinearColor ReplayFinColor = FLinearColor(0.90f, 0.78f, 0.05f);
+	bool bHasReplayBuild = false;
+	ESnkBuild ReplayBuild = ESnkBuild::Athletic;
+	bool bHasReplayFace = false;
+	int32 ReplayFace = 0;
+	bool bHasReplayStubble = false;
+	float ReplayStubble = 0.f;
+
+	virtual FVector GetVelocity() const override;
+	float GetCurrentTilt() const { return CurrentTilt; }
+	float GetCurrentBodyRoll() const { return CurrentEffectiveRoll; }
+	FLinearColor GetResolvedSkinColor() const { return ResolveSkinColor(); }
+	ESnkBuild GetResolvedBuild() const { return ResolveBuild(); }
+	int32 GetResolvedFace() const { return ResolveFace(); }
+	float GetResolvedStubble() const { return ResolveStubble(); }
+	void GetResolvedFaceColors(FLinearColor& OutHair, FLinearColor& OutEyes) const { ResolveFaceColors(OutHair, OutEyes); }
+	FLinearColor GetResolvedSuitColor() const;
+	FLinearColor GetResolvedGloveColor() const;
+	FLinearColor GetResolvedFinColor() const;
+	bool GetSuitCoversTorso() const { return bSuitCoversTorso; }
+	void SetSuitCoversTorso(bool bOn) { bSuitCoversTorso = bOn; }
+	struct FDrawnLimbSnapshot
+	{
+		FVector Head = FVector::ZeroVector;
+		FVector HandL = FVector::ZeroVector;
+		FVector HandR = FVector::ZeroVector;
+		FVector StickTip = FVector::ZeroVector;
+		FVector KneeL = FVector::ZeroVector;
+		FVector KneeR = FVector::ZeroVector;
+		FVector FinTipL = FVector::ZeroVector;
+		FVector FinTipR = FVector::ZeroVector;
+		bool bValid = false;
+	};
+	FDrawnLimbSnapshot GetDrawnLimbSnapshot() const;
+	uint32 GetReplayDiveFlags() const;
+	uint32 GetReplayAnimFlags() const;
+	float GetReplayStickReachWeight() const;
+	void ApplyReplayPose(const FVector& Loc, float YawDeg, const FVector& Vel, ESwimState Swim,
+		bool bHasTilt, float TiltDeg, uint32 DiveFlags, uint32 AnimFlags, float ReachWeight,
+		bool bHasKickPhase, float KickPhaseRad, bool bHasBodyRoll, float BodyRollDeg, ESnorkelerSignal Sig, APuckActor* Carried);
+	void ResetReplayAnimationState(ESwimState InitialSwim, float InitialYawDeg, const FVector& InitialLoc);
+	void StepReplayKinematics(float DeltaSeconds);
+	void StepReplaySkin(float DeltaSeconds, bool bUploadMesh, bool bForceSkin);
 
 	// ---- substitutions (docs/substitutions.md) --------------------------------
 	/** Active = in the game. Bench / ToBench swimmers are in the water but off every roster, never touch
@@ -441,7 +508,9 @@ protected:
 	/** Orange shirt, red cap, orange gloves, pusher hidden. Called from BeginPlay when bReferee. The
 	    shirt, the open right hand and the gloved left hand are geometry of the skinned body, chosen
 	    by bReferee when it is built; this only tints them. */
+public:
 	void ApplyRefereeKit();
+protected:
 	/** Overrides the arm targets while a signal is held; runs right after UpdateBodyAnimation. */
 	void UpdateSignalPose(float DeltaSeconds);
 	/** Steers the pawn toward AutoPilotTarget while bAutoPilot (called from Tick before movement). */
@@ -452,7 +521,8 @@ protected:
 	    renderer: a no-op under -nullrhi, behind a mannequin and on a dedicated server. */
 	void RebuildSkinnedBody();
 	/** Skins the body to this frame's joint transforms. Runs last in the pose part of Tick. */
-	void UpdateSkinnedBody(float DeltaSeconds);
+	void UpdateSkinnedBody(float DeltaSeconds, bool bUploadMesh = true);
+	FDrawnLimbSnapshot LastDrawnLimbs;
 	/** Linear skin colour for this pawn: SkinColor, or a tone picked by name for bots and referees. */
 	FLinearColor ResolveSkinColor() const;
 	/** Physique of the generated body, picked by name for bots and referees. */

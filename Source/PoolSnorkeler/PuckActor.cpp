@@ -1401,9 +1401,39 @@ void APuckActor::TickFlight(float DeltaSeconds)
 }
 
 // ---------------------------------------------------------------------------
+void APuckActor::SetReplayPlayback(bool bOn)
+{
+	bReplayPlayback = bOn;
+	if (PuckMesh)
+	{
+		PuckMesh->SetGenerateOverlapEvents(!bOn);
+	}
+	if (bOn)
+	{
+		Carrier = nullptr;
+		ResetVisualPresentation();
+		if (SlideAudio && SlideAudio->IsPlaying()) { SlideAudio->Stop(); }
+	}
+}
+
+void APuckActor::ApplyReplayState(const FVector& NewLocation, bool bHasRotation, const FRotator& NewRotation,
+	EPuckMotion NewMotion, ASnorkelerCharacter* NewCarrier)
+{
+	if (!bReplayPlayback) { return; }
+	Motion = NewMotion;
+	Carrier = NewCarrier;
+	SetActorLocationAndRotation(NewLocation, bHasRotation ? NewRotation : FRotator::ZeroRotator,
+		false, nullptr, ETeleportType::TeleportPhysics);
+	if (PuckVisualMesh)
+	{
+		PuckVisualMesh->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+	}
+}
+
 void APuckActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bReplayPlayback) { return; }
 
 	if (PickupLock > 0.f)
 	{

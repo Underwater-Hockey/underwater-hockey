@@ -96,7 +96,7 @@ void ASnorkelerCharacter::ApplyRefereeKit()
 		return M;
 	};
 	UMaterialInterface* CapCol   = MID(RefereeCapColor, 0.45f);
-	UMaterialInterface* GloveCol = MID(RefereeGloveColor, 0.55f);
+	UMaterialInterface* GloveCol = MID(GetResolvedGloveColor(), 0.55f);
 	UMaterialInterface* VestCol  = MID(RefereeVestColor, 0.9f);
 
 	// ---- tints: re-applied on every call, so SetTeam -> ApplyGearMaterials can never leave the

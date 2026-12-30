@@ -70,6 +70,7 @@ public:
 
 	// ---- modes --------------------------------------------------------------
 	UFUNCTION(BlueprintCallable, Category = "Coach|Camera") void SetMode(ECoachCameraMode NewMode);
+	void SetFreePose(const FVector& Loc, const FRotator& Rot) { FreeRotation = Rot; SetActorLocationAndRotation(Loc, Rot); }
 	UFUNCTION(BlueprintPure, Category = "Coach|Camera") ECoachCameraMode GetMode() const { return Mode; }
 	UFUNCTION(BlueprintPure, Category = "Coach|Camera") FString GetModeName() const;
 	/** "overhead" / "follow" / "eye" / "free" / "off", case-insensitive. False when unrecognised. */
