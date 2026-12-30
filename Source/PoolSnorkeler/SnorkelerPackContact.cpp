@@ -1812,6 +1812,29 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 		}
 	}
 
+	// Feed guarded values back into persistent State and zero velocities on any clamped channel so
+	// State never accumulates unapplied shift against a kerb and release eases smoothly at capped speed.
+	auto SyncVec = [](FVector& St, FVector& Vel, const FVector& Dr)
+	{
+		if (FVector::DistSquared(St, Dr) > 1e-4) { St = Dr; Vel = FVector::ZeroVector; }
+	};
+	auto SyncFlt = [](float& St, float& Vel, float Dr)
+	{
+		if (FMath::Abs(St - Dr) > 1e-3f) { St = Dr; Vel = 0.f; }
+	};
+	SyncVec(State.TorsoShiftWorld, State.TorsoShiftVel, DrawState.TorsoShiftWorld);
+	SyncFlt(State.TorsoPitchDeg,   State.TorsoPitchVel, DrawState.TorsoPitchDeg);
+	SyncFlt(State.TorsoYawDeg,     State.TorsoYawVel,   DrawState.TorsoYawDeg);
+	SyncFlt(State.UprightFixDeg,   State.UprightFixVel, DrawState.UprightFixDeg);
+	SyncVec(State.FreeArmRotVecDeg, State.FreeArmRotVel, DrawState.FreeArmRotVecDeg);
+	SyncFlt(State.FreeElbowDeg,    State.FreeElbowVel,  DrawState.FreeElbowDeg);
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		SyncVec(State.LegHipRotVecDeg[Side], State.LegHipRotVel[Side], DrawState.LegHipRotVecDeg[Side]);
+		SyncFlt(State.LegKneeDeg[Side],      State.LegKneeVel[Side],   DrawState.LegKneeDeg[Side]);
+		SyncFlt(State.LegAnkleDeg[Side],     State.LegAnkleVel[Side],  DrawState.LegAnkleDeg[Side]);
+	}
+
 	// Same-frame pre-layer vs post-layer WorldStatic penetration check (only when PackOverlapLog != 0)
 	if (CVarSnorkelerPackOverlapLog.GetValueOnGameThread() != 0 && Clearance < 130.0)
 	{
