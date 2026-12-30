@@ -94,6 +94,12 @@ public:
 	/** The focus point Overhead uses when follow-puck is off (world, on the floor plane). */
 	UFUNCTION(BlueprintPure, Category = "Coach|Camera") FVector GetFocusPoint() const { return FocusPoint; }
 	UFUNCTION(BlueprintCallable, Category = "Coach|Camera") void SetFocusPoint(FVector World);
+	/** Override overhead yaw (used by the scenario editor to lay the 25 m court horizontally on wide screens). */
+	void SetOverheadYawOverride(bool bEnable, float YawDeg = 0.f);
+	/** Snap overhead camera immediately to FocusPoint / OverheadHeight without smoothing lag. */
+	void SnapOverheadPose();
+	/** Block all camera Enhanced Input (used while the scenario editor owns input). */
+	void SetInputBlocked(bool bBlocked);
 
 	// ---- eye mode ------------------------------------------------------------
 	/** Which POSITION to look through. Stored as a position, not a pawn, so a re-staged scenario
@@ -120,7 +126,7 @@ public:
 	/** Overhead height above the water plane (cm). The Python coach-cam recipe used 900. */
 	UPROPERTY(EditAnywhere, Category = "Coach|Camera") float OverheadHeight = 900.f;
 	UPROPERTY(EditAnywhere, Category = "Coach|Camera") float OverheadMinHeight = 300.f;
-	UPROPERTY(EditAnywhere, Category = "Coach|Camera") float OverheadMaxHeight = 2500.f;
+	UPROPERTY(EditAnywhere, Category = "Coach|Camera") float OverheadMaxHeight = 3500.f;
 	UPROPERTY(EditAnywhere, Category = "Coach|Camera") float OverheadFOV = 95.f;
 	/** How fast the overhead focus chases the puck (1/s). High enough to keep up, low enough that a
 	    bumped puck does not jolt the whole picture. */
@@ -251,4 +257,7 @@ protected:
 	bool bWaterHidden = false;
 	/** Set once the post-process blendable has been added (or found missing). */
 	bool bPostProcessConfigured = false;
+	bool bOverheadYawOverride = false;
+	float OverheadYawOverrideDeg = 0.f;
+	bool bInputBlocked = false;
 };

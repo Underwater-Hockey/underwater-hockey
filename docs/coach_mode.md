@@ -924,3 +924,51 @@ Coach mode no longer needs the console, which a Shipping / TestFlight build does
   hit-testing: `UnrealEditor-Cmd <uproject> /Game/Pool/Maps/PoolLevel -game -nullrhi -nosound -unattended
   -ExecCmds="CoachSmokeTest quit"` → 0 failures (2026-09-16). A rendered run from a shell on the Mac
   stalls at Metal init, so the on-screen layout (menu tiles, coach row) has not been seen rendered from here.
+
+## Scenario editor
+
+Coaches can author and edit plays directly in the app without hand-editing JSON:
+
+* **Entry & landscape court framing**: **COACH -> NEW SCENARIO** opens a blank court under the
+  overhead coach camera with nothing moving; **EDIT** on any row in **PLAYBOOK** loads that play into
+  the editor. The court is framed horizontally (long side left to right, both goal lines visible)
+  inside the free area between the top and bottom bars, including when the two-row swimmer panel is
+  open and under phone notch safe-zone insets (`CanvasOrigin`).
+* **Placing, single-finger dragging & input blocking**: drag swimmers of both teams (1-6 a side) and
+  the puck with mouse or fingers. Positions are clamped to the court and kept separated from one
+  another using the same team-relative pitch frame (`FUwhPlayFrame`) as the playbook loader. One
+  finger owns an active touch drag (additional fingers are ignored, and focus loss cancels the drag).
+  While the editor is open, keyboard, gamepad, and mouse-wheel inputs are consumed by the editor so
+  nothing outside reacts (`M` / `Start` / `Escape` act like `BACK`).
+* **Swimmer panel**: tapping a swimmer opens bottom controls (`>= 44 pt` inside the safe area) for
+  formation position, starting depth (`BOTTOM` / `SURFACE`), puck possession (`PUCK`), `REMOVE`, and
+  a simple first-phase job for attacking swimmers (`NORMAL`, `STAY`, `GO TO` with tap-on-court target,
+  `CHASE`, `CARRY`, `PASS` to a teammate) mapping to the existing playbook verbs.
+* **Scenario settings**: when no swimmer is selected, the bottom bar sets attacking side (`WHITE` /
+  `BLACK`, serialized in the standard `"team"` field), formation (`3-3`, `2-3-1`, `3-2-1`, `3-1-2`,
+  `2-2-2`), opponents (`DEFAULT`, `PASSIVE`, `STATIC`), breath (`GENEROUS`, `REAL`, `OFF`), referee
+  count (`0-3`), and length (`15-120 s`).
+* **Lossless multi-phase editing**: when editing an existing play with later phases, `rules`, `expect`,
+  `notes`, or unknown keys, the engine-free model (`UwhScenarioEditor.h/.cpp`) preserves the original
+  JSON tree and updates only the fields edited by the coach, while showing an on-screen notice that
+  later phases stay unchanged.
+* **Try, Edit, Unsaved Draft & Undo**: **TRY IT** launches the scenario immediately through
+  `UUwhPlaybookSubsystem` (existing coach runtime); **EDIT** returns directly to the same editor
+  layout and undo stack (at least 20 edits). If the coach leaves **TRY IT** via **MENU -> END GAME**,
+  unsaved work stays available via **CONTINUE DRAFT** in **PLAYBOOK**.
+* **Safe storage, paging & run-spec export**: user-authored plays are written atomically (`.tmp` then
+  rename) to `Saved/Playbook/` (writable in packaged phone builds) with strict filename sanitization
+  (no path separators, no Windows reserved names, length limit), a 512 KB read cap, and an own-play
+  limit (`30`, with an on-screen notice when reached). Shipped plays in `Content/Playbook/` are never
+  written to: saving one writes a copy to `Saved/Playbook/`. Own plays appear in **PLAYBOOK** marked
+  `[OWN]` with a 2-press **DELETE** button; **PLAYBOOK** and **REPLAYS** paginate with **PREV** /
+  **NEXT** so shipped plays and older replays remain reachable on phone screens. **EXPORT** writes a
+  `docs/sim_harness.md` run spec to `Saved/Playbook/specs/` via `FUwhPlayLoader::BuildRunSpec` and
+  shows the destination path on screen.
+* **Checks**: `tests/test_scenario_editor.py` runs engine-free C++ and Python contract tests (lossless
+  shipped-play round-trips, mirroring, `"team": "black"` serialization, 1-6 limits, bad names,
+  broken/oversized files, schema validation); `ScenarioEditorSmokeTest [stills] [es31] [quit]` drives
+  real pointer/button inputs and verifies court/goal fit, 5 cm by-name world placement, Black
+  attacking from **PLAYBOOK**, 124 px simulated safe-zone inset, second-finger drag ownership,
+  unsaved draft survival across **END GAME**, 12 own plays across pages, shipped-copy editing, and
+  self-cleanup.

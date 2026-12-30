@@ -18,6 +18,7 @@
 // ECoachCameraMode is a UENUM parameter of SetCoachCamera, so UHT needs the whole type.
 #include "CoachCameraPawn.h"
 #include "UwhReplaySubsystem.h"
+#include "UwhScenarioEditorUI.h"
 #include "SnorkelerPlayerController.generated.h"
 
 class ASnorkelerCharacter;
@@ -150,6 +151,17 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_ReplayWatchLast = 599,
 	SnorkelerMenuAction_ReplayDeleteFirst = 600,
 	SnorkelerMenuAction_ReplayDeleteLast = 689,
+	/** SCENARIO EDITOR (docs/coach_mode.md): free block 700..899. */
+	SnorkelerMenuAction_ContinueDraft = 699,
+	SnorkelerMenuAction_NewScenario = 700,
+	SnorkelerMenuAction_CoachEditFirst = 701,
+	SnorkelerMenuAction_CoachEditLast = 799,
+	SnorkelerMenuAction_CoachDeleteFirst = 800,
+	SnorkelerMenuAction_CoachDeleteLast = 899,
+	SnorkelerMenuAction_CoachPagePrev = 900,
+	SnorkelerMenuAction_CoachPageNext = 901,
+	SnorkelerMenuAction_ReplayPagePrev = 902,
+	SnorkelerMenuAction_ReplayPageNext = 903,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -451,8 +463,11 @@ struct FSnorkelerTouchPoint
 struct FSnorkelerCoachPlayEntry
 {
 	FString File;
+	FString Filename;
+	FString FullPath;
 	FString Title;
 	FString Description;
+	bool bIsOwn = false;
 };
 
 /**
@@ -585,6 +600,16 @@ public:
 	/** The menu's coach session (docs/coach_mode.md "In the app"): the COACH setup, the play loaded for
 	    White and staged, the coach camera overhead. False (menu left open with the reason) if it fails. */
 	bool StartCoachPlay(int32 PlayIndex);
+	/** Load and run an in-memory coach play JSON (used by the Scenario Editor's TRY IT). */
+	bool StartCoachPlayFromJson(EUwhTeam Team, const FString& Json, bool bFromEditor, FString& OutError);
+	/** Open the COACH / PLAYBOOK menu page directly (used when closing the Scenario Editor). */
+	void OpenCoachPlaybookMenu();
+	/** Return from TRY IT playback directly to the Scenario Editor with the same layout & undo stack. */
+	void ReturnToScenarioEditor();
+	FUwhScenarioEditorUI& GetScenarioEditor() { return ScenarioEditor; }
+	const FUwhScenarioEditorUI& GetScenarioEditor() const { return ScenarioEditor; }
+	bool IsScenarioEditorOpen() const { return ScenarioEditor.IsOpen(); }
+	bool IsCoachPlayFromEditor() const { return bCoachPlayFromEditor; }
 	/** Ends a coach session started from the menu: play unloaded, world unfrozen, swimmer handed back and
 	    un-parked, the saved GAME SPEED re-applied. A no-op when none is running. */
 	void LeaveCoachMode();
@@ -604,6 +629,11 @@ public:
 	FBox2D ReplayScrubRect = FBox2D(ForceInit);
 	FBox2D ReplayEventBtnRect = FBox2D(ForceInit);
 	FBox2D ReplayLeaveBtnRect = FBox2D(ForceInit);
+	/** EDIT button rect set by HUD during TRY IT coach playback to jump back into the Scenario Editor. */
+	FBox2D CoachEditBtnRect = FBox2D(ForceInit);
+	/** Automated scenario-editor verification test (dev builds only): build, save, reload, run, check cm error, edit shipped copy, clean up, quit. */
+	UFUNCTION(Exec) void ScenarioEditorSmokeTest(const FString& Options = TEXT(""));
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
 	    screenshot per stage. `CoachSmokeTest quit` exits when done. Used to check the flow on a desktop. */
@@ -896,4 +926,12 @@ protected:
 	bool bDraggingReplayTimeline = false;
 	/** PAUSE froze the world (SetGamePaused) as well as the play clock, so a menu closing over it re-freezes. */
 	bool bCoachFrozen = false;
+	FUwhScenarioEditorUI ScenarioEditor;
+	bool bCoachPlayFromEditor = false;
+	EUwhTeam ActiveCoachPlayTeam = EUwhTeam::White;
+	int32 OwnPlayCount = 0;
+	int32 CoachMenuPage = 0;
+	int32 ReplaysMenuPage = 0;
+	int32 CoachDeleteArmedIndex = INDEX_NONE;
+	double CoachDeleteArmedUntil = 0.0;
 };

@@ -215,8 +215,22 @@ void ASnorkelerHUD::DrawHUD()
 			MutPC->ReplayScrubRect = FBox2D(ForceInit);
 			MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
 			MutPC->ReplayLeaveBtnRect = FBox2D(ForceInit);
+			MutPC->CoachEditBtnRect = FBox2D(ForceInit);
 		}
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
+		return;
+	}
+	if (ASnorkelerPlayerController* MutPC = Cast<ASnorkelerPlayerController>(PlayerOwner); MutPC && MutPC->IsScenarioEditorOpen())
+	{
+		MutPC->ReplayScrubRect = FBox2D(ForceInit);
+		MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
+		MutPC->ReplayLeaveBtnRect = FBox2D(ForceInit);
+		MutPC->CoachEditBtnRect = FBox2D(ForceInit);
+		UFont* EdFont = UiFont ? UiFont.Get() : (GEngine ? GEngine->GetLargeFont() : nullptr);
+		const FSnorkelerSafeArea FullSafe = ASnorkelerPlayerController::GetUiSafeArea(
+			FMath::RoundToInt(ViewportFullX), FMath::RoundToInt(ViewportFullY));
+		MutPC->GetScenarioEditor().Draw(MutPC, Canvas, EdFont, CanvasOrigin, ViewportFullX, ViewportFullY,
+			PointScale, FullSafe.Left, FullSafe.Top, FullSafe.Right, FullSafe.Bottom);
 		return;
 	}
 
@@ -235,6 +249,21 @@ void ASnorkelerHUD::DrawHUD()
 		bCoachExpectOnLeft = TouchState && TouchState->bCoachControls;
 		DrawCoachOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
 		DrawReplayOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
+	}
+	if (ASnorkelerPlayerController* MutPC = Cast<ASnorkelerPlayerController>(PlayerOwner))
+	{
+		MutPC->CoachEditBtnRect = FBox2D(ForceInit);
+		if (MutPC->IsCoachPlayFromEditor() && MutPC->IsCoachCameraActive() && !bReplayActive)
+		{
+			const float EditW = Pt(92.f);
+			const float EditH = Pt(44.f);
+			const float EditX = Canvas->ClipX - SafeAreaRight - Pt(8.f) - EditW;
+			const float EditY = SafeAreaTop + Pt(8.f);
+			DrawRect(FLinearColor(0.10f, 0.36f, 0.52f, 0.92f), EditX, EditY, EditW, EditH);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::CoachEdit), 12.f, true, EditW - Pt(10.f)),
+				EditX + EditW * 0.5f, EditY + EditH * 0.5f, 12.f, true, UiTextColor, 0.5f, 0.5f, true);
+			MutPC->CoachEditBtnRect = FBox2D(FVector2D(EditX, EditY) + CanvasOrigin, FVector2D(EditX + EditW, EditY + EditH) + CanvasOrigin);
+		}
 	}
 	// Coach camera on a desktop (docs/coach_mode.md "In the app"): the keys for the coach row, along the bottom,
 	// only when there is no touch row to explain itself.
@@ -2052,7 +2081,7 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 		LeaveX + LeaveW * 0.5f, TopY + LeaveH * 0.5f, 12.f, true, UiTextColor, 0.5f, 0.5f, true);
 	if (PC)
 	{
-		PC->ReplayLeaveBtnRect = FBox2D(FVector2D(LeaveX, TopY), FVector2D(LeaveX + LeaveW, TopY + LeaveH));
+		PC->ReplayLeaveBtnRect = FBox2D(FVector2D(LeaveX, TopY) + CanvasOrigin, FVector2D(LeaveX + LeaveW, TopY + LeaveH) + CanvasOrigin);
 	}
 
 	const FString SetupTitle = !Data.header.setup.empty()
@@ -2106,7 +2135,7 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 		const int32 PlayIdx = static_cast<int32>(ESnorkelerTouchButton::CoachPlay);
 		if (TS.Buttons.IsValidIndex(PlayIdx) && TS.Buttons[PlayIdx].Radius > 0.f)
 		{
-			BarBottom = static_cast<float>(TS.Buttons[PlayIdx].Centre.Y) - TS.Buttons[PlayIdx].Radius - Pt(12.f);
+			BarBottom = static_cast<float>(TS.Buttons[PlayIdx].Centre.Y - CanvasOrigin.Y) - TS.Buttons[PlayIdx].Radius - Pt(12.f);
 		}
 		else
 		{
@@ -2158,8 +2187,8 @@ void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
 
 	if (PC)
 	{
-		PC->ReplayScrubRect = FBox2D(FVector2D(TrackLeft, BarTop), FVector2D(TrackLeft + TrackW, BarBottom));
-		PC->ReplayEventBtnRect = FBox2D(FVector2D(EvLeft, BarTop), FVector2D(EvLeft + EventW, BarBottom));
+		PC->ReplayScrubRect = FBox2D(FVector2D(TrackLeft, BarTop) + CanvasOrigin, FVector2D(TrackLeft + TrackW, BarBottom) + CanvasOrigin);
+		PC->ReplayEventBtnRect = FBox2D(FVector2D(EvLeft, BarTop) + CanvasOrigin, FVector2D(EvLeft + EventW, BarBottom) + CanvasOrigin);
 	}
 }
 
@@ -2486,7 +2515,21 @@ void ASnorkelerHUD::DrawCoachOverlay(UFont* InFont, float InUiScale)
 	// Placed under the score and the skill caption by measuring them rather than by a magic offset,
 	// so it stays put if either of those changes scale.
 	{
-		float BlockY = SafeAreaTop + Pt(44.f)                    // the score plate (DrawScorePlate)
+		float CaptionReserve = 0.f;
+		if (GM)
+		{
+			if (GM->HasChosenSetup()) { CaptionReserve = Pt(20.f); }
+			if (const AUwhDeckRefereeStation* Station = bPhotoSession ? nullptr : GM->GetSignalStation())
+			{
+				FString SigTmp;
+				float SigPulseTmp = 0.f;
+				if (Station->GetCaption(SigTmp, SigPulseTmp))
+				{
+					CaptionReserve = Pt(36.f);
+				}
+			}
+		}
+		float BlockY = SafeAreaTop + Pt(44.f) + CaptionReserve   // below score plate, setup and buzzer captions
 			+ CoachTopGap * UiScale;
 
 		auto DrawCentredLine = [&](const FString& Text, float Scale, const FLinearColor& LineColor)
