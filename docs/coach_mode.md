@@ -924,3 +924,37 @@ Coach mode no longer needs the console, which a Shipping / TestFlight build does
   hit-testing: `UnrealEditor-Cmd <uproject> /Game/Pool/Maps/PoolLevel -game -nullrhi -nosound -unattended
   -ExecCmds="CoachSmokeTest quit"` → 0 failures (2026-09-16). A rendered run from a shell on the Mac
   stalls at Metal init, so the on-screen layout (menu tiles, coach row) has not been seen rendered from here.
+
+## Scenario editor
+
+Coaches can author and edit plays directly in the app without hand-editing JSON:
+
+* **Entry**: **COACH -> NEW SCENARIO** opens a blank court under the overhead coach camera with nothing
+  moving; **EDIT** on any row in **PLAYBOOK** loads that play into the editor.
+* **Placing & dragging**: drag swimmers of both teams (1-6 a side) and the puck with mouse or fingers.
+  Positions are clamped to the court and kept separated from one another using the same team-relative
+  pitch frame (`FUwhPlayFrame`) as the playbook loader.
+* **Swimmer panel**: tapping a swimmer opens bottom controls (`>= 44 pt` inside the safe area) for
+  formation position, starting depth (`BOTTOM` / `SURFACE`), puck possession (`PUCK`), `REMOVE`, and
+  a simple first-phase job for attacking swimmers (`NORMAL`, `STAY`, `GO TO` with tap-on-court target,
+  `CHASE`, `CARRY`, `PASS` to a teammate) mapping to the existing playbook verbs.
+* **Scenario settings**: when no swimmer is selected, the bottom bar sets attacking side (`WHITE` /
+  `BLACK`), formation (`3-3`, `2-3-1`, `3-2-1`, `3-1-2`, `2-2-2`), opponents (`DEFAULT`, `PASSIVE`,
+  `STATIC`), breath (`GENEROUS`, `REAL`, `OFF`), referee count (`0-3`), and length (`15-120 s`).
+* **Lossless multi-phase editing**: when editing an existing play with later phases, `rules`, `expect`,
+  `notes`, or unknown keys, the engine-free model (`UwhScenarioEditor.h/.cpp`) preserves the original
+  JSON tree and updates only the fields edited by the coach, while showing an on-screen notice that
+  later phases stay unchanged.
+* **Try, Edit & Undo**: **TRY IT** launches the scenario immediately through `UUwhPlaybookSubsystem`
+  (existing coach runtime); **EDIT** returns directly to the same editor layout and undo stack (at
+  least 20 edits).
+* **Safe storage & run-spec export**: user-authored plays are written atomically (`.tmp` then rename)
+  to `Saved/Playbook/` (writable in packaged phone builds) with strict filename sanitization (no path
+  separators, no Windows reserved names, length limit) and a 512 KB read cap. Shipped plays in
+  `Content/Playbook/` are never written to: saving one writes a copy to `Saved/Playbook/`. Own plays
+  appear in **PLAYBOOK** marked `[OWN]` with a 2-press **DELETE** button. **SPEC** exports a
+  `docs/sim_harness.md` run spec via `FUwhPlayLoader::BuildRunSpec`.
+* **Checks**: `tests/test_scenario_editor.py` runs engine-free C++ and Python contract tests (lossless
+  shipped-play round-trips, mirroring, 1-6 limits, bad names, broken/oversized files, schema
+  validation); `ScenarioEditorSmokeTest [stills] [quit]` verifies end-to-end build/save/reload/TRY IT
+  world start positions in cm, shipped-copy editing, and self-cleanup.

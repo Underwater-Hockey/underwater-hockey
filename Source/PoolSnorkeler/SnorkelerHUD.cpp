@@ -215,8 +215,19 @@ void ASnorkelerHUD::DrawHUD()
 			MutPC->ReplayScrubRect = FBox2D(ForceInit);
 			MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
 			MutPC->ReplayLeaveBtnRect = FBox2D(ForceInit);
+			MutPC->CoachEditBtnRect = FBox2D(ForceInit);
 		}
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
+		return;
+	}
+	if (ASnorkelerPlayerController* MutPC = Cast<ASnorkelerPlayerController>(PlayerOwner); MutPC && MutPC->IsScenarioEditorOpen())
+	{
+		MutPC->ReplayScrubRect = FBox2D(ForceInit);
+		MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
+		MutPC->ReplayLeaveBtnRect = FBox2D(ForceInit);
+		MutPC->CoachEditBtnRect = FBox2D(ForceInit);
+		UFont* EdFont = UiFont ? UiFont.Get() : (GEngine ? GEngine->GetLargeFont() : nullptr);
+		MutPC->GetScenarioEditor().Draw(MutPC, Canvas, EdFont, PointScale, SafeAreaLeft, SafeAreaTop, SafeAreaRight, SafeAreaBottom);
 		return;
 	}
 
@@ -235,6 +246,21 @@ void ASnorkelerHUD::DrawHUD()
 		bCoachExpectOnLeft = TouchState && TouchState->bCoachControls;
 		DrawCoachOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
 		DrawReplayOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
+	}
+	if (ASnorkelerPlayerController* MutPC = Cast<ASnorkelerPlayerController>(PlayerOwner))
+	{
+		MutPC->CoachEditBtnRect = FBox2D(ForceInit);
+		if (MutPC->IsCoachPlayFromEditor() && MutPC->IsCoachCameraActive() && !bReplayActive)
+		{
+			const float EditW = Pt(92.f);
+			const float EditH = Pt(44.f);
+			const float EditX = Canvas->ClipX - SafeAreaRight - Pt(8.f) - EditW;
+			const float EditY = SafeAreaTop + Pt(8.f);
+			DrawRect(FLinearColor(0.10f, 0.36f, 0.52f, 0.92f), EditX, EditY, EditW, EditH);
+			DrawUiText(FitUiText(SnkText(ESnorkelerText::CoachEdit), 12.f, true, EditW - Pt(10.f)),
+				EditX + EditW * 0.5f, EditY + EditH * 0.5f, 12.f, true, UiTextColor, 0.5f, 0.5f, true);
+			MutPC->CoachEditBtnRect = FBox2D(FVector2D(EditX, EditY), FVector2D(EditX + EditW, EditY + EditH));
+		}
 	}
 	// Coach camera on a desktop (docs/coach_mode.md "In the app"): the keys for the coach row, along the bottom,
 	// only when there is no touch row to explain itself.
