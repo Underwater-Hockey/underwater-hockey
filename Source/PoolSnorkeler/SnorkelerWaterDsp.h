@@ -52,6 +52,20 @@ struct FSnorkelerWaterParams
 	std::atomic<float> SplashGain{ 1.f };
 	std::atomic<float> BreathGain{ 1.f };
 
+	// ---- other swimmers heard under water (local swimmer only) ----------------------------------
+	// A small ring of one-shot events: the game thread fills slot (NearbySeq % NearbySlots) and then
+	// bumps NearbySeq; the audio thread plays every slot it has not played yet. One writer, one reader.
+	static constexpr uint32 NearbySlots = 8;
+	std::atomic<uint32> NearbySeq{ 0 };
+	/** 0 = a fin stroke, 1 = a few exhaled bubbles. */
+	std::atomic<uint32> NearbyKind[NearbySlots] = {};
+	/** Level at the listener, 0..1 (distance already applied; see FSnorkelerWaterDsp::NearbyLevel). */
+	std::atomic<float> NearbyGain[NearbySlots] = {};
+	/** 0 = hard left .. 1 = hard right. */
+	std::atomic<float> NearbyPan[NearbySlots] = {};
+	/** 0 = at arm's length .. 1 = at the edge of hearing: farther sounds lower and duller. */
+	std::atomic<float> NearbyFar[NearbySlots] = {};
+
 	// ---- one-shot events: bump the sequence AFTER writing the event's arguments -----------------
 	std::atomic<uint32> DiveSeq{ 0 };
 	std::atomic<float>  DiveStrength{ 1.f };
@@ -101,6 +115,7 @@ public:
 		LastSurface = P.BaseSurfaceSeq.load();
 		LastKick = P.BaseKickSeq.load();
 		LastExhale = P.BaseExhaleSeq.load();
+		LastNearby = P.NearbySeq.load();
 		Rng = 0x9E3779B9u ^ (uint32)(reinterpret_cast<uintptr_t>(this) & 0xFFFFFFFFu);
 		if (Rng == 0) { Rng = 0x1234567u; }
 		for (FGrain& G : Grains) { G.bActive = false; }
@@ -122,6 +137,17 @@ public:
 			RenderBlock(Out + Done * NumCh, N);
 			Done += N;
 		}
+	}
+
+	/** How loud another swimmer's fins and bubbles are at Dist (same unit as the other two): full
+	    inside RefDist, falling as 1 / distance beyond it, and eased to exactly zero over the last 40%
+	    before MaxDist so nothing switches on or off audibly at the edge. */
+	static float NearbyLevel(float Dist, float RefDist, float MaxDist)
+	{
+		if (!(RefDist > 0.f) || !(MaxDist > RefDist) || !(Dist < MaxDist)) { return 0.f; }
+		const float Near = RefDist / (Dist > RefDist ? Dist : RefDist);
+		const float T = Clamp01((MaxDist - Dist) / (0.4f * MaxDist));
+		return Near * T * T * (3.f - 2.f * T);
 	}
 
 private:
@@ -377,6 +403,27 @@ private:
 			0.12f * Strength * P.BubbleGain.load(), 1.5f, 0.55f, 0.2f);
 	}
 
+	/** Another swimmer close by under water (local voice). Quieter and duller than the player's own
+	    fins, and placed left or right of the view. */
+	void OnNearby(uint32 Kind, float Level, float Pan, float Far)
+	{
+		if (!bLocal || !(Level > 0.f)) { return; }
+		const float L = Level > 1.f ? 1.f : Level;
+		const float F = Clamp01(Far);
+		if (Kind == 0)
+		{
+			// The same low whoosh as the player's own stroke, starting lower the farther it comes from.
+			SpawnGrain(EBus::Water, EMode::BandPass, Lerp(350.f, 230.f, F) * RandRange(0.92f, 1.08f), 135.f, 0.30f, 1.0f,
+				0.f, 0.07f, 0.02f, 0.14f, 0.36f * L * P.KickGain.load(), Pan);
+		}
+		else
+		{
+			// A short cluster of exhaled bubbles.
+			SpawnStream(EBus::Water, 0.f, RandRange(0.35f, 0.6f), 13.f, 1.5f, Lerp(480.f, 380.f, F), Lerp(1400.f, 950.f, F),
+				0.09f * L * P.BubbleGain.load(), 1.4f, Pan, 0.06f);
+		}
+	}
+
 	/** One snorkel breath: air rushing through a 2 cm tube - band-passed noise with a gentle rise and fall. */
 	void SpawnBreath(bool bInhale, float Delay, float Loudness)
 	{
@@ -410,6 +457,14 @@ private:
 		if (KickNow != LastKick) { LastKick = KickNow; OnKick(P.KickStrength.load(), P.KickAtSurface.load() > 0.5f); }
 		const uint32 ExhaleNow = P.ExhaleSeq.load();
 		if (ExhaleNow != LastExhale) { LastExhale = ExhaleNow; OnExhale(P.ExhaleStrength.load()); }
+		const uint32 NearbyNow = P.NearbySeq.load();
+		if (NearbyNow - LastNearby > FSnorkelerWaterParams::NearbySlots) { LastNearby = NearbyNow - FSnorkelerWaterParams::NearbySlots; }
+		while (LastNearby != NearbyNow)
+		{
+			const uint32 Slot = LastNearby % FSnorkelerWaterParams::NearbySlots;
+			OnNearby(P.NearbyKind[Slot].load(), P.NearbyGain[Slot].load(), P.NearbyPan[Slot].load(), P.NearbyFar[Slot].load());
+			++LastNearby;
+		}
 
 		// ---- smoothed controls ------------------------------------------------------------
 		const float SmoothA = 1.f - std::exp(-Dt / 0.06f);
@@ -657,6 +712,7 @@ private:
 	uint32 Rng = 1;
 
 	uint32 LastDive = 0, LastSurface = 0, LastKick = 0, LastExhale = 0;
+	uint32 LastNearby = 0;
 
 	FGrain Grains[MaxGrains];
 	FBubble Bubbles[MaxBubbles];

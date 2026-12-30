@@ -106,6 +106,40 @@ A teleport (a move longer than `TeleportDistance` 250 cm in one tick) fires noth
 * **Exhale**: one bubble column per dive, when breath drops below `ExhaleBreathFraction` 0.3, or when
   rising close to the surface after more than 2 s under.
 
+### Other swimmers under water
+
+While the player's view is under water, the nearest `NearbyMaxSwimmers` (3) other swimmers who are
+under water within `NearbyMaxDistance` (8 m) are heard in the player's own voice. They start no voice
+of their own, and nothing is heard from above the surface.
+
+* **Their fin strokes**: one whoosh per kick cycle (every second leg stroke; one per leg ran together
+  into a wash with three swimmers close by), read from that swimmer's own `KickPhase`, so it is in
+  time with the fins you see. The same band-passed noise as the player's stroke at 0.8 of its gain,
+  starting lower (350 Hz at arm's length, 230 Hz at the limit) and with no sprint layer.
+* **Their bubbles**: a short cluster of 380-1400 Hz bubbles every `NearbyBubbleIntervalMin`..`Max`
+  (2-4.5 s) per swimmer. These are on their own timer, not tied to the bubbles drawn on screen.
+* **Level by distance** (`FSnorkelerWaterDsp::NearbyLevel`): full inside `NearbyRefDistance` (1.5 m),
+  then 1 / distance, eased to zero over the last 40% before the limit, so nothing switches on or off
+  at the edge. Distance is measured from the camera.
+* **Side**: panned by where the swimmer is across the view, at most 42% off centre. There is no
+  front / back or up / down cue.
+
+Bots and referees count; a swimmer at the surface (a waiting substitute, say) is not heard. The game
+thread writes each event into a ring of 8 slots
+(`FSnorkelerWaterParams::Nearby*`) that the audio thread drains at control rate; if more than 8 arrive
+within one audio buffer the oldest are dropped. `snorkeler.NearbySwimmerAudio 0` turns it off live.
+
+Offline render, 60 s, dBFS RMS, each other swimmer cruising at 1.1-1.25 kick cycles a second:
+
+| Player | Alone | + 1 at 1.5 m | + 1 at 3 m | + 1 at 6 m | + 3 at 1.5, 3 and 5 m |
+|---|---|---|---|---|---|
+| Still on the bottom | -49.8 | -39.8 | -44.7 | -48.7 | -38.5 |
+| Cruising | -33.9 | -33.0 | -33.6 | -33.9 | -32.7 |
+
+`python3 tests/test_water_dsp.py` checks the distance law and that the voice plays these events (heard
+under water, quieter with distance, silent at the limit, quieter than the player's own stroke, left and
+right, bounded under a flood of events).
+
 ### 4. At the surface
 
 * **No continuous bed.** An occasional small lap against the mask or shoulder every 1.4-3.8 s (up to
@@ -150,6 +184,8 @@ The WAV surface bed goes from -23 dBFS (0.8 x -21) to about -35 dBFS, and to sil
   `BreathingVolume` (all 1), `ThirdPersonBreathingScale` 0.6.
 * `Audio|Water|Triggers`: `KickMinWeight` 0.12, `SnorkelClearMinSubmerged` 1 s, `ExhaleBreathFraction`
   0.3, `TeleportDistance` 250.
+* `Audio|Water|Nearby`: `NearbyVolume` 1 (0 = off), `NearbyRefDistance` 150, `NearbyMaxDistance` 800,
+  `NearbyMaxSwimmers` 3, `NearbyBubbleIntervalMin` 2, `NearbyBubbleIntervalMax` 4.5.
 * `Audio|Water|Remote`: `RemoteMaxDistance` 2500, `RemoteInnerRadius` 250, `RemoteVolume` 0.8,
   `RemoteMaxVoices` 3, `RemoteTailSeconds` 2.
 
@@ -158,7 +194,8 @@ The WAV surface bed goes from -23 dBFS (0.8 x -21) to about -35 dBFS, and to sil
 
 Timbre constants (cutoffs, envelope times, per-layer gains) are literals in `SnorkelerWaterDsp.h`.
 Console: `snorkeler.WaterAudio 0|1` mutes or unmutes the local voice live (the WAV surface bed keeps
-playing), and stops new remote voices.
+playing), and stops new remote voices. `snorkeler.NearbySwimmerAudio 0|1` switches the other swimmers'
+fin strokes and bubbles.
 
 ## Cost
 
@@ -168,7 +205,11 @@ playing), and stops new remote voices.
   The rest is the active grains (typically 1-4) and bubbles, with control-rate work every 32 frames.
   Offline on the Mac host this renders at **0.12-0.18% of one core** (0.15-0.25% before the rework).
   Estimate about 1% of a phone core.
-* **Game thread:** a few getters and atomics per pawn per tick.
+* **Game thread:** a few getters and atomics per pawn per tick. The player's own component also reads
+  the position and kick phase of every other swimmer once a tick (about 20 at most), and looks for new
+  swimmers once a second.
+* **Other swimmers:** no voices. Three cruising swimmers in earshot took the offline render of 60 s
+  from about 25 ms to about 40 ms on a desktop PC (0.04% to 0.07% of one core).
 
 ## What to listen for on the phone
 
@@ -179,3 +220,5 @@ playing), and stops new remote voices.
 4. Rise after a few seconds: a bubble column, the sound opening up as you break through, a sputtering
    snorkel blast, drips, a gasp, then breathing.
 5. A bot diving or surfacing within about 25 m: a positional splash.
+6. On the bottom beside other players: their fin strokes as soft low whooshes to the left or right, and
+   a few bubbles now and then. They should sit under your own strokes, and fade out by about 8 m.

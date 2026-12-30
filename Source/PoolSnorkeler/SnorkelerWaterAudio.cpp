@@ -6,6 +6,7 @@
 #include "AudioDevice.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
@@ -21,6 +22,15 @@ static TAutoConsoleVariable<int32> CVarSnorkelerWaterAudio(
 	TEXT("Procedural water sounds (docs/audio.md).\n")
 	TEXT("  1: on (default)\n")
 	TEXT("  0: silent (no remote splash voices are started; the local voice is muted)"),
+	ECVF_Default);
+
+// Live A/B switch for the other swimmers' fin strokes and bubbles in the player's own voice.
+static TAutoConsoleVariable<int32> CVarSnorkelerNearbySwimmerAudio(
+	TEXT("snorkeler.NearbySwimmerAudio"),
+	1,
+	TEXT("Fin strokes and bubbles of nearby swimmers, heard under water (docs/audio.md).\n")
+	TEXT("  1: on (default)\n")
+	TEXT("  0: off (other swimmers are silent under water, as before)"),
 	ECVF_Default);
 
 // Anonymous-namespace names carry a prefix: the module is unity-built.
@@ -277,6 +287,117 @@ void USnorkelerWaterAudioComponent::UpdateLocal(ASnorkelerCharacter* Swimmer, co
 			P.ExhaleSeq.fetch_add(1);
 		}
 	}
+
+	UpdateNearbySwimmers(Swimmer, DeltaTime);
+}
+
+// ---------------------------------------------------------------------------
+// Other swimmers, heard by the player under water. Nothing is spatialised by the engine and no voice
+// is started: the events go into the player's own voice with a level and a left/right position worked
+// out here. Reads the other pawns, writes nothing to them.
+// ---------------------------------------------------------------------------
+void USnorkelerWaterAudioComponent::UpdateNearbySwimmers(const ASnorkelerCharacter* Self, float DeltaTime)
+{
+	UWorld* W = GetWorld();
+	if (!W || !Self) { return; }
+
+	// The list of swimmers changes rarely (a new game, a substitution): look once a second.
+	NearbyRefreshTimer -= DeltaTime;
+	if (NearbyRefreshTimer <= 0.f)
+	{
+		NearbyRefreshTimer = 1.f;
+		NearbySwimmers.RemoveAll([](const FNearbySwimmer& N) { return !N.Swimmer.IsValid(); });
+		for (TActorIterator<ASnorkelerCharacter> It(W); It; ++It)
+		{
+			ASnorkelerCharacter* Other = *It;
+			if (Other == Self) { continue; }
+			if (!NearbySwimmers.ContainsByPredicate([Other](const FNearbySwimmer& N) { return N.Swimmer.Get() == Other; }))
+			{
+				FNearbySwimmer& N = NearbySwimmers.AddDefaulted_GetRef();
+				N.Swimmer = Other;
+				N.BubbleTimer = FMath::FRandRange(0.f, FMath::Max(NearbyBubbleIntervalMax, 0.1f));
+			}
+		}
+	}
+
+	const APlayerController* PC = W->GetFirstPlayerController();
+	const bool bListening = PC && PC->PlayerCameraManager
+		&& CVarSnorkelerNearbySwimmerAudio.GetValueOnGameThread() != 0
+		&& NearbyVolume > 0.f && NearbyMaxSwimmers > 0
+		&& Self->GetUnderwaterBlend() > 0.5f;
+	const FVector Ear = bListening ? PC->PlayerCameraManager->GetCameraLocation() : FVector::ZeroVector;
+	const FVector EarRight = bListening ? FRotationMatrix(PC->PlayerCameraManager->GetCameraRotation()).GetUnitAxis(EAxis::Y) : FVector::RightVector;
+
+	struct FHeard { int32 Index; float Dist; int32 Beats; bool bBubbles; };
+	TArray<FHeard, TInlineAllocator<24>> Heard;
+	for (int32 Index = 0; Index < NearbySwimmers.Num(); ++Index)
+	{
+		FNearbySwimmer& N = NearbySwimmers[Index];
+		const ASnorkelerCharacter* Other = N.Swimmer.Get();
+		const USnorkelerMovementComponent* Move = Other ? Other->GetSnorkelerMovement() : nullptr;
+		if (!Move || Other->IsHidden() || Move->GetSwimState() != ESwimState::Underwater)
+		{
+			N.bHasPhase = false;
+			continue;
+		}
+		// The stroke and bubble clocks run whether or not the swimmer is heard, so coming into range
+		// never plays a backlog.
+		const float Phase = Other->GetKickPhase();
+		// One whoosh per kick cycle (the phase wrapping), not per leg: with three swimmers in earshot
+		// every leg stroke ran together into a wash that hid the player's own strokes.
+		const int32 Beats = (N.bHasPhase && Other->GetKickWeight() >= KickMinWeight && Phase < N.PrevKickPhase) ? 1 : 0;
+		N.PrevKickPhase = Phase;
+		N.bHasPhase = true;
+		N.BubbleTimer -= DeltaTime;
+		const bool bBubbles = N.BubbleTimer <= 0.f;
+		if (bBubbles)
+		{
+			N.BubbleTimer = FMath::FRandRange(NearbyBubbleIntervalMin, FMath::Max(NearbyBubbleIntervalMin, NearbyBubbleIntervalMax));
+		}
+		if (!bListening || (Beats == 0 && !bBubbles)) { continue; }
+		const float Dist = (float)FVector::Dist(Ear, Other->GetActorLocation());
+		if (Dist < NearbyMaxDistance) { Heard.Add({ Index, Dist, Beats, bBubbles }); }
+	}
+	if (Heard.Num() == 0) { return; }
+
+	// Only the nearest few: count how many under-water swimmers are nearer than each candidate.
+	for (const FHeard& H : Heard)
+	{
+		int32 Nearer = 0;
+		for (const FNearbySwimmer& N : NearbySwimmers)
+		{
+			const ASnorkelerCharacter* Other = N.Swimmer.Get();
+			if (N.bHasPhase && Other && &N != &NearbySwimmers[H.Index] && (float)FVector::Dist(Ear, Other->GetActorLocation()) < H.Dist) { ++Nearer; }
+		}
+		if (Nearer >= NearbyMaxSwimmers) { continue; }
+
+		const ASnorkelerCharacter* Other = NearbySwimmers[H.Index].Swimmer.Get();
+		const USnorkelerMovementComponent* Move = Other->GetSnorkelerMovement();
+		const float Level = NearbyVolume * FSnorkelerWaterDsp::NearbyLevel(H.Dist, NearbyRefDistance, NearbyMaxDistance);
+		const FVector To = (Other->GetActorLocation() - Ear).GetSafeNormal();
+		const float Pan = 0.5f + 0.42f * (float)FVector::DotProduct(To, EarRight);
+		const float Far = FMath::Clamp((H.Dist - NearbyRefDistance) / FMath::Max(NearbyMaxDistance - NearbyRefDistance, 1.f), 0.f, 1.f);
+		if (H.Beats > 0)
+		{
+			const float SpeedNorm = (float)Move->Velocity.Size() / FMath::Max(Move->MaxUnderwaterSwimSpeed, 1.f);
+			const float Strength = FMath::Clamp(Other->GetKickWeight() * (0.45f + 0.55f * FMath::Min(SpeedNorm, 1.4f)), 0.f, 1.3f);
+			PostNearbyEvent(0, Level * Strength, Pan, Far);
+		}
+		if (H.bBubbles) { PostNearbyEvent(1, Level, Pan, Far); }
+	}
+}
+
+void USnorkelerWaterAudioComponent::PostNearbyEvent(uint32 Kind, float Level, float Pan, float Far)
+{
+	if (!(Level > 0.001f)) { return; }
+	FSnorkelerWaterParams& P = *Params;
+	const uint32 Seq = P.NearbySeq.load();
+	const uint32 Slot = Seq % FSnorkelerWaterParams::NearbySlots;
+	P.NearbyKind[Slot].store(Kind);
+	P.NearbyGain[Slot].store(Level);
+	P.NearbyPan[Slot].store(FMath::Clamp(Pan, 0.f, 1.f));
+	P.NearbyFar[Slot].store(Far);
+	P.NearbySeq.store(Seq + 1);
 }
 
 // ---------------------------------------------------------------------------

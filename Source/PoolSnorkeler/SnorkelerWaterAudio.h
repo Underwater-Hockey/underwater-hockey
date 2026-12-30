@@ -6,7 +6,8 @@
 // kick phase, breath, the camera's underwater blend) and writes a handful of atomics - it never
 // changes movement, breath or animation. Two flavours:
 //   - local  (the listening player's own pawn): one non-spatialised stereo voice, always running,
-//            carrying the surface / underwater beds, kicks, bubbles, splashes and snorkel breathing.
+//            carrying the surface / underwater beds, kicks, bubbles, splashes and snorkel breathing,
+//            plus, under water, the fin strokes and bubbles of the nearest few other swimmers.
 //   - remote (bots, referees): a spatialised mono voice that is started only for a dive / surface
 //            splash within RemoteMaxDistance of the listener, capped at RemoteMaxVoices world-wide,
 //            and stopped again RemoteTailSeconds after its last event.
@@ -77,12 +78,28 @@ public:
 	/** A remote voice stops this long after its last event (s); covers the longest splash tail. */
 	UPROPERTY(EditAnywhere, Category = "Audio|Water|Remote") float RemoteTailSeconds = 2.0f;
 
+	// ---- other swimmers heard by the player under water ----------------------------------------
+	/** Level of other swimmers' fin strokes and bubbles in the player's own voice; 0 turns them off. */
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") float NearbyVolume = 1.0f;
+	/** Full level inside this distance from the player's view point (cm). */
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") float NearbyRefDistance = 150.f;
+	/** Nothing is heard from farther than this (cm). */
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") float NearbyMaxDistance = 800.f;
+	/** Only this many of the nearest swimmers are heard at once. */
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") int32 NearbyMaxSwimmers = 3;
+	/** Each heard swimmer lets out a few bubbles this often (s, random between the two). */
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") float NearbyBubbleIntervalMin = 2.0f;
+	UPROPERTY(EditAnywhere, Category = "Audio|Water|Nearby") float NearbyBubbleIntervalMax = 4.5f;
+
 protected:
 	virtual bool Init(int32& InOutSampleRate) override;
 	virtual ISoundGeneratorPtr CreateSoundGenerator(const FSoundGeneratorInitParams& InParams) override;
 
 private:
 	void UpdateLocal(ASnorkelerCharacter* Swimmer, const USnorkelerMovementComponent* Move, ESwimState State, float DeltaTime);
+	/** Local: fin strokes and bubbles of the nearest other swimmers under water. */
+	void UpdateNearbySwimmers(const ASnorkelerCharacter* Self, float DeltaTime);
+	void PostNearbyEvent(uint32 Kind, float Level, float Pan, float Far);
 	/** Remote: the listener gate (distance, voice cap), and starting the voice for the event. */
 	bool BeginRemoteEvent();
 	void ReleaseRemoteVoice();
@@ -106,4 +123,14 @@ private:
 	float PrevKickPhaseForBeats = 0.f;
 	float BottomStillSmoothed = 0.f;
 	double LastRemoteEventTime = 0.0;
+
+	struct FNearbySwimmer
+	{
+		TWeakObjectPtr<ASnorkelerCharacter> Swimmer;
+		float PrevKickPhase = 0.f;
+		float BubbleTimer = 0.f;
+		bool bHasPhase = false;
+	};
+	TArray<FNearbySwimmer> NearbySwimmers;
+	float NearbyRefreshTimer = 0.f;
 };
