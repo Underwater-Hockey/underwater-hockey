@@ -42,6 +42,8 @@ class USkyLightComponent;
 class UExponentialHeightFogComponent;
 class USceneComponent;
 
+namespace SnorkelerVenueAmbience { struct FBedRender; }
+
 /** The surroundings of the pool. Order is the order of the tiles on the settings page. */
 UENUM(BlueprintType)
 enum class EUwhVenue : uint8
@@ -295,6 +297,10 @@ protected:
 	/** The beds, rendered the first time their venue is chosen; null in a process with no audio. */
 	UPROPERTY(Transient) TObjectPtr<class USoundBase> IndoorBed;
 	UPROPERTY(Transient) TObjectPtr<class USoundBase> BeachBed;
+	/** Their background renders: started on the first visit, polled by RefreshAmbience, kept afterwards
+	    because the playing sound reads its loop from them. */
+	TSharedPtr<SnorkelerVenueAmbience::FBedRender, ESPMode::ThreadSafe> IndoorBedRender;
+	TSharedPtr<SnorkelerVenueAmbience::FBedRender, ESPMode::ThreadSafe> BeachBedRender;
 	/** What the swimmer was playing before the first swap: the level's own bed, restored for OUTDOOR. */
 	UPROPERTY(Transient) TObjectPtr<class USoundBase> LevelSurfaceBed;
 	FTimerHandle AmbienceTimer;

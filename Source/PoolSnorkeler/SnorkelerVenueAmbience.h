@@ -16,7 +16,20 @@ namespace SnorkelerVenueAmbience
 {
 	enum class EBed : uint8 { Hall, Shore };
 
-	/** Renders the bed (about a tenth of a second on a desktop core, once) and wraps it in a looping
-	    procedural sound owned by Outer. Null when the process has no audio (-nosound, a headless sim). */
-	USoundBase* CreateBed(UObject* Outer, EBed Bed, float Volume);
+	/** A bed being rendered, or rendered and waiting to be wrapped in a sound. */
+	struct FBedRender;
+	using FBedRenderPtr = TSharedPtr<FBedRender, ESPMode::ThreadSafe>;
+
+	/** Starts rendering the bed on a background thread (about a tenth of a second of a desktop core,
+	    more on a phone) and returns at once. The task owns nothing but the returned object, so the
+	    caller may drop it, or be destroyed, at any time. Null when the process has no audio
+	    (-nosound, a headless sim). */
+	FBedRenderPtr BeginRender(EBed Bed);
+
+	/** True once the background render has finished. Game thread. */
+	bool IsReady(const FBedRenderPtr& Render);
+
+	/** Wraps a finished render in a looping procedural sound owned by Outer. Game thread; cheap (no
+	    DSP, no copy of the loop). Null if the render is not ready or produced nothing. */
+	USoundBase* CreateSound(UObject* Outer, const FBedRenderPtr& Render, float Volume);
 }

@@ -287,8 +287,38 @@ void ASnorkelerVenue::RefreshAmbience()
 	if (!World || !FApp::CanEverRender() || !GEngine || !GEngine->UseSound()) { return; }
 
 	const bool bOwnBeds = bVenueAmbience && CVarSnorkelerVenueAmbience.GetValueOnGameThread() != 0;
-	static const FName SurfaceAmbienceName(TEXT("SurfaceAmbience"));
 
+	// The bed this venue wants is rendered on a background thread (it would be a hitch on a phone's
+	// game thread). Until it is ready the swimmer keeps playing whatever it has; this function runs
+	// again every half second and makes the swap then, for whichever venue is current by that time.
+	// A render that finishes after the venue has changed is kept for the next visit.
+	const auto ResolveBed = [this](TObjectPtr<USoundBase>& Bed, SnorkelerVenueAmbience::FBedRenderPtr& Render,
+		SnorkelerVenueAmbience::EBed Kind, float Volume) -> USoundBase*
+	{
+		if (Bed) { return Bed; }
+		if (!Render.IsValid())
+		{
+			Render = SnorkelerVenueAmbience::BeginRender(Kind);
+			return nullptr;
+		}
+		if (!SnorkelerVenueAmbience::IsReady(Render)) { return nullptr; }
+		Bed = SnorkelerVenueAmbience::CreateSound(this, Render, Volume);
+		return Bed;
+	};
+	USoundBase* VenueBed = nullptr;
+	bool bWaiting = false;
+	if (bOwnBeds && CurrentVenue == EUwhVenue::Indoor)
+	{
+		VenueBed = ResolveBed(IndoorBed, IndoorBedRender, SnorkelerVenueAmbience::EBed::Hall, IndoorAmbienceVolume);
+		bWaiting = !VenueBed && IndoorBedRender.IsValid() && !SnorkelerVenueAmbience::IsReady(IndoorBedRender);
+	}
+	else if (bOwnBeds && CurrentVenue == EUwhVenue::Beach)
+	{
+		VenueBed = ResolveBed(BeachBed, BeachBedRender, SnorkelerVenueAmbience::EBed::Shore, BeachAmbienceVolume);
+		bWaiting = !VenueBed && BeachBedRender.IsValid() && !SnorkelerVenueAmbience::IsReady(BeachBedRender);
+	}
+
+	static const FName SurfaceAmbienceName(TEXT("SurfaceAmbience"));
 	for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 	{
 		// Only the player's own swimmer plays a surface bed (ASnorkelerCharacter::BeginPlay).
@@ -309,17 +339,9 @@ void ASnorkelerVenue::RefreshAmbience()
 		if (!Current) { continue; }
 		if (Current != IndoorBed && Current != BeachBed) { LevelSurfaceBed = Current; }
 
-		USoundBase* Wanted = LevelSurfaceBed;
-		if (bOwnBeds && CurrentVenue == EUwhVenue::Indoor)
-		{
-			if (!IndoorBed) { IndoorBed = SnorkelerVenueAmbience::CreateBed(this, SnorkelerVenueAmbience::EBed::Hall, IndoorAmbienceVolume); }
-			if (IndoorBed) { Wanted = IndoorBed; }
-		}
-		else if (bOwnBeds && CurrentVenue == EUwhVenue::Beach)
-		{
-			if (!BeachBed) { BeachBed = SnorkelerVenueAmbience::CreateBed(this, SnorkelerVenueAmbience::EBed::Shore, BeachAmbienceVolume); }
-			if (BeachBed) { Wanted = BeachBed; }
-		}
+		// While this venue's bed is still rendering, keep what is playing rather than cut to the level
+		// bed for a fraction of a second and then away from it again.
+		USoundBase* const Wanted = VenueBed ? VenueBed : (bWaiting ? Current : LevelSurfaceBed.Get());
 		if (!Wanted || Wanted == Current) { continue; }
 
 		// SetSound restarts a playing component on the new sound and keeps its volume and low-pass, so

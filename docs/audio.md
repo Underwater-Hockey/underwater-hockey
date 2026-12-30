@@ -146,8 +146,15 @@ under, and is silent on the bottom.
 * **No assets.** `SnorkelerVenueAmbienceDsp.h` (plain C++17, no Unreal types) renders each bed once,
   the first time its venue is chosen, into a 30 s stereo loop at 22.05 kHz (2.6 MB as 16-bit).
   `SnorkelerVenueAmbience.cpp` plays it through a `USoundWaveProcedural` that is handed the next half
-  second of the loop whenever the mixer runs short. Rendering took 93-128 ms on the development PC;
-  it has not been timed on a phone.
+  second of the loop whenever the mixer runs short.
+* **Off the game thread.** The render runs as a background task (93-192 ms on the development PC when idle, 522 ms once while the level was still loading;
+  not timed on a phone, where it will be several times longer). The task owns only the loop it
+  is filling. `ASnorkelerVenue::RefreshAmbience`, on its 0.5 s timer, looks whether the current
+  venue's render has finished and only then wraps it in a sound and swaps; until then the swimmer
+  keeps playing what it was playing. So a venue's first visit changes its sound up to about half a
+  second after the picture (longer on a slow device), nothing hitches, a venue switched away from
+  mid-render simply keeps its finished loop for the next visit, and a destroyed venue actor leaves
+  the task nothing to touch.
 * **No seam.** Nothing is crossfaded: every noise source is filtered round the loop (one settling pass,
   then the pass that is kept), every slow modulation has a whole number of cycles in 30 s, the fan
   note is snapped to a whole number of cycles, the reverberation is run round the loop the same way,
