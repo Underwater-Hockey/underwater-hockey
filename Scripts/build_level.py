@@ -1140,6 +1140,62 @@ float2 r = float2(p.x * c - p.y * s, p.x * s + p.y * c);
 return r + float2(SpeedX, SpeedY) * T;
 """
 
+# ES3.1 front-face analytic transmittance (no SceneDepth resolve, 0 extra texture reads). Replaces the
+# old ViewFalloff opacity curve that turned the pool into a pale milky sheet at 15-40 deg on phones.
+_WATER_MOBILE_TRANSMIT_HLSL = """
+float path = Depth / max(C, 0.15);
+return exp(-path / max(Clarity, 1.0));
+"""
+
+# Back-face total-internal-reflection (TIR) mirror of the pool floor and lane lines (0 extra texture
+# reads, works on both desktop and ES3.1). Reflects the view ray off the rippled surface normal back
+# down to FloorZ and evaluates the 10 dark-blue lane lines + court boundary analytically, fading with
+# path length into deep pool turquoise so Snell's window stays the brightest region overhead.
+_WATER_TIR_MIRROR_HLSL = r"""
+float3 D = -normalize(CamV);
+// Use only the gentle large-swell normal scaled by TirRippleScale so reflected lane lines sway as
+// broad, continuous bands instead of breaking into scribbled high-frequency specks.
+float3 N = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(Norm), TirRippleScale));
+float3 R = D - 2.0 * dot(D, N) * N;
+float rz = min(R.z, -0.04);
+float tFloor = max((FloorZ - WPos.z) / rz, 0.0);
+float2 hit = WPos.xy + R.xy * tFloor;
+// Screen-space footprint of the reflected floor point: softens band edges and fades lines smoothly
+// to their average duty (26/250) when thinner than a pixel so grazing angles never crawl or flicker.
+float fwX = max(fwidth(hit.x), 1.0);
+float fwY = max(fwidth(hit.y), 1.0);
+// Distance to nearest of the 10 lane-line centres (Y = 125 + 250*k, X in [200, 4800])
+float laneLocal = abs(frac(hit.y / 250.0) - 0.5) * 250.0;
+float laneSoft = max(16.0, fwY * 1.35);
+float laneRaw = 1.0 - smoothstep(max(0.0, 14.0 - laneSoft * 0.35), 14.0 + laneSoft, laneLocal);
+float laneFade = 1.0 - smoothstep(55.0, 185.0, fwY);
+float inLaneX = smoothstep(185.0 - fwX, 215.0 + fwX, hit.x) * (1.0 - smoothstep(4785.0 - fwX, 4815.0 + fwX, hit.x));
+float laneMask = lerp(0.104, laneRaw, laneFade) * inLaneX;
+// Subtle UWH court boundary (X in [1250, 3750], Y in [500, 2000]), also fwidth-softened
+float dxCourt = min(abs(hit.x - 1250.0), min(abs(hit.x - 3750.0), abs(hit.x - 2500.0)));
+float dyCourt = min(abs(hit.y - 500.0), abs(hit.y - 2000.0));
+float inCourtX = smoothstep(1235.0, 1255.0, hit.x) * (1.0 - smoothstep(3745.0, 3765.0, hit.x));
+float inCourtY = smoothstep(485.0, 505.0, hit.y) * (1.0 - smoothstep(1995.0, 2015.0, hit.y));
+float cSoftX = max(8.0, fwX * 1.35);
+float cSoftY = max(8.0, fwY * 1.35);
+float courtFade = 1.0 - smoothstep(25.0, 95.0, max(fwX, fwY));
+float courtMask = max((1.0 - smoothstep(0.0, 6.0 + cSoftX, dxCourt)) * inCourtY,
+                      (1.0 - smoothstep(0.0, 6.0 + cSoftY, dyCourt)) * inCourtX) * 0.30 * courtFade;
+// Check whether the reflected ray hits the pool floor or a side/end wall
+float inPool = smoothstep(-35.0, 35.0, hit.x) * (1.0 - smoothstep(4965.0, 5035.0, hit.x))
+             * smoothstep(-35.0, 35.0, hit.y) * (1.0 - smoothstep(2465.0, 2535.0, hit.y));
+float3 floorCol = lerp(FloorColor.rgb, LaneColor.rgb, laneMask);
+floorCol = lerp(floorCol, float3(0.42, 0.46, 0.18), courtMask * (1.0 - laneMask));
+// Very gentle tile modulation, faded out with fwidth so it never flickers in motion
+float tileFade = 1.0 - smoothstep(12.0, 50.0, max(fwX, fwY));
+float tileRipple = 1.0 + 0.03 * tileFade * sin(hit.x * 0.08) * sin(hit.y * 0.08);
+floorCol *= tileRipple;
+float3 hitCol = lerp(DeepColor.rgb * 1.10, floorCol, inPool);
+float atten = exp(-tFloor / max(FadeDist, 100.0));
+float3 col = lerp(DeepColor.rgb, hitCol, atten);
+return col * TirStrength;
+"""
+
 # M_CausticLight, the sun's light function. P is the lit pixel relative to the pool centre. Follow the
 # refracted sun ray from P back up to the surface and read the animated caustic pattern there (the
 # same two panned layers PP_Underwater used to paint on in screen space), so the pattern lands on the
@@ -1497,17 +1553,18 @@ def build_water_material(tex):
     lobe on SunDir (GlitterSharpness 300) adds the rippled sun glitter - it only shows when you look
     up-sun, which is correct. SSR / HQ forward reflections stay enabled on top.
 
-    MOBILE (ES3.1) keeps the previous cheap front face: opacity from the view falloff
-    graze = 1 - pow(c, ViewFalloff) between OpacityMin and OpacityMax, the sky gradient weighted by
-    lerp(ReflectMin, 1, graze), no glitter, and only the short DepthFade(250) shallow/deep base tint -
-    no second scene-depth read. The floor caustics seen through the surface come from the sun's light
-    function (M_CausticLight), not from this material.
+    MOBILE (ES3.1) shares the same Schlick Fresnel + Beer-Lambert front face and sun glitter via an
+    analytic water-column transmittance estimate (MobileWaterDepth = 290 cm, zero extra texture reads
+    and no SceneDepth resolve; the Beach sea plane uses the same nominal depth). The floor caustics
+    seen through the surface come from the sun's light function (M_CausticLight) on desktop and
+    PP_Underwater on ES3.1, not from this material.
 
-    BACK FACE (seen from below). TwoSidedSign branches the graph. The underside is the silvery
-    total-internal-reflection mirror a swimmer sees from below: TirColor * TirStrength * graze,
-    plus a bright Snell's window - SnellColor * SnellStrength * pow(c, SnellPower) - concentrated
-    overhead. Opacity runs UnderOpacityUp (through the window) to UnderOpacityGrazing (TIR). The
-    water column tint is still PP_Underwater's job; this only handles the surface itself.
+    BACK FACE (seen from below). TwoSidedSign branches the graph. Outside Snell's window the underside
+    is an analytic wavy total-internal-reflection mirror of the pool floor and lane lines driven by
+    the large 4.30 m swell octave (TirFloorColor / TirLaneColor / TirDeepColor / TirStrength, zero
+    extra texture reads); inside it sits the brighter overhead Snell's window (SnellColor *
+    SnellStrength * pow(c, SnellPower)). Opacity runs UnderOpacityUp (through the window) to
+    UnderOpacityGrazing (TIR). The water column tint is still PP_Underwater's job.
 
     Every value is a Scalar/VectorParameter. There is no Python setter for a *base* material's
     parameter defaults (unreal.MaterialEditingLibrary only exposes the getters plus the
@@ -1551,7 +1608,7 @@ def build_water_material(tex):
     connect(wpos, "", wxy, "Input")
     wtime = node(mat, unreal.MaterialExpressionTime, -1800, 160)
     layer_specs = [
-        (430.0,  0.0,    0.011,  0.007, 0.50, -140),
+        (430.0,  0.0,    0.055,  0.036, 0.50, -140),
         (193.0,  0.646, -0.016,  0.019, 0.38,   60),
         ( 89.0, -0.506,  0.023, -0.018, 0.24,  260),
     ]
@@ -1631,11 +1688,6 @@ def build_water_material(tex):
     connect(vfall, "", vcurve, "Exp")
     graze = node(mat, unreal.MaterialExpressionOneMinus, 60, 800)
     connect(vcurve, "", graze, "Input")
-    # reflection weight: never quite zero, so top-down water still glints
-    rmin = node(mat, unreal.MaterialExpressionScalarParameter, 60, 940, parameter_name="ReflectMin", default_value=0.02)
-    reflw = node(mat, unreal.MaterialExpressionLinearInterpolate, 200, 860, const_b=1.0)
-    connect(rmin, "", reflw, "A")
-    connect(graze, "", reflw, "Alpha")
 
     # ----------------------------------------------------------------- reflection vector
     # R = reflect(-V, N) = N*2(V.N) - V
@@ -1667,9 +1719,6 @@ def build_water_material(tex):
     skymul = node(mat, unreal.MaterialExpressionMultiply, 660, 1100)
     connect(skylerp, "", skymul, "A")
     connect(skystr, "", skymul, "B")
-    skyfres = node(mat, unreal.MaterialExpressionMultiply, 800, 1100)
-    connect(skymul, "", skyfres, "A")
-    connect(reflw, "", skyfres, "B")
 
     # --- sun glitter: pow(saturate(dot(R, SunDir)), GlitterSharpness) * GlitterStrength * SunColor.
     # SunDir points *at* the sun: -forward of the level's DirectionalLight (pitch -48, yaw 35), so
@@ -1720,9 +1769,19 @@ def build_water_material(tex):
     connect(sdepth, "", trans, "SceneZ")
     connect(pdepth, "", trans, "PixelZ")
     connect(clarity, "", trans, "Clarity")
+    # ES3.1 uses analytic pool-depth transmittance (0 extra texture reads, no SceneDepth resolve)
+    # fed into the same Schlick Fresnel + Beer-Lambert blend, eliminating the pale milky sheet at
+    # 15-40 deg on phones while keeping mobile cost flat.
+    mdepth = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1340, parameter_name="MobileWaterDepth", default_value=290.0)
+    mtrans = custom_node(mat, 1400, 1220, _WATER_MOBILE_TRANSMIT_HLSL, ["C", "Depth", "Clarity"], "CMOT_FLOAT1", "WaterMobileTransmittance")
+    connect(cview, "", mtrans, "C")
+    connect(mdepth, "", mtrans, "Depth")
+    connect(clarity, "", mtrans, "Clarity")
+    front_trans = mobile_switch(mat, 1480, 1140, trans, mtrans, "M_Water front transmittance")
+
     fopac = custom_node(mat, 1560, 1060, _WATER_OPACITY_HLSL, ["F", "T"], "CMOT_FLOAT1", "WaterOpacity")
     connect(fres, "", fopac, "F")
-    connect(trans, "", fopac, "T")
+    connect(front_trans, "", fopac, "T")
     femis = custom_node(mat, 1720, 1150, _WATER_EMISSIVE_HLSL, ["Sky", "Glitter", "F", "A"], "CMOT_FLOAT3", "WaterReflection")
     connect(skymul, "", femis, "Sky")
     connect(gcol, "", femis, "Glitter")
@@ -1733,12 +1792,10 @@ def build_water_material(tex):
     fbase = custom_node(mat, 1720, 1300, _WATER_BASE_HLSL, ["Water", "F", "T", "A"], "CMOT_FLOAT3", "WaterBody")
     connect(wcol, "", fbase, "Water")
     connect(fres, "", fbase, "F")
-    connect(trans, "", fbase, "T")
+    connect(front_trans, "", fbase, "T")
     connect(fopac, "", fbase, "A")
 
-    # MOBILE: ES3.1 keeps the old cheap front face - the graze-weighted sky gradient, no glitter, no
-    # scene-depth read (a depth resolve on a tile-based GPU) - so the phone build is unchanged.
-    emis_front = mobile_switch(mat, 1880, 1250, femis, skyfres, "M_Water front reflection")
+    emis_front = femis
 
     # ----------------------------------------------------------------- back face: TIR + Snell window
     # From below, light from the whole sky is squeezed into a cone of half-angle 48.6 deg (the
@@ -1747,48 +1804,80 @@ def build_water_material(tex):
     # c > cos(48.6) = 0.66 - a hard rim that the ripple normal wobbles, which is what makes the
     # window read as a shimmering disc instead of a vague bright patch. Inside the rim a little
     # SnellColor lifts the (see-through) sky; outside it the TIR colour takes over.
+    # Large-swell-only normal from octave 0 (4.30 m swell, 0 extra texture reads): drives Snell's
+    # window edge and the TIR floor mirror so the rim undulates softly on large waves and mirrored
+    # lane lines sway as broad bands instead of ragged capillary cut-outs or scribbled specks.
+    uswell_str = node(mat, unreal.MaterialExpressionScalarParameter, 260, 1640, parameter_name="UnderSwellStrength", default_value=4.0)
+    uswell_mul = node(mat, unreal.MaterialExpressionMultiply, 360, 1640)
+    connect(weighted_xy[0], "", uswell_mul, "A")
+    connect(uswell_str, "", uswell_mul, "B")
+    uswell_app = node(mat, unreal.MaterialExpressionAppendVector, 440, 1640)
+    connect(uswell_mul, "", uswell_app, "A")
+    connect(none, "", uswell_app, "B")
+    nnorm_swell = node(mat, unreal.MaterialExpressionNormalize, 510, 1640)
+    connect(uswell_app, "", nnorm_swell, "VectorInput")
+    dotvn_u = node(mat, unreal.MaterialExpressionDotProduct, 360, 1740)
+    connect(camv, "", dotvn_u, "A")
+    connect(nnorm_swell, "", dotvn_u, "B")
+    cabs_u = node(mat, unreal.MaterialExpressionAbs, 440, 1740)
+    connect(dotvn_u, "", cabs_u, "Input")
+    cview_u = node(mat, unreal.MaterialExpressionSaturate, 510, 1740)
+    connect(cabs_u, "", cview_u, "Input")
+
+    # cos(48.6 deg) = 0.661; 0.64 with 0.095 smoothstep softness gives a ~50 deg window with a
+    # softly blended, large-wave-undulating rim rather than a ragged high-frequency cut-out.
     snelle = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1640, parameter_name="SnellEdge", default_value=0.64)
-    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.045)
-    wsub = node(mat, unreal.MaterialExpressionSubtract, 680, 1680)
-    connect(cview, "", wsub, "A")
-    connect(snelle, "", wsub, "B")
-    wdiv = node(mat, unreal.MaterialExpressionDivide, 760, 1680)
-    connect(wsub, "", wdiv, "A")
-    connect(snells, "", wdiv, "B")
-    wmask = node(mat, unreal.MaterialExpressionSaturate, 840, 1680)
-    connect(wdiv, "", wmask, "Input")
-    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=1.5)
-    wshape = node(mat, unreal.MaterialExpressionPower, 820, 1780, const_exponent=1.5)
-    connect(cview, "", wshape, "Base")
+    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.12)
+    wmask = custom_node(mat, 720, 1680, "return smoothstep(Edge - Soft * 0.5, Edge + Soft * 0.5, C);",
+                        ["C", "Edge", "Soft"], "CMOT_FLOAT1", "SnellWindowMask")
+    connect(cview_u, "", wmask, "C")
+    connect(snelle, "", wmask, "Edge")
+    connect(snells, "", wmask, "Soft")
+    # Low SnellPower (0.30) keeps the window bright all the way to its rim instead of darkening near 48.6 deg.
+    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=0.30)
+    wshape = node(mat, unreal.MaterialExpressionPower, 820, 1780, const_exponent=0.30)
+    connect(cview_u, "", wshape, "Base")
     connect(snellp, "", wshape, "Exp")
     window = node(mat, unreal.MaterialExpressionMultiply, 960, 1740)
     connect(wmask, "", window, "A")
     connect(wshape, "", window, "B")
     notwin = node(mat, unreal.MaterialExpressionOneMinus, 960, 1860)
     connect(wmask, "", notwin, "Input")
-    tircol = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1950, parameter_name="TirColor",
-                  default_value=unreal.LinearColor(0.58, 0.84, 0.88, 1))
-    tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 2070, parameter_name="TirStrength", default_value=1.6)
-    tirf = node(mat, unreal.MaterialExpressionMultiply, 980, 1950)
-    connect(tircol, "", tirf, "A")
-    connect(graze, "", tirf, "B")
-    tirt0 = node(mat, unreal.MaterialExpressionMultiply, 1120, 1950)
-    connect(tirf, "", tirt0, "A")
-    connect(tirstr, "", tirt0, "B")
-    # a soft floor under the TIR so the mirror still reads just outside the rim, where graze is small
-    tirfloor = node(mat, unreal.MaterialExpressionScalarParameter, 1120, 2070, parameter_name="TirRimFloor", default_value=0.35)
-    tirrim = node(mat, unreal.MaterialExpressionMultiply, 1260, 2070)
-    connect(tircol, "", tirrim, "A")
-    connect(tirfloor, "", tirrim, "B")
-    tirmax = node(mat, unreal.MaterialExpressionMax, 1260, 1950)
-    connect(tirt0, "", tirmax, "A")
-    connect(tirrim, "", tirmax, "B")
+    # Analytical wavy TIR mirror of the pool floor and lane lines (0 extra texture reads): uses the
+    # smooth large-swell normal + fwidth-softened lane bands, kept clearly darker than Snell's window
+    # (inside/outside brightness >= 1.3x on both desktop and ES3.1 across all venues).
+    tirfloorc = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1930, parameter_name="TirFloorColor",
+                     default_value=unreal.LinearColor(0.14, 0.34, 0.42, 1))
+    tirlanec = node(mat, unreal.MaterialExpressionVectorParameter, 820, 2030, parameter_name="TirLaneColor",
+                    default_value=unreal.LinearColor(0.015, 0.065, 0.15, 1))
+    tirdeepc = node(mat, unreal.MaterialExpressionVectorParameter, 820, 2130, parameter_name="TirDeepColor",
+                    default_value=unreal.LinearColor(0.025, 0.125, 0.195, 1))
+    tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1980, parameter_name="TirStrength", default_value=0.58)
+    tirfade = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2060, parameter_name="TirMirrorFade", default_value=1600.0)
+    tirfz = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2140, parameter_name="TirFloorZ", default_value=-300.0)
+    tirrip = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2220, parameter_name="TirRippleScale", default_value=0.45)
+    tirmir = custom_node(mat, 1160, 1980, _WATER_TIR_MIRROR_HLSL,
+                         ["WPos", "CamV", "Norm", "FloorZ", "FadeDist", "TirStrength", "TirRippleScale", "FloorColor", "LaneColor", "DeepColor"],
+                         "CMOT_FLOAT3", "WaterTirMirror")
+    connect(wpos, "", tirmir, "WPos")
+    connect(camv, "", tirmir, "CamV")
+    connect(nnorm_swell, "", tirmir, "Norm")
+    connect(tirfz, "", tirmir, "FloorZ")
+    connect(tirfade, "", tirmir, "FadeDist")
+    connect(tirstr, "", tirmir, "TirStrength")
+    connect(tirrip, "", tirmir, "TirRippleScale")
+    connect(tirfloorc, "", tirmir, "FloorColor")
+    connect(tirlanec, "", tirmir, "LaneColor")
+    connect(tirdeepc, "", tirmir, "DeepColor")
     tirt = node(mat, unreal.MaterialExpressionMultiply, 1330, 1950)
-    connect(tirmax, "", tirt, "A")
+    connect(tirmir, "", tirt, "A")
     connect(notwin, "", tirt, "B")
+    # In BLEND_Translucent, Emissive is weighted by Opacity (UnderOpacityUp = 0.20 inside the window
+    # vs UnderOpacityGrazing = 0.99 outside), so SnellStrength = 4.6 lifts the overhead sky window
+    # cleanly above the TIR mirror on both desktop and ES3.1 without burning out the sun patch.
     snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1600, parameter_name="SnellColor",
-                    default_value=unreal.LinearColor(0.68, 0.88, 1.0, 1))
-    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=1.6)
+                    default_value=unreal.LinearColor(0.76, 0.92, 1.0, 1))
+    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=4.6)
     snellm = node(mat, unreal.MaterialExpressionMultiply, 1120, 1700)
     connect(window, "", snellm, "A")
     connect(snellcol, "", snellm, "B")
@@ -1828,7 +1917,7 @@ def build_water_material(tex):
     supow = node(mat, unreal.MaterialExpressionPower, 1400, 2260, const_exponent=180.0)
     connect(sdus, "", supow, "Base")
     connect(sush, "", supow, "Exp")
-    sustr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 2380, parameter_name="SunUnderStrength", default_value=6.0)
+    sustr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 2380, parameter_name="SunUnderStrength", default_value=5.2)
     sum1 = node(mat, unreal.MaterialExpressionMultiply, 1520, 2260)
     connect(supow, "", sum1, "A")
     connect(sustr, "", sum1, "B")
@@ -1856,18 +1945,9 @@ def build_water_material(tex):
     connect_prop(emis, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     # ----------------------------------------------------------------- base colour
-    shallow = node(mat, unreal.MaterialExpressionVectorParameter, -300, -500, parameter_name="ShallowColor",
-                   default_value=unreal.LinearColor(0.10, 0.45, 0.55, 1))
-    deep = node(mat, unreal.MaterialExpressionVectorParameter, -300, -380, parameter_name="DeepColor",
-                default_value=unreal.LinearColor(0.02, 0.16, 0.28, 1))
-    df = node(mat, unreal.MaterialExpressionDepthFade, -300, -250, fade_distance_default=250.0)
-    clerp = node(mat, unreal.MaterialExpressionLinearInterpolate, -60, -430)
-    connect(shallow, "", clerp, "A")
-    connect(deep, "", clerp, "B")
-    connect(df, "", clerp, "Alpha")
     underbase = node(mat, unreal.MaterialExpressionVectorParameter, -60, -280, parameter_name="UnderBaseColor",
-                     default_value=unreal.LinearColor(0.30, 0.52, 0.55, 1))
-    basefront = mobile_switch(mat, 60, -520, fbase, clerp, "M_Water front base colour")
+                     default_value=unreal.LinearColor(0.06, 0.16, 0.20, 1))
+    basefront = fbase
     basefinal = node(mat, unreal.MaterialExpressionLinearInterpolate, 180, -400)
     connect(basefront, "", basefinal, "A")
     connect(underbase, "", basefinal, "B")
@@ -1875,17 +1955,10 @@ def build_water_material(tex):
     connect_prop(basefinal, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
     # ----------------------------------------------------------------- opacity
-    omin = node(mat, unreal.MaterialExpressionScalarParameter, 1240, -100, parameter_name="OpacityMin", default_value=0.45)
-    omax = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 0, parameter_name="OpacityMax", default_value=0.98)
-    olerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 1400, -60)
-    connect(omin, "", olerp, "A")
-    connect(omax, "", olerp, "B")
-    connect(graze, "", olerp, "Alpha")
-    # Desktop opacity is the fresnel/clarity one built above. MOBILE keeps the view-falloff curve
-    # (ViewFalloff / OpacityMin / OpacityMax) and its single short base-colour DepthFade.
-    opfront = mobile_switch(mat, 2120, 0, fopac, olerp, "M_Water front opacity")
+    # Both desktop (SceneDepth) and ES3.1 (analytic MobileWaterDepth) share the Fresnel/clarity front opacity.
+    opfront = fopac
 
-    uopu = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 600, parameter_name="UnderOpacityUp", default_value=0.30)
+    uopu = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 600, parameter_name="UnderOpacityUp", default_value=0.20)
     uopg = node(mat, unreal.MaterialExpressionScalarParameter, 1700, 700, parameter_name="UnderOpacityGrazing", default_value=0.99)
     # see-through (UnderOpacityUp) inside the Snell window, mirror (UnderOpacityGrazing) outside it
     opback = node(mat, unreal.MaterialExpressionLinearInterpolate, 1860, 650)
@@ -1914,7 +1987,7 @@ def build_water_material(tex):
     connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
     iorb = node(mat, unreal.MaterialExpressionScalarParameter, 240, 480, parameter_name="IOR", default_value=1.33)
-    rdist = node(mat, unreal.MaterialExpressionScalarParameter, 240, 560, parameter_name="RefractionDistortion", default_value=0.50)
+    rdist = node(mat, unreal.MaterialExpressionScalarParameter, 240, 560, parameter_name="RefractionDistortion", default_value=0.32)
     rdm = node(mat, unreal.MaterialExpressionMultiply, 400, 520)
     connect(rmag, "", rdm, "A")
     connect(rdist, "", rdm, "B")
@@ -1927,9 +2000,13 @@ def build_water_material(tex):
     # view keeps all of it.
     iorm1 = node(mat, unreal.MaterialExpressionSubtract, 680, 500, const_b=1.0)
     connect(ior0, "", iorm1, "A")
-    arscale = node(mat, unreal.MaterialExpressionScalarParameter, 540, 620, parameter_name="AboveRefractionScale", default_value=0.16)
-    arlerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 680, 620, const_b=1.0)
+    # Above: 0.11 keeps lane lines gently wavy and unbroken from 6-15 m straight above.
+    # Below: gate refraction by Snell's window mask (wmask) so the opaque TIR mirror outside the
+    # window has zero screen-space refraction (eliminates ES3.1 sub-waterline grazing banding).
+    arscale = node(mat, unreal.MaterialExpressionScalarParameter, 540, 620, parameter_name="AboveRefractionScale", default_value=0.11)
+    arlerp = node(mat, unreal.MaterialExpressionLinearInterpolate, 680, 620)
     connect(arscale, "", arlerp, "A")
+    connect(wmask, "", arlerp, "B")
     connect(backmask, "", arlerp, "Alpha")
     iors = node(mat, unreal.MaterialExpressionMultiply, 820, 540)
     connect(iorm1, "", iors, "A")
