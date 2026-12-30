@@ -257,14 +257,18 @@ namespace
 
 bool USnorkelerGraphicsSettings::ShouldApplyGraphics()
 {
-	if (IsRunningDedicatedServer() || !FApp::CanEverRender()) { return false; }
-	FString SimSpecArg;
-	if (FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg)
-		|| FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), SimSpecArg))
+	static const bool bShouldApply = []() -> bool
 	{
-		return false;
-	}
-	return true;
+		if (IsRunningDedicatedServer() || !FApp::CanEverRender()) { return false; }
+		FString SimSpecArg;
+		if (FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg)
+			|| FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), SimSpecArg))
+		{
+			return false;
+		}
+		return true;
+	}();
+	return bShouldApply;
 }
 
 UwhGraphics::Platform USnorkelerGraphicsSettings::GetCurrentPlatform(const UWorld* World)
