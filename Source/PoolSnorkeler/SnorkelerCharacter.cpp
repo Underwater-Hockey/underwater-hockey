@@ -1703,6 +1703,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (SkinUpdateAge < Interval) { return; }
 		if (SkinUpdateAge < 0.25f && !SkinnedBody->WasRecentlyRendered(0.25f)) { return; }
 	}
+	const float RawSkinDt = FMath::Clamp(SkinUpdateAge, 0.f, 0.15f);
 	const float PoseDt = FMath::Clamp(SkinUpdateAge, 0.f, 1.f / 20.f);
 	SkinUpdateAge = 0.f;
 	bSkinPoseDirty = false;
@@ -2657,18 +2658,25 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		{
 			for (int32 b = 0; b < NumBones; ++b) { StepPackLocal[b] = BoneLocal[b]; }
 		}
-		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering nor
-		// pack separation can push any body part, mask, fin, or free hand through the floor or kerb.
+		// Rate-limit layer rotational offsets before the final floor/kerb safety clamp so the clamp
+		// remains the last writer and referee signal poses pass through untouched.
+		if (!bHoldSignalPose)
+		{
+			const bool bIsDiveNow = (DiveSurfaceState.DiveElapsed >= 0.f) || (DiveSurfaceState.DiveWeight > 0.02f);
+			FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
+				this, StepBaseLocal, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, RawSkinDt);
+		}
+		else
+		{
+			PoseStepState = FSnkPoseStepState();
+		}
+		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering,
+		// pack separation, nor offset smoothing can push any body part, mask, fin, or free hand through the floor or kerb.
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
 		{
 			FSnorkelerPackContact::EnforceBottomFloorClearance(
 				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, EffectiveRoll,
 				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR);
-		}
-		{
-			const bool bIsDiveNow = !bHoldSignalPose && ((DiveSurfaceState.DiveElapsed >= 0.f) || (DiveSurfaceState.DiveWeight > 0.02f));
-			FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
-				this, StepBaseLocal, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, PoseDt);
 		}
 		if (bLogSteps)
 		{

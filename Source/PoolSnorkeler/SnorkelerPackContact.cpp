@@ -4198,24 +4198,29 @@ void FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
 	bool bTorsoChanged = false;
 	float CurDiveRate = 0.f;
 
+	// Smooth ONLY the layer offset (BaseAnimLocal^-1 * FinalLocal) for Pelvis & Spine as well,
+	// so base turn bank (up to 175 deg/s) and signal poses pass through untouched.
 	for (int32 j = 0; j < 2; ++j)
 	{
 		const int32 bi = static_cast<int32>(Tracked[j]);
-		const FQuat CurQ = BoneLocal[bi].GetRotation();
-		const float DeltaDeg = QuatDeltaDeg(State.PrevRot[j], CurQ);
+		const FQuat BaseQ = BaseAnimLocal[bi].GetRotation();
+		const FQuat CurOff = (BaseQ.Inverse() * BoneLocal[bi].GetRotation()).GetNormalized();
+		const float DeltaDeg = QuatDeltaDeg(State.PrevOffset[j], CurOff);
 		const float MaxDeg = (bIsDive ? DiveRateCap : OrdTorsoRate) * PoseDt;
 		float AppliedDeg = DeltaDeg;
+		FQuat FinalOff = CurOff;
 		if (DeltaDeg > MaxDeg && DeltaDeg > 1e-3f)
 		{
 			const float Alpha = FMath::Clamp(MaxDeg / DeltaDeg, 0.f, 1.f);
-			BoneLocal[bi].SetRotation(FQuat::Slerp(State.PrevRot[j], CurQ, Alpha).GetNormalized());
+			FinalOff = FQuat::Slerp(State.PrevOffset[j], CurOff, Alpha).GetNormalized();
+			BoneLocal[bi].SetRotation((BaseQ * FinalOff).GetNormalized());
 			AppliedDeg = MaxDeg;
 			bAnyChanged = true;
 			bTorsoChanged = true;
 		}
 		if (bIsDive && j == 0) { CurDiveRate = FMath::Max(CurDiveRate, AppliedDeg / PoseDt); }
 		State.PrevRot[j] = BoneLocal[bi].GetRotation();
-		State.PrevOffset[j] = (BaseAnimLocal[bi].GetRotation().Inverse() * BoneLocal[bi].GetRotation()).GetNormalized();
+		State.PrevOffset[j] = FinalOff;
 	}
 
 	for (int32 j = 2; j < 6; ++j)
@@ -4251,19 +4256,22 @@ void FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
 			BoneBody[b] = BoneLocal[b] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(b)];
 		}
 
-		// Preserve 0.0 cm StickHand gameplay lock if Pelvis/Spine was smoothed on a handover frame,
-		// while strictly respecting the <= 45 deg wrist limit (if wrist would exceed 44.5 deg,
-		// revert the torso smoothing on this frame so the pre-limiter <= 45 deg wrist pose holds).
-		if (bTorsoChanged && !Swimmer->bReferee && !bIsDive)
+		// Preserve 0.0 cm StickHand gameplay lock when non-dive Pelvis/Spine offset is smoothed
+		// (during a dive, StickVisualRoot tracks drawn BoneBody[StickHand] while DiveSurfaceState is active),
+		// and enforce the <= 44.8 deg wrist limit in both dive and non-dive frames.
+		if (bTorsoChanged && !Swimmer->bReferee)
 		{
 			const bool bLeftStick = Swimmer->IsLeftHanded();
 			const int32 ShIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR);
 			const int32 ElIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::ElbowL    : ESnkBodyBone::ElbowR);
 			const int32 HaIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::HandL     : ESnkBodyBone::HandR);
-			const double L1 = FVector::Distance(UnrolledBody[ElIdx].GetLocation(), UnrolledBody[ShIdx].GetLocation());
-			const double L2 = FVector::Distance(UnrolledBody[HaIdx].GetLocation(), UnrolledBody[ElIdx].GetLocation());
-			const double BaseTwistRad = ExtractZTwistRadians(BaseAnimLocal[HaIdx].GetRotation());
-			SolveTwoBoneArmIK(ShIdx, ElIdx, HaIdx, UnrolledBody[HaIdx], BaseTwistRad, L1, L2, 0.f, 44.8f, BoneLocal, BoneBody);
+			if (!bIsDive)
+			{
+				const double L1 = FVector::Distance(UnrolledBody[ElIdx].GetLocation(), UnrolledBody[ShIdx].GetLocation());
+				const double L2 = FVector::Distance(UnrolledBody[HaIdx].GetLocation(), UnrolledBody[ElIdx].GetLocation());
+				const double BaseTwistRad = ExtractZTwistRadians(BaseAnimLocal[HaIdx].GetRotation());
+				SolveTwoBoneArmIK(ShIdx, ElIdx, HaIdx, UnrolledBody[HaIdx], BaseTwistRad, L1, L2, 0.f, 44.8f, BoneLocal, BoneBody);
+			}
 			float PostW = 0.f, PostE = 0.f;
 			MeasureArmBends(BoneBody, ShIdx, ElIdx, HaIdx, PostW, PostE);
 			if (PostW > 44.8f)
