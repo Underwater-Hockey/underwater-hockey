@@ -1,6 +1,6 @@
 # Graphics quality settings
 
-Core preset table, persistence, runtime application, and console commands (part of #31, implemented in #25). Menu UI (#27), material parameter switches (#26), and per-device auto-detection (#29) build on this layer.
+Core preset table, persistence, runtime application, console commands (#25), and runtime material quality switches via `MPC_Quality` (#26) — part of #31. Menu UI (#27) and per-device auto-detection (#29) build on this layer.
 
 ## Architecture
 
@@ -49,8 +49,8 @@ Using `ECVF_SetByGameSetting` (`0x03`) would silently fail against any device pr
 | `sg.PostProcessQuality` (never `< 1`) | `1` | `1` | `2` | `3` |
 | `sg.AntiAliasingQuality` | `0` | `1` | `2` | `3` |
 | Volumetric fog (PC, `r.VolumetricFog`) | `0` (off) | `0` (off) | `1` (on) | `1` (on) |
-| Water (`Water`, **pending #26**) | `simple` | `simple` phone / `full` PC | `full` | `full` |
-| Underwater light shafts (PC, **pending #26**) | `0` | `8` | `16` | `16` |
+| Water (`Water`, `MPC_Quality.WaterQuality`) | `simple` | `simple` phone / `full` PC | `full` | `full` |
+| Underwater light shafts (PC, `MPC_Quality.LightShaftSamples`) | `0` | `8` | `16` | `16` |
 | Caustic light function (PC, sun `LightFunctionMaterial`) | `off` | `on` | `on` | `on` |
 | Pawn detail distance & skinning-Hz multiplier | `0.5x` | `0.75x` | `1.0x` | `1.5x` |
 | Scenery (`Scenery`) | `minimal` | `full` | `full` | `full` |
@@ -66,10 +66,19 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 - **iOS (`[IOS DeviceProfile]`: `snorkeler.DefaultQuality=1`, Medium)**: every `sg.*` group matches the previous `[IOS DeviceProfile]`; per the table, `r.MobileContentScaleFactor` changes `2.0` → `1.5` (`2.0` is now `High`), `t.MaxFPS` is set to `60`, and `PawnDetailMultiplier` changes `1.0x` → `0.75x`.
 - **Android Emulator (`[Android_Emulator DeviceProfile]`)**: `r.Vulkan.UseChunkedPSOCache=0` and `r.SkyLight.RealTimeReflectionCapture=0` are preserved untouched; `r.RHIThread.Enable` is never added to any profile.
 
-## What applies now vs. what waits for #26
+## Runtime material switches (`MPC_Quality`, #26)
 
-- **Applied now**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `PawnDetailMultiplier` (scales `ASnorkelerCharacter::UpdateDetailLod` distances and `UpdateSkinnedBody` Tier 1/2 Hz caps — visual-only), and `Scenery` (`Minimal` hides venue deck kit, outdoor trees/fence/changing block, indoor spectator stand and banners, beach palms/canopies, painted deck markings, and the two table officials, while keeping structural indoor hall walls/floor/roof, beach sand/sea, and the scoreboard table visible; **visibility only — collision is left untouched** so a graphics setting never changes what a player can walk into or what a puck or swimmer can hit; restores every hidden component identically even across venue changes).
-- **Stored and reported, no-op until #26**: **`Water`** (`simple`/`full`) and **`LightShaftSamples`** (`0`/`8`/`16`) are persisted in `GameUserSettings.ini` and logged by `Graphics`, but do not alter `M_Water` or `PP_Underwater` until #26 introduces `MPC_Quality`.
+`Scripts/build_level.py` builds `/Game/Pool/Materials/MPC_Quality` with full-quality defaults (`WaterQuality = 1.0`, `LightShaftSamples = 16.0`) so the editor, untouched PC `Auto`, and `-SimSpec=` runs stay identical to `main`. `USnorkelerGraphicsSettings` soft-loads `MPC_Quality` once; if the asset is missing, it logs a single warning (never per frame) and leaves materials at their compiled defaults. Before the first write in a world, the prior `MPC_Quality` values are snapshotted and restored on returning to PC `Auto` or ending PIE (`FWorldDelegates::OnWorldCleanup`).
+
+- **`PP_Underwater` (`LightShaftSamples`: `0` / `8` / `16`)**: `_UW_SHAFT_HLSL` reads `MPC_Quality.LightShaftSamples` on the desktop branch (`mobile_switch` still compiles shafts out on ES3.1). At `0`, `[branch] if (N <= 0) return float3(0,0,0);` skips the entire loop and all texture reads. At `8` and `16`, the midpoint integral divides by `N` so overall brightness matches (`< 0.12%` mean RGB delta) without banding.
+- **`M_Water` (`WaterQuality`: `0` Simple / `1` Full)**: Uniform `[branch]` on the **front face only**; the underside Snell's window and TIR floor mirror are identical in both modes.
+  - **Desktop**: `Full` uses `SceneDepth` Beer-Lambert transmittance plus sun glitter (identical to `main`). `Simple` uses the analytic `MobileWaterDepth` transmittance path (same Schlick Fresnel + Beer-Lambert blend, no pale sheet and no beaded lane lines) and skips sun glitter.
+  - **Phones / ES3.1**: `mobile_switch` keeps analytic `MobileWaterDepth` transmittance (no `SceneDepth` resolve pass) and keeps sun glitter active in both `Full` and `Simple`, so the default phone preset (`Medium` / `Simple`) looks identical to `main` with zero runtime branch overhead on mobile. **`Full` and `Simple` are identical on phones for now.**
+- **Shader permutations**: `MPC_Quality` is a uniform buffer read (no `StaticSwitchParameter`), adding **0** shader permutations (`M_Water`: `18 -> 18` shaders, `ps_inst 2212 -> 2221`, `ps_tex 7 -> 7`, `samplers 10 -> 10`; `PP_Underwater`: `8 -> 8` shaders, `ps_inst 205 -> 215`, `ps_tex 5 -> 5`, `samplers 3 -> 3`).
+
+## What applies live
+
+- **CVars & scene switches**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `MPC_Quality.WaterQuality` (`M_Water` front face), `MPC_Quality.LightShaftSamples` (`PP_Underwater` desktop light shafts), `PawnDetailMultiplier` (scales `ASnorkelerCharacter::UpdateDetailLod` distances and `UpdateSkinnedBody` Tier 1/2 Hz caps — visual-only), and `Scenery` (`Minimal` hides venue deck kit, outdoor trees/fence/changing block, indoor spectator stand and banners, beach palms/canopies, painted deck markings, and the two table officials, while keeping structural indoor hall walls/floor/roof, beach sand/sea, and the scoreboard table visible; **visibility only — collision is left untouched** so a graphics setting never changes what a player can walk into or what a puck or swimmer can hit; restores every hidden component identically even across venue changes).
 
 ## Persistence & console commands
 

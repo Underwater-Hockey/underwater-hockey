@@ -1098,15 +1098,21 @@ return lit * T + inscatter * (1.0 - T) + Shafts;
 # fixed (unjittered) sample pattern does not band; it fades with depth below the surface and with
 # distance from the eye.
 _UW_SHAFT_HLSL = r"""
+int N = (int)round(ShaftSamples);
+[branch] if (N <= 0)
+{
+    return float3(0.0, 0.0, 0.0);
+}
+N = clamp(N, 1, 16);
 float dist = length(V);
 float3 D = V / max(dist, 0.001);
 float3 S = normalize(SunDirWater);
 float L = min(Path, ShaftMaxDistance);
 float acc = 0.0;
-const int N = 16;
+float invN = 1.0 / (float)N;
 [loop] for (int i = 0; i < N; ++i)
 {
-    float s = (i + 0.5) / N * L;
+    float s = ((float)i + 0.5) * invN * L;
     float3 P = float3(0, 0, CamZ) + D * s;          // XY relative to the camera
     float h = max(WaterZ - P.z, 0.0);               // depth of the sample below the surface
     float2 q = CamXY + P.xy + S.xy * (h / max(S.z, 0.25));
@@ -1116,7 +1122,7 @@ const int N = 16;
     float c = saturate(0.45 * (c1 + c2) + 1.4 * c1 * c2 - 0.05);
     acc += c * exp(-h / ShaftDepthFade) * exp(-s / ShaftFade);
 }
-acc *= L / (N * 100.0);                             // per metre of water crossed
+acc *= L * invN * 0.01;                             // per metre of water crossed
 float phase = 0.35 + 0.65 * pow(saturate(dot(D, S)), 3.0);
 return ShaftColor * (acc * phase * ShaftStrength);
 """
@@ -1128,7 +1134,6 @@ return ShaftColor * (acc * phase * ShaftStrength);
 # of the rippled facet, T the transmittance of the water behind the plane (scene depth - pixel depth,
 # i.e. how much water the view ray crosses before it hits the floor or a wall).
 _WATER_FRESNEL_HLSL = "return F0 + (1.0 - F0) * pow(1.0 - saturate(C), 5.0);"
-_WATER_TRANSMIT_HLSL = "return exp(-max(SceneZ - PixelZ, 0.0) / max(Clarity, 1.0));"
 _WATER_OPACITY_HLSL = "return clamp(1.0 - (1.0 - F) * T, 0.02, 1.0);"
 _WATER_EMISSIVE_HLSL = "return (Sky.rgb * F + Glitter.rgb) / A;"
 _WATER_BASE_HLSL = "return Water.rgb * ((1.0 - F) * (1.0 - T) / A);"
@@ -1145,6 +1150,39 @@ return r + float2(SpeedX, SpeedY) * T;
 _WATER_MOBILE_TRANSMIT_HLSL = """
 float path = Depth / max(C, 0.15);
 return exp(-path / max(Clarity, 1.0));
+"""
+
+# Uniform runtime quality branch for desktop front-face transmittance (MPC_Quality.WaterQuality):
+# Full (>= 0.5) reads SceneDepth; Simple (< 0.5) uses the analytic phone depth path (no pale sheet).
+_WATER_DESKTOP_TRANSMIT_HLSL = """
+[branch] if (WaterQuality < 0.5)
+{
+    float path = Depth / max(C, 0.15);
+    return exp(-path / max(Clarity, 1.0));
+}
+return exp(-max(SceneZ - PixelZ, 0.0) / max(Clarity, 1.0));
+"""
+
+# Uniform runtime quality branch for desktop front-face sun glitter (MPC_Quality.WaterQuality):
+# Full (>= 0.5) evaluates the specular sparkle lobe; Simple (< 0.5) skips it completely.
+_WATER_GLITTER_HLSL = """
+[branch] if (WaterQuality < 0.5)
+{
+    return float3(0.0, 0.0, 0.0);
+}
+float3 sunN = normalize(SunDir);
+float s = pow(saturate(dot(Refl, sunN)), GlitterSharpness);
+float vis = lerp(0.15, 1.0, Graze);
+return SunColor * (s * GlitterStrength * vis);
+"""
+
+# ES3.1 front-face sun glitter: kept active in both Full and Simple so the default phone preset
+# (Medium / Simple) keeps the same look as main today with zero runtime branch overhead on mobile.
+_WATER_GLITTER_MOBILE_HLSL = """
+float3 sunN = normalize(SunDir);
+float s = pow(saturate(dot(Refl, sunN)), GlitterSharpness);
+float vis = lerp(0.15, 1.0, Graze);
+return SunColor * (s * GlitterStrength * vis);
 """
 
 # Back-face total-internal-reflection (TIR) mirror of the pool floor and lane lines (0 extra texture
@@ -1292,7 +1330,64 @@ return max(outCol * glassTint * vig, float3(0.0, 0.0, 0.0));
 """
 
 
-def build_underwater_pp(tex):
+def build_quality_mpc():
+    """MPC_Quality: runtime graphics quality scalar parameters read by M_Water and PP_Underwater.
+
+    Defaults are full quality (WaterQuality=1.0, LightShaftSamples=16.0) so the editor and any run
+    that never applies settings (PC Auto passthrough, -SimSpec=) stay identical to main.
+    """
+    path = MAT_PATH + "/MPC_Quality"
+    mpc = None
+    if EAL.does_asset_exist(path):
+        mpc = unreal.load_asset(path)
+    if mpc is None:
+        mpc = AT.create_asset(
+            "MPC_Quality",
+            MAT_PATH,
+            unreal.MaterialParameterCollection,
+            unreal.MaterialParameterCollectionFactoryNew(),
+        )
+    if mpc is None:
+        warn("could not create MPC_Quality at " + path)
+        return None
+
+    desired = [
+        ("WaterQuality", 1.0),
+        ("LightShaftSamples", 16.0),
+    ]
+    existing = list(mpc.get_editor_property("scalar_parameters") or [])
+    by_name = {}
+    for p in existing:
+        try:
+            by_name[str(p.get_editor_property("parameter_name"))] = p
+        except Exception:
+            pass
+
+    params = []
+    for pname, default_val in desired:
+        p = by_name.get(pname)
+        if p is None:
+            p = unreal.CollectionScalarParameter()
+            p.set_editor_property("parameter_name", pname)
+        p.set_editor_property("default_value", float(default_val))
+        params.append(p)
+    mpc.set_editor_property("scalar_parameters", params)
+    EAL.save_loaded_asset(mpc)
+    log("MPC built: " + mpc.get_path_name())
+    return mpc
+
+
+def mpc_param(mat, mpc, param_name, x, y, fallback_value):
+    """Create a MaterialExpressionCollectionParameter bound to mpc/param_name, or a Constant fallback."""
+    if mpc is None:
+        return node(mat, unreal.MaterialExpressionConstant, x, y, r=float(fallback_value))
+    n = MEL.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, x, y)
+    n.set_editor_property("collection", mpc)
+    n.set_editor_property("parameter_name", param_name)
+    return n
+
+
+def build_underwater_pp(tex, quality_mpc=None):
     """The water column seen from under the surface: per-channel absorption over the in-water path,
     directional in-scatter, caustics on up-facing surfaces and (desktop) light shafts.
 
@@ -1386,8 +1481,11 @@ def build_underwater_pp(tex):
     ttime = node(mat, unreal.MaterialExpressionTime, -500, 1500)
     shafts = custom_node(mat, -200, 1300, _UW_SHAFT_HLSL,
                          ["V", "Path", "CamZ", "CamXY", "WaterZ", "SunDirWater", "Tex", "Time", "ShaftScale",
-                          "ShaftMip", "ShaftMaxDistance", "ShaftFade", "ShaftDepthFade", "ShaftStrength", "ShaftColor"],
+                          "ShaftMip", "ShaftMaxDistance", "ShaftFade", "ShaftDepthFade", "ShaftStrength", "ShaftColor",
+                          "ShaftSamples"],
                          "CMOT_FLOAT3", "LightShafts")
+    shaft_samples = mpc_param(mat, quality_mpc, "LightShaftSamples", -500, 1980, 16.0)
+    connect(shaft_samples, "", shafts, "ShaftSamples")
     for name, default in [("ShaftScale", 1.0 / 380.0), ("ShaftMip", 2.4), ("ShaftMaxDistance", 1900.0),
                           ("ShaftFade", 1200.0), ("ShaftDepthFade", 280.0), ("ShaftStrength", 0.42)]:
         p = node(mat, unreal.MaterialExpressionScalarParameter, -500, 1600 + len(name), parameter_name=name,
@@ -1528,7 +1626,7 @@ def build_caustic_light_function(tex):
     return mat
 
 
-def build_water_material(tex):
+def build_water_material(tex, quality_mpc=None):
     """M_Water: translucent, two-sided pool surface that reads like real water from every angle.
 
     FRONT FACE (desktop): FRESNEL + CLARITY. What you see on a pool from above is two things added:
@@ -1723,34 +1821,37 @@ def build_water_material(tex):
     # --- sun glitter: pow(saturate(dot(R, SunDir)), GlitterSharpness) * GlitterStrength * SunColor.
     # SunDir points *at* the sun: -forward of the level's DirectionalLight (pitch -48, yaw 35), so
     # the glitter path only appears when the camera looks up-sun (yaw ~215 deg here).
+    water_q = mpc_param(mat, quality_mpc, "WaterQuality", 1100, 1340, 1.0)
     sundir = node(mat, unreal.MaterialExpressionVectorParameter, 240, 1400, parameter_name="SunDir",
                   default_value=unreal.LinearColor(-0.548, -0.384, 0.743, 1))
-    sunn = node(mat, unreal.MaterialExpressionNormalize, 400, 1400)
-    connect(sundir, "", sunn, "VectorInput")
-    sdot = node(mat, unreal.MaterialExpressionDotProduct, 540, 1400)
-    connect(refl, "", sdot, "A")
-    connect(sunn, "", sdot, "B")
-    ssat = node(mat, unreal.MaterialExpressionSaturate, 680, 1400)
-    connect(sdot, "", ssat, "Input")
+    sundir3 = node(mat, unreal.MaterialExpressionComponentMask, 400, 1400, r=True, g=True, b=True, a=False)
+    connect(sundir, "", sundir3, "Input")
     gsharp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1520, parameter_name="GlitterSharpness", default_value=380.0)
-    spow = node(mat, unreal.MaterialExpressionPower, 820, 1400, const_exponent=380.0)
-    connect(ssat, "", spow, "Base")
-    connect(gsharp, "", spow, "Exp")
     gstr = node(mat, unreal.MaterialExpressionScalarParameter, 820, 1540, parameter_name="GlitterStrength", default_value=3.8)
-    gmul = node(mat, unreal.MaterialExpressionMultiply, 960, 1400)
-    connect(spow, "", gmul, "A")
-    connect(gstr, "", gmul, "B")
-    # keep a little sparkle even looking straight down: lerp(0.15, 1, graze)
-    gvis = node(mat, unreal.MaterialExpressionLinearInterpolate, 960, 1550, const_a=0.15, const_b=1.0)
-    connect(graze, "", gvis, "Alpha")
-    gvm = node(mat, unreal.MaterialExpressionMultiply, 1100, 1450)
-    connect(gmul, "", gvm, "A")
-    connect(gvis, "", gvm, "B")
     suncol = node(mat, unreal.MaterialExpressionVectorParameter, 1100, 1580, parameter_name="SunColor",
                   default_value=unreal.LinearColor(1.0, 0.96, 0.88, 1))
-    gcol = node(mat, unreal.MaterialExpressionMultiply, 1240, 1490)
-    connect(gvm, "", gcol, "A")
-    connect(suncol, "", gcol, "B")
+    suncol3 = node(mat, unreal.MaterialExpressionComponentMask, 1180, 1580, r=True, g=True, b=True, a=False)
+    connect(suncol, "", suncol3, "Input")
+    gcol_desk = custom_node(mat, 1240, 1470, _WATER_GLITTER_HLSL,
+                            ["WaterQuality", "Refl", "SunDir", "GlitterSharpness", "GlitterStrength", "Graze", "SunColor"],
+                            "CMOT_FLOAT3", "WaterGlitter")
+    connect(water_q, "", gcol_desk, "WaterQuality")
+    connect(refl, "", gcol_desk, "Refl")
+    connect(sundir3, "", gcol_desk, "SunDir")
+    connect(gsharp, "", gcol_desk, "GlitterSharpness")
+    connect(gstr, "", gcol_desk, "GlitterStrength")
+    connect(graze, "", gcol_desk, "Graze")
+    connect(suncol3, "", gcol_desk, "SunColor")
+    gcol_mob = custom_node(mat, 1240, 1580, _WATER_GLITTER_MOBILE_HLSL,
+                           ["Refl", "SunDir", "GlitterSharpness", "GlitterStrength", "Graze", "SunColor"],
+                           "CMOT_FLOAT3", "WaterGlitterMobile")
+    connect(refl, "", gcol_mob, "Refl")
+    connect(sundir3, "", gcol_mob, "SunDir")
+    connect(gsharp, "", gcol_mob, "GlitterSharpness")
+    connect(gstr, "", gcol_mob, "GlitterStrength")
+    connect(graze, "", gcol_mob, "Graze")
+    connect(suncol3, "", gcol_mob, "SunColor")
+    gcol = mobile_switch(mat, 1340, 1490, gcol_desk, gcol_mob, "M_Water front glitter")
 
     # ----------------------------------------------------------------- front face, desktop: fresnel + clarity
     # Reflection and transmission from the physics (see _WATER_*_HLSL): Schlick fresnel of the rippled
@@ -1765,14 +1866,19 @@ def build_water_material(tex):
     sdepth = node(mat, unreal.MaterialExpressionSceneDepth, 1240, 1100)
     pdepth = node(mat, unreal.MaterialExpressionPixelDepth, 1240, 1180)
     clarity = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1260, parameter_name="ClarityDistance", default_value=1800.0)
-    trans = custom_node(mat, 1400, 1120, _WATER_TRANSMIT_HLSL, ["SceneZ", "PixelZ", "Clarity"], "CMOT_FLOAT1", "WaterTransmittance")
+    mdepth = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1340, parameter_name="MobileWaterDepth", default_value=290.0)
+    # Desktop branches at runtime on MPC_Quality.WaterQuality: Full reads SceneDepth, Simple uses
+    # the analytic phone depth path (same Schlick Fresnel + Beer-Lambert blend, no pale sheet).
+    trans = custom_node(mat, 1400, 1120, _WATER_DESKTOP_TRANSMIT_HLSL,
+                        ["WaterQuality", "SceneZ", "PixelZ", "C", "Depth", "Clarity"],
+                        "CMOT_FLOAT1", "WaterTransmittance")
+    connect(water_q, "", trans, "WaterQuality")
     connect(sdepth, "", trans, "SceneZ")
     connect(pdepth, "", trans, "PixelZ")
+    connect(cview, "", trans, "C")
+    connect(mdepth, "", trans, "Depth")
     connect(clarity, "", trans, "Clarity")
-    # ES3.1 uses analytic pool-depth transmittance (0 extra texture reads, no SceneDepth resolve)
-    # fed into the same Schlick Fresnel + Beer-Lambert blend, eliminating the pale milky sheet at
-    # 15-40 deg on phones while keeping mobile cost flat.
-    mdepth = node(mat, unreal.MaterialExpressionScalarParameter, 1240, 1340, parameter_name="MobileWaterDepth", default_value=290.0)
+    # ES3.1 always uses analytic pool-depth transmittance (0 extra texture reads, no SceneDepth resolve).
     mtrans = custom_node(mat, 1400, 1220, _WATER_MOBILE_TRANSMIT_HLSL, ["C", "Depth", "Clarity"], "CMOT_FLOAT1", "WaterMobileTransmittance")
     connect(cview, "", mtrans, "C")
     connect(mdepth, "", mtrans, "Depth")
@@ -2043,7 +2149,8 @@ def build_sky_material():
 
 def build_materials(tex):
     stage("materials")
-    mats = {}
+    quality_mpc = build_quality_mpc()
+    mats = {"quality_mpc": quality_mpc}
     for name, fn in [("tile", lambda: build_tile_material(tex)),
                      ("deck", lambda: build_deck_material(tex)),
                      ("grass", lambda: build_grass_material(tex)),
@@ -2058,9 +2165,9 @@ def build_materials(tex):
                      ("mask_glass", build_mask_glass_material),
                      ("bubble", build_bubble_material),
                      ("splash_ring", build_splash_ring_material),
-                     ("pp", lambda: build_underwater_pp(tex)),
+                     ("pp", lambda: build_underwater_pp(tex, quality_mpc)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex)),
-                     ("water", lambda: build_water_material(tex)),
+                     ("water", lambda: build_water_material(tex, quality_mpc)),
                      ("sky", build_sky_material)]:
         try:
             mats[name] = fn()

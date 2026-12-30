@@ -11,6 +11,9 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "UObject/SoftObjectPath.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
@@ -57,6 +60,13 @@ namespace
 		bool bPrevTickEnabled = true;
 	};
 
+	const TCHAR* const SnkQualityMpcPath = TEXT("/Game/Pool/Materials/MPC_Quality.MPC_Quality");
+	const FName SnkMpcWaterQualityName(TEXT("WaterQuality"));
+	const FName SnkMpcLightShaftSamplesName(TEXT("LightShaftSamples"));
+
+	TWeakObjectPtr<UMaterialParameterCollection> GSnkQualityMpc;
+	bool GSnkQualityMpcMissingWarned = false;
+
 	struct FSnkWorldGraphicsState
 	{
 		TMap<TWeakObjectPtr<ASnorkelerVenue>, TArray<TWeakObjectPtr<UPrimitiveComponent>>> HiddenVenueComps;
@@ -64,6 +74,9 @@ namespace
 		TWeakObjectPtr<UDirectionalLightComponent> SunLight;
 		TWeakObjectPtr<UMaterialInterface> SavedCausticMaterial;
 		bool bCausticMaterialCached = false;
+		bool bQualityMpcSaved = false;
+		float SavedWaterQuality = 1.0f;
+		float SavedLightShaftSamples = 16.0f;
 	};
 
 	TMap<TWeakObjectPtr<UWorld>, FSnkWorldGraphicsState> GSnkWorldGraphics;
@@ -323,10 +336,78 @@ namespace
 		}
 	}
 
+	UMaterialParameterCollection* LoadQualityMpc()
+	{
+		if (UMaterialParameterCollection* Cached = GSnkQualityMpc.Get())
+		{
+			return Cached;
+		}
+		UMaterialParameterCollection* Loaded =
+			Cast<UMaterialParameterCollection>(FSoftObjectPath(SnkQualityMpcPath).TryLoad());
+		if (Loaded)
+		{
+			GSnkQualityMpc = Loaded;
+			GSnkQualityMpcMissingWarned = false;
+			return Loaded;
+		}
+		if (!GSnkQualityMpcMissingWarned)
+		{
+			GSnkQualityMpcMissingWarned = true;
+			UE_LOG(LogSnorkeler, Warning,
+				TEXT("[Graphics] MPC_Quality not found at %s; water/shaft material switches stay at compiled defaults"),
+				SnkQualityMpcPath);
+		}
+		return nullptr;
+	}
+
+	void ApplyQualityMpc(UWorld* World, UwhGraphics::WaterQuality Water, int32 LightShaftSamples)
+	{
+		if (!World) { return; }
+		UMaterialParameterCollection* Mpc = LoadQualityMpc();
+		if (!Mpc) { return; }
+		UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(Mpc);
+		if (!Inst) { return; }
+
+		FSnkWorldGraphicsState& State = GetWorldState(World);
+		if (!State.bQualityMpcSaved)
+		{
+			float CurWater = 1.0f;
+			float CurShafts = 16.0f;
+			Inst->GetScalarParameterValue(SnkMpcWaterQualityName, CurWater);
+			Inst->GetScalarParameterValue(SnkMpcLightShaftSamplesName, CurShafts);
+			State.SavedWaterQuality = CurWater;
+			State.SavedLightShaftSamples = CurShafts;
+			State.bQualityMpcSaved = true;
+		}
+
+		const float WaterVal = (Water == UwhGraphics::WaterQuality::Full) ? 1.0f : 0.0f;
+		const float ShaftsVal = static_cast<float>(FMath::Clamp(LightShaftSamples, 0, 16));
+		Inst->SetScalarParameterValue(SnkMpcWaterQualityName, WaterVal);
+		Inst->SetScalarParameterValue(SnkMpcLightShaftSamplesName, ShaftsVal);
+	}
+
+	void RestoreQualityMpcIfSaved(UWorld* World)
+	{
+		if (!World) { return; }
+		FSnkWorldGraphicsState* State = GSnkWorldGraphics.Find(World);
+		if (!State || !State->bQualityMpcSaved) { return; }
+		// Use cached pointer only so world teardown never triggers a synchronous asset load.
+		if (UMaterialParameterCollection* Mpc = GSnkQualityMpc.Get())
+		{
+			if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(Mpc))
+			{
+				Inst->SetScalarParameterValue(SnkMpcWaterQualityName, State->SavedWaterQuality);
+				Inst->SetScalarParameterValue(SnkMpcLightShaftSamplesName, State->SavedLightShaftSamples);
+			}
+		}
+		State->bQualityMpcSaved = false;
+	}
+
 	void OnWorldCleanupRestore(UWorld* World, bool /*bSessionEnded*/, bool /*bCleanupResources*/)
 	{
 		if (!World) { return; }
 		RestoreCausticLightIfCached(World);
+		RestoreQualityMpcIfSaved(World);
 		GSnkWorldGraphics.Remove(World);
 
 		if (World->WorldType == EWorldType::PIE)
@@ -435,6 +516,7 @@ void USnorkelerGraphicsSettings::Apply(UWorld* World)
 	{
 		const int32 Restored = RestoreSavedCVars();
 		RestoreCausticLightIfCached(World);
+		RestoreQualityMpcIfSaved(World);
 		GSnkActivePawnDetailMultiplier = 1.0f;
 		GSnkActiveSceneryMinimal = false;
 		ApplySceneryToWorld(World, false);
@@ -472,6 +554,8 @@ void USnorkelerGraphicsSettings::Apply(UWorld* World)
 	// Hard floor at 1: PostProcessQuality 0 disables enough of the post chain that PP_Underwater breaks.
 	SetCVarInt(TEXT("sg.PostProcessQuality"), FMath::Max(1, S.PostProcessQuality));
 	SetCVarInt(TEXT("sg.AntiAliasingQuality"), S.AntiAliasingQuality);
+
+	ApplyQualityMpc(World, S.Water, S.LightShaftSamples);
 
 	GSnkActivePawnDetailMultiplier = S.PawnDetailMultiplier;
 	GSnkActiveSceneryMinimal = (S.Scenery == UwhGraphics::SceneryQuality::Minimal);
@@ -630,13 +714,30 @@ void USnorkelerGraphicsSettings::LogStatus(const UWorld* World)
 		return FString::Printf(TEXT("%s=<missing>"), Name);
 	};
 
+	FString MpcSummary = TEXT("mpc=<missing>");
+	if (World)
+	{
+		if (UMaterialParameterCollection* Mpc = LoadQualityMpc())
+		{
+			if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(Mpc))
+			{
+				float WVal = -1.0f;
+				float SVal = -1.0f;
+				Inst->GetScalarParameterValue(SnkMpcWaterQualityName, WVal);
+				Inst->GetScalarParameterValue(SnkMpcLightShaftSamplesName, SVal);
+				MpcSummary = FString::Printf(TEXT("mpc(water=%.0f shafts=%.0f)"), WVal, SVal);
+			}
+		}
+	}
+
 	UE_LOG(LogSnorkeler, Log,
-		TEXT("[Graphics] status preset=%hs plat=%d defaultQ=%d water=%hs(pending#26) shafts=%d(pending#26) caustic=%d detail=%.2fx scenery=%hs | %s %s %s %s %s %s %s %s"),
+		TEXT("[Graphics] status preset=%hs plat=%d defaultQ=%d water=%hs shafts=%d %s caustic=%d detail=%.2fx scenery=%hs | %s %s %s %s %s %s %s %s"),
 		UwhGraphics::PresetToken(Eff),
 		static_cast<int32>(Plat),
 		DefaultQ,
 		UwhGraphics::WaterToken(S.Water),
 		S.LightShaftSamples,
+		*MpcSummary,
 		S.CausticLightFunction ? 1 : 0,
 		S.PawnDetailMultiplier,
 		UwhGraphics::SceneryToken(S.Scenery),
