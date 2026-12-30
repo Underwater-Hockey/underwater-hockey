@@ -1153,31 +1153,44 @@ return exp(-path / max(Clarity, 1.0));
 # path length into deep pool turquoise so Snell's window stays the brightest region overhead.
 _WATER_TIR_MIRROR_HLSL = r"""
 float3 D = -normalize(CamV);
-float3 N = normalize(Norm);
+// Use only the gentle large-swell normal scaled by TirRippleScale so reflected lane lines sway as
+// broad, continuous bands instead of breaking into scribbled high-frequency specks.
+float3 N = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(Norm), TirRippleScale));
 float3 R = D - 2.0 * dot(D, N) * N;
 float rz = min(R.z, -0.04);
 float tFloor = max((FloorZ - WPos.z) / rz, 0.0);
 float2 hit = WPos.xy + R.xy * tFloor;
+// Screen-space footprint of the reflected floor point: softens band edges and fades lines smoothly
+// to their average duty (26/250) when thinner than a pixel so grazing angles never crawl or flicker.
+float fwX = max(fwidth(hit.x), 1.0);
+float fwY = max(fwidth(hit.y), 1.0);
 // Distance to nearest of the 10 lane-line centres (Y = 125 + 250*k, X in [200, 4800])
 float laneLocal = abs(frac(hit.y / 250.0) - 0.5) * 250.0;
-float inLaneX = smoothstep(185.0, 215.0, hit.x) * (1.0 - smoothstep(4785.0, 4815.0, hit.x));
-float laneMask = (1.0 - smoothstep(9.0, 17.0, laneLocal)) * inLaneX;
-// Subtle UWH court boundary (X in [1250, 3750], Y in [500, 2000])
+float laneSoft = max(16.0, fwY * 1.35);
+float laneRaw = 1.0 - smoothstep(max(0.0, 14.0 - laneSoft * 0.35), 14.0 + laneSoft, laneLocal);
+float laneFade = 1.0 - smoothstep(55.0, 185.0, fwY);
+float inLaneX = smoothstep(185.0 - fwX, 215.0 + fwX, hit.x) * (1.0 - smoothstep(4785.0 - fwX, 4815.0 + fwX, hit.x));
+float laneMask = lerp(0.104, laneRaw, laneFade) * inLaneX;
+// Subtle UWH court boundary (X in [1250, 3750], Y in [500, 2000]), also fwidth-softened
 float dxCourt = min(abs(hit.x - 1250.0), min(abs(hit.x - 3750.0), abs(hit.x - 2500.0)));
 float dyCourt = min(abs(hit.y - 500.0), abs(hit.y - 2000.0));
-float inCourtX = step(1240.0, hit.x) * step(hit.x, 3760.0);
-float inCourtY = step(490.0, hit.y) * step(hit.y, 2010.0);
-float courtMask = max((1.0 - smoothstep(3.0, 9.0, dxCourt)) * inCourtY,
-                      (1.0 - smoothstep(3.0, 9.0, dyCourt)) * inCourtX) * 0.45;
+float inCourtX = smoothstep(1235.0, 1255.0, hit.x) * (1.0 - smoothstep(3745.0, 3765.0, hit.x));
+float inCourtY = smoothstep(485.0, 505.0, hit.y) * (1.0 - smoothstep(1995.0, 2015.0, hit.y));
+float cSoftX = max(8.0, fwX * 1.35);
+float cSoftY = max(8.0, fwY * 1.35);
+float courtFade = 1.0 - smoothstep(25.0, 95.0, max(fwX, fwY));
+float courtMask = max((1.0 - smoothstep(0.0, 6.0 + cSoftX, dxCourt)) * inCourtY,
+                      (1.0 - smoothstep(0.0, 6.0 + cSoftY, dyCourt)) * inCourtX) * 0.30 * courtFade;
 // Check whether the reflected ray hits the pool floor or a side/end wall
-float inPool = smoothstep(-25.0, 25.0, hit.x) * (1.0 - smoothstep(4975.0, 5025.0, hit.x))
-             * smoothstep(-25.0, 25.0, hit.y) * (1.0 - smoothstep(2475.0, 2525.0, hit.y));
+float inPool = smoothstep(-35.0, 35.0, hit.x) * (1.0 - smoothstep(4965.0, 5035.0, hit.x))
+             * smoothstep(-35.0, 35.0, hit.y) * (1.0 - smoothstep(2465.0, 2535.0, hit.y));
 float3 floorCol = lerp(FloorColor.rgb, LaneColor.rgb, laneMask);
-floorCol = lerp(floorCol, float3(0.58, 0.62, 0.22), courtMask * (1.0 - laneMask));
-// Gently modulate tiles so the mirror reads as rippled floor rather than flat tint
-float tileRipple = 0.94 + 0.06 * sin(hit.x * 0.08) * sin(hit.y * 0.08);
+floorCol = lerp(floorCol, float3(0.42, 0.46, 0.18), courtMask * (1.0 - laneMask));
+// Very gentle tile modulation, faded out with fwidth so it never flickers in motion
+float tileFade = 1.0 - smoothstep(12.0, 50.0, max(fwX, fwY));
+float tileRipple = 1.0 + 0.03 * tileFade * sin(hit.x * 0.08) * sin(hit.y * 0.08);
 floorCol *= tileRipple;
-float3 hitCol = lerp(DeepColor.rgb * 1.15, floorCol, inPool);
+float3 hitCol = lerp(DeepColor.rgb * 1.10, floorCol, inPool);
 float atten = exp(-tFloor / max(FadeDist, 100.0));
 float3 col = lerp(DeepColor.rgb, hitCol, atten);
 return col * TirStrength;
@@ -1798,56 +1811,80 @@ def build_water_material(tex):
     # c > cos(48.6) = 0.66 - a hard rim that the ripple normal wobbles, which is what makes the
     # window read as a shimmering disc instead of a vague bright patch. Inside the rim a little
     # SnellColor lifts the (see-through) sky; outside it the TIR colour takes over.
-    # cos(48.6 deg) = 0.661; 0.65 gives a ~49.5 deg window whose ripple-broken rim hugs the critical angle.
-    snelle = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1640, parameter_name="SnellEdge", default_value=0.65)
-    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.040)
-    wsub = node(mat, unreal.MaterialExpressionSubtract, 680, 1680)
-    connect(cview, "", wsub, "A")
-    connect(snelle, "", wsub, "B")
-    wdiv = node(mat, unreal.MaterialExpressionDivide, 760, 1680)
-    connect(wsub, "", wdiv, "A")
-    connect(snells, "", wdiv, "B")
-    wmask = node(mat, unreal.MaterialExpressionSaturate, 840, 1680)
-    connect(wdiv, "", wmask, "Input")
-    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=1.5)
-    wshape = node(mat, unreal.MaterialExpressionPower, 820, 1780, const_exponent=1.5)
-    connect(cview, "", wshape, "Base")
+    # Large-swell-only normal from octave 0 (4.30 m swell, 0 extra texture reads): drives Snell's
+    # window edge and the TIR floor mirror so the rim undulates softly on large waves and mirrored
+    # lane lines sway as broad bands instead of ragged capillary cut-outs or scribbled specks.
+    uswell_str = node(mat, unreal.MaterialExpressionScalarParameter, 260, 1640, parameter_name="UnderSwellStrength", default_value=1.35)
+    uswell_mul = node(mat, unreal.MaterialExpressionMultiply, 360, 1640)
+    connect(weighted_xy[0], "", uswell_mul, "A")
+    connect(uswell_str, "", uswell_mul, "B")
+    uswell_app = node(mat, unreal.MaterialExpressionAppendVector, 440, 1640)
+    connect(uswell_mul, "", uswell_app, "A")
+    connect(none, "", uswell_app, "B")
+    nnorm_swell = node(mat, unreal.MaterialExpressionNormalize, 510, 1640)
+    connect(uswell_app, "", nnorm_swell, "VectorInput")
+    dotvn_u = node(mat, unreal.MaterialExpressionDotProduct, 360, 1740)
+    connect(camv, "", dotvn_u, "A")
+    connect(nnorm_swell, "", dotvn_u, "B")
+    cabs_u = node(mat, unreal.MaterialExpressionAbs, 440, 1740)
+    connect(dotvn_u, "", cabs_u, "Input")
+    cview_u = node(mat, unreal.MaterialExpressionSaturate, 510, 1740)
+    connect(cabs_u, "", cview_u, "Input")
+
+    # cos(48.6 deg) = 0.661; 0.64 with 0.095 smoothstep softness gives a ~50 deg window with a
+    # softly blended, large-wave-undulating rim rather than a ragged high-frequency cut-out.
+    snelle = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1640, parameter_name="SnellEdge", default_value=0.64)
+    snells = node(mat, unreal.MaterialExpressionScalarParameter, 540, 1740, parameter_name="SnellEdgeSoftness", default_value=0.095)
+    wmask = custom_node(mat, 720, 1680, "return smoothstep(Edge - Soft * 0.5, Edge + Soft * 0.5, C);",
+                        ["C", "Edge", "Soft"], "CMOT_FLOAT1", "SnellWindowMask")
+    connect(cview_u, "", wmask, "C")
+    connect(snelle, "", wmask, "Edge")
+    connect(snells, "", wmask, "Soft")
+    # Low SnellPower (0.30) keeps the window bright all the way to its rim instead of darkening near 48.6 deg.
+    snellp = node(mat, unreal.MaterialExpressionScalarParameter, 680, 1800, parameter_name="SnellPower", default_value=0.30)
+    wshape = node(mat, unreal.MaterialExpressionPower, 820, 1780, const_exponent=0.30)
+    connect(cview_u, "", wshape, "Base")
     connect(snellp, "", wshape, "Exp")
     window = node(mat, unreal.MaterialExpressionMultiply, 960, 1740)
     connect(wmask, "", window, "A")
     connect(wshape, "", window, "B")
     notwin = node(mat, unreal.MaterialExpressionOneMinus, 960, 1860)
     connect(wmask, "", notwin, "Input")
-    # Analytical wavy TIR mirror of the pool floor and lane lines (0 extra texture reads): outside
-    # Snell's window the surface reflects the floor + 10 dark-blue lane lines and fades into deep
-    # turquoise with ray distance, kept darker than Snell's window so the overhead window reads bright.
+    # Analytical wavy TIR mirror of the pool floor and lane lines (0 extra texture reads): uses the
+    # smooth large-swell normal + fwidth-softened lane bands, kept clearly darker than Snell's window
+    # (inside/outside brightness >= 1.3x on both desktop and ES3.1 across all venues).
     tirfloorc = node(mat, unreal.MaterialExpressionVectorParameter, 820, 1930, parameter_name="TirFloorColor",
-                     default_value=unreal.LinearColor(0.36, 0.64, 0.72, 1))
+                     default_value=unreal.LinearColor(0.14, 0.34, 0.42, 1))
     tirlanec = node(mat, unreal.MaterialExpressionVectorParameter, 820, 2030, parameter_name="TirLaneColor",
-                    default_value=unreal.LinearColor(0.03, 0.14, 0.30, 1))
+                    default_value=unreal.LinearColor(0.015, 0.065, 0.15, 1))
     tirdeepc = node(mat, unreal.MaterialExpressionVectorParameter, 820, 2130, parameter_name="TirDeepColor",
-                    default_value=unreal.LinearColor(0.05, 0.24, 0.34, 1))
-    tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1980, parameter_name="TirStrength", default_value=0.78)
+                    default_value=unreal.LinearColor(0.025, 0.125, 0.195, 1))
+    tirstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1980, parameter_name="TirStrength", default_value=0.58)
     tirfade = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2060, parameter_name="TirMirrorFade", default_value=1600.0)
     tirfz = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2140, parameter_name="TirFloorZ", default_value=-300.0)
+    tirrip = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2220, parameter_name="TirRippleScale", default_value=0.45)
     tirmir = custom_node(mat, 1160, 1980, _WATER_TIR_MIRROR_HLSL,
-                         ["WPos", "CamV", "Norm", "FloorZ", "FadeDist", "TirStrength", "FloorColor", "LaneColor", "DeepColor"],
+                         ["WPos", "CamV", "Norm", "FloorZ", "FadeDist", "TirStrength", "TirRippleScale", "FloorColor", "LaneColor", "DeepColor"],
                          "CMOT_FLOAT3", "WaterTirMirror")
     connect(wpos, "", tirmir, "WPos")
     connect(camv, "", tirmir, "CamV")
-    connect(nnorm, "", tirmir, "Norm")
+    connect(nnorm_swell, "", tirmir, "Norm")
     connect(tirfz, "", tirmir, "FloorZ")
     connect(tirfade, "", tirmir, "FadeDist")
     connect(tirstr, "", tirmir, "TirStrength")
+    connect(tirrip, "", tirmir, "TirRippleScale")
     connect(tirfloorc, "", tirmir, "FloorColor")
     connect(tirlanec, "", tirmir, "LaneColor")
     connect(tirdeepc, "", tirmir, "DeepColor")
     tirt = node(mat, unreal.MaterialExpressionMultiply, 1330, 1950)
     connect(tirmir, "", tirt, "A")
     connect(notwin, "", tirt, "B")
+    # In BLEND_Translucent, Emissive is weighted by Opacity (UnderOpacityUp = 0.20 inside the window
+    # vs UnderOpacityGrazing = 0.99 outside), so SnellStrength = 4.6 lifts the overhead sky window
+    # cleanly above the TIR mirror on both desktop and ES3.1 without burning out the sun patch.
     snellcol = node(mat, unreal.MaterialExpressionVectorParameter, 980, 1600, parameter_name="SnellColor",
-                    default_value=unreal.LinearColor(0.68, 0.88, 1.0, 1))
-    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=2.1)
+                    default_value=unreal.LinearColor(0.76, 0.92, 1.0, 1))
+    snellstr = node(mat, unreal.MaterialExpressionScalarParameter, 980, 1820, parameter_name="SnellStrength", default_value=4.6)
     snellm = node(mat, unreal.MaterialExpressionMultiply, 1120, 1700)
     connect(window, "", snellm, "A")
     connect(snellcol, "", snellm, "B")
@@ -1887,7 +1924,7 @@ def build_water_material(tex):
     supow = node(mat, unreal.MaterialExpressionPower, 1400, 2260, const_exponent=180.0)
     connect(sdus, "", supow, "Base")
     connect(sush, "", supow, "Exp")
-    sustr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 2380, parameter_name="SunUnderStrength", default_value=6.0)
+    sustr = node(mat, unreal.MaterialExpressionScalarParameter, 1400, 2380, parameter_name="SunUnderStrength", default_value=5.2)
     sum1 = node(mat, unreal.MaterialExpressionMultiply, 1520, 2260)
     connect(supow, "", sum1, "A")
     connect(sustr, "", sum1, "B")
