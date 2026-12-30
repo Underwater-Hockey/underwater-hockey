@@ -7,6 +7,7 @@
 #include "UwhTypes.h"
 #include "BreathComponent.h"
 #include "SnorkelerBodyMesh.h"
+#include "SnorkelerPackContact.h"
 #include "SnorkelerCharacter.generated.h"
 
 class USpringArmComponent;
@@ -57,6 +58,7 @@ public:
 	USceneComponent* GetFootGearR() const { return FootGearR; }
 	USceneComponent* GetDrawnFinL() const { return (bFinsOnVisualRoot && FinVisualRootL) ? FinVisualRootL.Get() : FootGearL.Get(); }
 	USceneComponent* GetDrawnFinR() const { return (bFinsOnVisualRoot && FinVisualRootR) ? FinVisualRootR.Get() : FootGearR.Get(); }
+	const USceneComponent* GetDrawnHeadComponent() const { return (bHeadOnVisualRoot && HeadVisualRoot) ? HeadVisualRoot.Get() : HeadGear.Get(); }
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") ESwimState GetSwimState() const;
 
 	// ---- team --------------------------------------------------------------
@@ -217,6 +219,14 @@ public:
 
 	/** World point in front of the swimmer where the stick meets the floor. */
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetStickPoint() const;
+	/** Stick point from the previous tick, for swept puck-vs-blade interception. */
+	FVector GetPrevStickPoint() const
+	{
+		if (!bHasPrevStickPoint) { return GetStickPoint(); }
+		const FVector Cur = GetStickPoint();
+		if (FVector::DistSquared(Cur, PrevStickPoint) > FMath::Square(250.f)) { return Cur; }
+		return PrevStickPoint;
+	}
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsAtPoolBottom() const;
 	/** Horizontal push direction of the stick: capsule centre -> blade tip, falling back to the
 	    travel direction and then to the actor's forward vector. Always unit length. */
@@ -227,6 +237,8 @@ public:
 	/** Power a release would flick with right now: 0 inside the tap window, then FlickMinPower rising
 	    to 1 at FlickHoldTime. Only meaningful while IsFlickPrimed(). */
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetFlickPower() const;
+	/** Console variable snorkeler.FlickAnim (default 1); 0 disables the visual-only flick animation. */
+	static bool IsFlickAnimEnabled();
 
 	// ---- input actions (read by the touch controls) --------------------------
 	// The seven Enhanced Input actions are built at runtime by BuildInputAssets() and owned by this
@@ -730,6 +742,8 @@ protected:
 	/** SetAmbienceMuted: UpdateAmbience leaves the beds alone while this is set. */
 	bool bAmbienceMuted = false;
 	void SetFinVisualParent(bool bUseVisualRoot);
+	void SetHeadVisualParent(bool bUseVisualRoot);
+	void SetStickVisualParent(bool bUseVisualRoot);
 
 	float CurrentTilt = 0.f;
 	float CurrentTurnDrive = 0.f;
@@ -749,6 +763,8 @@ protected:
 	float LastUnsupportedTurnRoll = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnStickGripErrorCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnStickHandLockErrorCm = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnStickArmLengthErrorCm = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
@@ -771,6 +787,34 @@ protected:
 	float CurrentTurnArcDeg = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float CurrentEffectiveCurl = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float CurrentCarryBlend = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnStickWristDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnLowHipHeightCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnAnkleZ = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnCurlCAngleDeg = 0.f;
+	/** Visual-only flick diagnostics (drawn blade/puck gap during load, drawn wrist during snap, active phase). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnFlickPuckBladeErrCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnFlickWristDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	bool bLastFlickSnapActive = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	uint8 FlickVisualMode = 0;
+	float FlickVisualLoad = 0.f;
+	float FlickVisualAge = 100.f;
+	float FlickVisualPower = 1.f;
+	float FlickVisualLoadAtRelease = 0.f;
+	TWeakObjectPtr<APuckActor> FlickVisualPuck;
+	FVector PrevStickPoint = FVector::ZeroVector;
+	FVector LastStickPoint = FVector::ZeroVector;
+	bool bHasPrevStickPoint = false;
+	FVector LastDrawnBladeCradleWorld = FVector::ZeroVector;
 	/** World-space palm and finger lower bounds, then elbows, shoulders and knees in left/right order. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	TArray<FVector> VisualTurnFloorPoints;
@@ -807,6 +851,15 @@ protected:
 	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootL;
 	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootR;
 	bool bFinsOnVisualRoot = false;
+	UPROPERTY() TObjectPtr<USceneComponent> HeadVisualRoot;
+	UPROPERTY() TObjectPtr<USceneComponent> StickVisualRoot;
+	bool bHeadOnVisualRoot = false;
+	bool bStickOnVisualRoot = false;
+	float HeadVisualZeroHoldSec = 0.f;
+	FSnkPackSepState PackSepState;
+	FSnkBottomPostureState BottomPostureState;
+	FSnkDiveSurfaceState DiveSurfaceState;
+	FSnkPoseStepState PoseStepState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;
@@ -817,6 +870,7 @@ protected:
 	float LastPushedSkinWetness = -1.f;
 	float IdlePhaseOffset = 0.f;
 	float IdleTreadPhase = 0.f;
+	float SmoothedTreadWeight = 0.f;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAL;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAR;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeBL;

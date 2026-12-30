@@ -5,11 +5,15 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
 #include "OlympicPoolActor.h"
 #include "RHIDefinitions.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerPackContact.h"
+#include "SnorkelerWaterAudio.h"
+#include "SnorkelerWaterDsp.h"
 
 static TAutoConsoleVariable<int32> CVarWaterVfxQuality(
 	TEXT("snorkeler.WaterVfxQuality"),
@@ -52,6 +56,13 @@ ASnorkelerWaterVfx::ASnorkelerWaterVfx()
 	SplashISM->bAffectDistanceFieldLighting = false;
 	SplashISM->bReceivesDecals = false;
 	SplashISM->SetNumCustomDataFloats(1);
+
+	SpoutISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("SpoutISM"));
+	SpoutISM->SetupAttachment(Root);
+	SpoutISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SpoutISM->SetCastShadow(false);
+	SpoutISM->bAffectDistanceFieldLighting = false;
+	SpoutISM->bReceivesDecals = false;
 
 	Rng.Initialize(1337);
 }
@@ -156,6 +167,20 @@ void ASnorkelerWaterVfx::ResolveAssets()
 	{
 		SplashISM->SetMaterial(0, RingMat);
 	}
+
+	if (Sphere)
+	{
+		SpoutISM->SetStaticMesh(Sphere);
+	}
+	if (UMaterialInterface* PlasticMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic")))
+	{
+		if (UMaterialInstanceDynamic* DropMat = UMaterialInstanceDynamic::Create(PlasticMat, this))
+		{
+			DropMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.96f, 0.99f, 1.0f, 1.0f));
+			DropMat->SetScalarParameterValue(TEXT("Roughness"), 0.08f);
+			SpoutISM->SetMaterial(0, DropMat);
+		}
+	}
 }
 
 void ASnorkelerWaterVfx::BeginPlay()
@@ -185,6 +210,7 @@ void ASnorkelerWaterVfx::BeginPlay()
 	const int32 InitialRingCap = (Quality == 0) ? 0 : ((Quality == 1) ? FMath::Max(1, MaxSplashRings / 2) : MaxSplashRings);
 	Bubbles.Reserve(InitialBubbleCap);
 	Rings.Reserve(InitialRingCap);
+	SpoutDrops.Reserve((Quality == 0) ? 0 : MaxSpoutDrops);
 }
 
 void ASnorkelerWaterVfx::SpawnBubble(
@@ -389,6 +415,85 @@ void ASnorkelerWaterVfx::SpawnExhalePlume(
 	}
 }
 
+void ASnorkelerWaterVfx::SpawnAscentExhale(const ASnorkelerCharacter* Swimmer, int32 BubbleLimit)
+{
+	const USceneComponent* Head = Swimmer->GetDrawnHeadComponent();
+	if (!Head) { return; }
+	const FTransform HeadXf = Head->GetComponentTransform();
+	const FVector MouthPos = HeadXf.TransformPosition(FVector(10.0f, 0.0f, -3.0f));
+	const FVector SnorkelPos = HeadXf.TransformPosition(FVector(4.0f, -11.5f, 28.0f));
+	const FVector SwimmerVel = Swimmer->GetVelocity();
+
+	for (int32 i = 0; i < 6; ++i)
+	{
+		const FVector Origin = (i < 3) ? MouthPos : SnorkelPos;
+		const FVector P = Origin + FVector(Rng.FRandRange(-3.5f, 3.5f), Rng.FRandRange(-3.5f, 3.5f), Rng.FRandRange(-2.5f, 3.5f));
+		const FVector V = SwimmerVel * 0.20f + FVector(Rng.FRandRange(-16.0f, 16.0f), Rng.FRandRange(-16.0f, 16.0f), Rng.FRandRange(18.0f, 42.0f));
+		SpawnBubble(P, V, Rng.FRandRange(0.75f, 1.9f), Rng.FRandRange(1.8f, 3.6f), BubbleLimit, false);
+	}
+}
+
+namespace
+{
+	FTransform MakeSpoutDropTransform(const FVector& Pos, const FVector& Vel, float Radius)
+	{
+		const float Speed = static_cast<float>(Vel.Size());
+		const FVector Dir = (Speed > 5.0f) ? (Vel / Speed) : FVector::UpVector;
+		const FQuat Rot = FRotationMatrix::MakeFromZ(Dir).ToQuat();
+		const float Stretch = FMath::Clamp(1.25f + Speed / 150.0f, 1.25f, 2.65f);
+		const float R = Radius / 50.0f;
+		return FTransform(Rot, Pos, FVector(R, R, R * Stretch));
+	}
+}
+
+void ASnorkelerWaterVfx::SpawnSnorkelSpoutDrop(const ASnorkelerCharacter* Swimmer, float Strength)
+{
+	if (!SpoutISM) { return; }
+	const USceneComponent* Head = Swimmer->GetDrawnHeadComponent();
+	if (!Head) { return; }
+	const FTransform HeadXf = Head->GetComponentTransform();
+	const FVector SnorkelPos = HeadXf.TransformPosition(FVector(4.0f, -11.5f, 28.0f));
+	// Only emit above-water spout droplets when the drawn snorkel top is clear of (or breaking) the surface
+	if (SnorkelPos.Z < WaterZ - 4.0f) { return; }
+
+	// Narrow vertical jet reaching 25..45 cm above the snorkel top (v0 = sqrt(2*g*H) ~ 220..295 cm/s)
+	// falling back into the water under 980 cm/s^2 gravity within ~0.45..0.55 s.
+	const FVector UpDir = (HeadXf.GetUnitAxis(EAxis::Z) * 0.40f + FVector::UpVector * 0.60f).GetSafeNormal();
+	const float Speed = FMath::Lerp(205.0f, 260.0f, FMath::Clamp(Strength, 0.f, 1.f)) * Rng.FRandRange(0.80f, 1.06f);
+	const FVector Spread(Rng.FRandRange(-14.0f, 14.0f), Rng.FRandRange(-14.0f, 14.0f), Rng.FRandRange(-8.0f, 12.0f));
+	FVector HorizSwimmerVel = Swimmer->GetVelocity();
+	HorizSwimmerVel.Z = 0.0;
+
+	FSpoutDrop D;
+	D.Vel = UpDir * Speed + Spread + HorizSwimmerVel * 0.15f;
+	const float SubDt = Rng.FRandRange(0.0f, 0.032f);
+	D.Pos = SnorkelPos + FVector(Rng.FRandRange(-1.0f, 1.0f), Rng.FRandRange(-1.0f, 1.0f), 0.5f) + D.Vel * SubDt;
+	D.Vel.Z -= 980.0f * SubDt;
+	// Diameter 0.5..1.5 cm -> Radius 0.25..0.75 cm
+	D.Radius = Rng.FRandRange(0.28f, 0.72f);
+	D.Age = 0.0f;
+	D.MaxLife = Rng.FRandRange(0.42f, 0.58f);
+
+	const FTransform Xf = MakeSpoutDropTransform(D.Pos, D.Vel, D.Radius);
+	if (SpoutDrops.Num() >= MaxSpoutDrops)
+	{
+		int32 Slot = 0;
+		float MinRem = SpoutDrops[0].MaxLife - SpoutDrops[0].Age;
+		for (int32 i = 1; i < SpoutDrops.Num(); ++i)
+		{
+			const float Rem = SpoutDrops[i].MaxLife - SpoutDrops[i].Age;
+			if (Rem < MinRem) { MinRem = Rem; Slot = i; }
+		}
+		SpoutDrops[Slot] = D;
+		SpoutISM->UpdateInstanceTransform(Slot, Xf, true, false, true);
+	}
+	else
+	{
+		SpoutDrops.Add(D);
+		SpoutISM->AddInstance(Xf, true);
+	}
+}
+
 void ASnorkelerWaterVfx::SpawnFinBubble(
 	const USceneComponent* FootComp,
 	const FVector& SwimmerVel,
@@ -430,6 +535,11 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		if (Bubbles.Num() > 0 || Rings.Num() > 0)
 		{
 			TrimPoolsToLimit(0, 0);
+		}
+		if (SpoutDrops.Num() > 0)
+		{
+			SpoutDrops.Reset();
+			if (SpoutISM) { SpoutISM->ClearInstances(); }
 		}
 		Tracks.Reset();
 		return;
@@ -543,9 +653,21 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 			continue;
 		}
 
+		const bool bTeleported = FVector::DistSquared(Loc, Tr.PrevPos) > 250.0f * 250.0f;
+		// Time under water keeps counting out of view, so a swimmer who surfaces in view still clears the snorkel.
+		if (State == ESwimState::Underwater)
+		{
+			Tr.SubmergedTime += Dt;
+		}
 		if (!IsPointInView(Loc, CamLoc, CamFwd, bHasCam, CullDistSq))
 		{
 			Tr.PrevState = State;
+			if (bTeleported || State != ESwimState::Underwater)
+			{
+				Tr.SubmergedTime = 0.0f;
+			}
+			Tr.SpoutDelayTimer = -1.0f;
+			Tr.SpoutActiveTimer = 0.0f;
 			Tr.PrevPos = Loc;
 			Tr.FinAccum = 0.0f;
 			continue;
@@ -553,21 +675,53 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 
 		const FVector Vel = Swimmer->GetVelocity();
 		const float Speed = Vel.Size();
-		const bool bTeleported = FVector::DistSquared(Loc, Tr.PrevPos) > 250.0f * 250.0f;
 		if (!bTeleported)
 		{
 			if (State == ESwimState::Underwater && Tr.PrevState != ESwimState::Underwater)
 			{
 				SpawnDiveBurst(Swimmer, DiveBurstScale, EffMaxBubbles, EffMaxRings);
+				Tr.SpoutDelayTimer = -1.0f;
+				Tr.SpoutActiveTimer = 0.0f;
 			}
 			else if (State == ESwimState::Surface && Tr.PrevState == ESwimState::Underwater)
 			{
 				SpawnSurfaceBurst(Swimmer, SurfaceBurstScale, EffMaxBubbles, EffMaxRings);
+				// Read SnorkelClearMinSubmerged from the swimmer's audio component (or CDO) and SnorkelClearDelaySec from DSP
+				const USnorkelerWaterAudioComponent* AudioComp = Swimmer->FindComponentByClass<USnorkelerWaterAudioComponent>();
+				const float MinSubmerged = AudioComp ? AudioComp->SnorkelClearMinSubmerged : GetDefault<USnorkelerWaterAudioComponent>()->SnorkelClearMinSubmerged;
+				if (FSnorkelerPackContact::IsDiveSurfacingEnabled() && Tr.SubmergedTime >= MinSubmerged)
+				{
+					Tr.SpoutStrength = FMath::Clamp(0.55f + 0.45f * Tr.SubmergedTime / 4.0f, 0.0f, 1.0f);
+					Tr.SpoutDelayTimer = FSnorkelerWaterDsp::SnorkelClearDelaySec;
+					Tr.SpoutActiveTimer = 0.20f;
+					Tr.SpoutEmitAccum = 0.0f;
+				}
 			}
+		}
+		else
+		{
+			Tr.SubmergedTime = 0.0f;
+			Tr.SpoutDelayTimer = -1.0f;
+			Tr.SpoutActiveTimer = 0.0f;
+		}
+		if (State != ESwimState::Underwater)
+		{
+			Tr.SubmergedTime = 0.0f;
 		}
 
 		if (State == ESwimState::Underwater)
 		{
+			// Pre-surface exhale bubbles from mouth and snorkel top while ascending toward the surface
+			const float DepthCm = WaterZ - static_cast<float>(Loc.Z);
+			if (FSnorkelerPackContact::IsDiveSurfacingEnabled() && Vel.Z > 30.0f && DepthCm < 150.0f && DepthCm > 12.0f && Tr.SubmergedTime >= 0.75f)
+			{
+				Tr.AscentExhaleTimer -= Dt;
+				if (Tr.AscentExhaleTimer <= 0.0f)
+				{
+					SpawnAscentExhale(Swimmer, EffMaxBubbles);
+					Tr.AscentExhaleTimer = 0.14f;
+				}
+			}
 			Tr.ExhaleTimer -= Dt;
 			if (Tr.ExhaleTimer <= 0.0f)
 			{
@@ -595,6 +749,20 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		}
 		else if (State == ESwimState::Surface)
 		{
+			if (Tr.SpoutDelayTimer >= 0.0f)
+			{
+				Tr.SpoutDelayTimer -= Dt;
+			}
+			else if (Tr.SpoutActiveTimer > 0.0f)
+			{
+				Tr.SpoutActiveTimer -= Dt;
+				Tr.SpoutEmitAccum += 175.0f * Dt;
+				while (Tr.SpoutEmitAccum >= 1.0f)
+				{
+					Tr.SpoutEmitAccum -= 1.0f;
+					SpawnSnorkelSpoutDrop(Swimmer, Tr.SpoutStrength);
+				}
+			}
 			if (Speed > 30.0f)
 			{
 				Tr.WakeTimer -= Dt;
@@ -616,6 +784,7 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 	{
 		FBubble& B = Bubbles[i];
 		B.Age += Dt;
+		bool bRemove = false;
 		const float RiseTarget = 16.0f + 15.0f * B.Radius;
 		B.Vel.X *= Drag;
 		B.Vel.Y *= Drag;
@@ -632,6 +801,11 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 			{
 				SpawnSplashRing(B.Pos.X, B.Pos.Y, 10.0f, 45.0f, 0.65f, EffMaxRings, false);
 			}
+			bRemove = true;
+		}
+
+		if (bRemove)
+		{
 			const int32 Last = Bubbles.Num() - 1;
 			if (i != Last)
 			{
@@ -653,6 +827,45 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 	if (bBubbleDirty)
 	{
 		BubbleISM->MarkRenderStateDirty();
+	}
+
+	const float AirDrag = FMath::Exp(-0.85f * Dt);
+	bool bSpoutDirty = false;
+	for (int32 i = SpoutDrops.Num() - 1; i >= 0; --i)
+	{
+		FSpoutDrop& D = SpoutDrops[i];
+		D.Age += Dt;
+		D.Vel.X *= AirDrag;
+		D.Vel.Y *= AirDrag;
+		D.Vel.Z -= 980.0f * Dt;
+		D.Pos += D.Vel * Dt;
+
+		if (D.Age >= D.MaxLife || (D.Vel.Z < 0.0f && D.Pos.Z <= WaterZ))
+		{
+			if (D.Pos.Z <= WaterZ && Rng.FRand() < 0.18f)
+			{
+				SpawnSplashRing(D.Pos.X, D.Pos.Y, 5.0f, 22.0f, 0.38f, EffMaxRings, false);
+			}
+			const int32 Last = SpoutDrops.Num() - 1;
+			if (i != Last)
+			{
+				SpoutDrops[i] = SpoutDrops[Last];
+				const FSpoutDrop& Moved = SpoutDrops[i];
+				SpoutISM->UpdateInstanceTransform(i, MakeSpoutDropTransform(Moved.Pos, Moved.Vel, Moved.Radius), true, false, true);
+			}
+			SpoutDrops.Pop();
+			SpoutISM->RemoveInstance(Last);
+			bSpoutDirty = true;
+			continue;
+		}
+
+		const float Taper = FMath::Lerp(1.0f, 0.72f, FMath::Clamp(D.Age / D.MaxLife, 0.0f, 1.0f));
+		SpoutISM->UpdateInstanceTransform(i, MakeSpoutDropTransform(D.Pos, D.Vel, D.Radius * Taper), true, false, true);
+		bSpoutDirty = true;
+	}
+	if (bSpoutDirty && SpoutISM)
+	{
+		SpoutISM->MarkRenderStateDirty();
 	}
 
 	bool bRingDirty = false;

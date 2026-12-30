@@ -576,7 +576,7 @@ Differences from the plan above, all learned from the first headless runs:
   or `dive` resets the stuck watchdog every tick; it used to lift every scripted receiver off the
   bottom two seconds into its hold.
 * **Cones never take the puck.** A bot on a `static` or `passive` side fails
-  `APuckActor::IsCarriableBy`, so a pass across a passive defence is not ended by the pawn's own
+  `APuckActor::IsCarriableBy` and `APuckActor::TrySweptIntercept` (swept mid-travel interceptions also respect `GetTeamMode != Default`, `IsPassReservedAgainst`, and `PassArrivalRadius`), so a pass across a passive defence or past a non-target teammate is not ended by the pawn's own
   automatic pick-up when the puck slides into a defender's stick.
 * **The passer lets the pass go.** While a `pass_to` is pending the passer holds (`<phase>/passed`)
   and `APuckActor::IsCarriableBy` refuses them, so their own tree cannot chase the pass and re-take

@@ -407,8 +407,13 @@ namespace
 						Sum += Theirs.Nrm * SnkFalloff(Distance / Radius);
 					}
 					const FVector3f Other = Sum.GetSafeNormal(1.e-8f, FVector3f::ZeroVector);
-					FVector3f& Normal = Target.Sections[Mine.Section].Normals[Mine.Vert];
-					Normal = (Mine.Nrm + Other * SnkFalloff(0.6f * Nearest / Radius)).GetSafeNormal(1.e-6f, Mine.Nrm);
+					if (!Other.IsNearlyZero())
+					{
+						const float W = SnkFalloff(0.55f * Nearest / Radius);
+						const FVector3f Mid = (Mine.Nrm + Other).GetSafeNormal(1.e-6f, Mine.Nrm);
+						FVector3f& Normal = Target.Sections[Mine.Section].Normals[Mine.Vert];
+						Normal = FMath::Lerp(Mine.Nrm, Mid, W).GetSafeNormal(1.e-6f, Mine.Nrm);
+					}
 				}
 			}
 		}
@@ -581,9 +586,8 @@ namespace
 					const FVector3f FromJoint = Pos[Vert] - Joint;
 					if (Surface.bDeltoid)
 					{
-						const float Inboard = SnkSmooth(-0.5f, -4.8f, FromJoint.Y * Surface.Side);
-						const float Weight = 1.f - 0.44f * Inboard * SnkSmooth(-13.f, -4.f, FromJoint.Z);
-						if (Weight < 0.996f) { VertKey[Vert] = Key(Shoulder, Weight); }
+						// Keep the deltoid cap rigid to the shoulder joint so the rounded arm root swings cleanly
+						// inside the torso/suit at full reach without leaving a half-rotated flap under the armpit.
 					}
 					else
 					{
@@ -618,7 +622,7 @@ namespace
 								const bool bLeft = P.Y < 0.f;
 								const float AcrossSpan = Surface.bCoarseShoulders ? 10.f : 9.f;
 								const float UpSpan = Surface.bCoarseShoulders ? 24.f : 35.f;
-								const float Across = FMath::Clamp((FMath::Abs(P.Y) - (Surface.bCoarseShoulders ? 6.f : 8.f)) / AcrossSpan, 0.f, 1.f);
+								const float Across = FMath::Clamp((FMath::Abs(P.Y) - (Surface.bCoarseShoulders ? 6.f : 6.5f)) / AcrossSpan, 0.f, 1.f);
 								const float Up = FMath::Clamp((P.Z - (Surface.bCoarseShoulders ? 110.f : 106.f)) / UpSpan, 0.f, 1.f);
 								const float AcrossWeight = Across * Across * (3.f - 2.f * Across);
 								const float UpWeight = Up * Up * (3.f - 2.f * Up);
@@ -634,11 +638,11 @@ namespace
 							}
 							if (Surface.bDeltoid)
 							{
-								const float Up = FMath::Clamp((Pos[Corner].Z - 132.f) / 18.f, 0.f, 1.f);
+								const float Up = FMath::Clamp((Pos[Corner].Z - 126.f) / 24.f, 0.f, 1.f);
 								if (Up > 0.f)
 								{
 									Dst.ShoulderCapSkin.Add({ Remap[Corner], Up * Up * (3.f - 2.f * Up),
-										(6.f / 18.f) * Up * (1.f - Up), Surface.Side < 0.f });
+										(6.f / 24.f) * Up * (1.f - Up), Surface.Side < 0.f });
 								}
 								if (Corner < RingStart[2]) { Dst.ShoulderRootVertices.Add(Remap[Corner]); }
 							}
@@ -920,9 +924,9 @@ namespace
 			{ 122.0f, 13.5f, 13.5f,  9.5f,  9.1f,  0.0f, B::Spine,  1.00f, 1 },   // under the bust
 			{ 128.0f, 14.5f, 14.5f, 10.1f,  9.6f,  0.0f, B::Spine,  1.00f, 2 },   // bust
 			{ 133.0f, 15.3f, 15.3f, 10.2f,  9.8f,  0.0f, B::Spine,  1.00f, 1 },
-			{ 139.0f, 16.6f, 16.6f,  9.5f,  9.8f,  0.0f, B::Chest,  0.50f, 1 },
-			{ 145.0f, 17.7f, 17.7f,  8.0f,  9.0f, -0.4f, B::Chest,  1.00f, 2 },   // shoulder line
-			{ 148.0f, 16.5f, 16.5f,  7.2f,  8.1f, -0.6f, B::Chest,  1.00f, 1 },
+			{ 139.0f, 17.4f, 17.4f,  9.7f, 10.0f,  0.0f, B::Chest,  0.50f, 1 },
+			{ 145.0f, 18.5f, 18.5f,  8.4f,  9.3f, -0.4f, B::Chest,  1.00f, 2 },   // shoulder line
+			{ 148.0f, 17.3f, 17.3f,  7.5f,  8.3f, -0.6f, B::Chest,  1.00f, 1 },
 			{ 150.5f, 14.0f, 14.0f,  6.3f,  7.2f, -0.8f, B::Chest,  1.00f, 2 },   // neckline
 			{ 152.5f, 10.8f, 10.8f,  5.7f,  6.5f, -1.0f, B::Neck,   0.35f, 1 },   // trapezius
 			{ 155.0f,  7.3f,  7.3f,  5.4f,  6.0f, -1.1f, B::Neck,   0.70f, 2 },
@@ -1151,6 +1155,7 @@ namespace
 	/** Female arm radii against the male table, by body Z: deltoid and upper arm, forearm, hand. */
 	float SnkArmScaleFemale(float At)
 	{
+		if (At >= 132.f) { return FMath::Lerp(0.86f, 0.91f, SnkSmooth(132.f, 145.f, At)); }
 		if (At >= 121.f) { return 0.86f; }
 		if (At >= 100.f) { return 0.87f; }
 		return 0.9f;
@@ -1180,10 +1185,10 @@ namespace
 		{
 			//  Z      outer  inner  front  back   cx     bone          blend tier
 			{ 151.2f,  0.0f,  0.0f,  0.0f,  0.0f, -0.4f, B::ShoulderR, 1.00f, 2 },   // top of the deltoid
-			{ 150.2f,  2.8f,  3.6f,  3.2f,  3.4f, -0.4f, B::ShoulderR, 1.00f, 1 },
-			{ 148.4f,  4.6f,  5.2f,  5.1f,  5.4f, -0.3f, B::ShoulderR, 1.00f, 2 },
-			{ 145.6f,  5.7f,  5.8f,  5.9f,  6.1f, -0.1f, B::ShoulderR, 1.00f, 1 },
-			{ 141.0f,  5.9f,  5.4f,  5.8f,  5.8f,  0.0f, B::ShoulderR, 1.00f, 2 },
+			{ 150.2f,  2.6f,  3.4f,  3.0f,  3.1f, -0.4f, B::ShoulderR, 1.00f, 1 },
+			{ 148.4f,  4.2f,  5.0f,  4.8f,  4.9f, -0.3f, B::ShoulderR, 1.00f, 2 },
+			{ 145.6f,  5.2f,  5.8f,  5.8f,  5.5f, -0.1f, B::ShoulderR, 1.00f, 1 },
+			{ 141.0f,  5.4f,  5.5f,  5.8f,  5.4f,  0.0f, B::ShoulderR, 1.00f, 2 },
 			{ 136.0f,  5.2f,  4.6f,  5.0f,  4.8f,  0.0f, B::ShoulderR, 1.00f, 1 },
 			{ 129.0f,  4.6f,  4.3f,  5.0f,  4.5f,  0.2f, B::ShoulderR, 1.00f, 2 },   // biceps
 			{ 123.0f,  4.3f,  4.1f,  4.4f,  4.3f,  0.2f, B::ShoulderR, 1.00f, 1 },
@@ -1528,9 +1533,10 @@ namespace
 		if (Tier == 0)
 		{
 			const float Reach = bFine ? 2.6f : 4.f;
+			const float ArmReach = bFine ? 5.2f : 6.0f;
 			for (int32 Limb = ArmPart; Limb <= LegPart + 1; ++Limb)
 			{
-				Writer.WeldNormals(TorsoPart, Limb, Limb < LegPart ? Reach * 1.35f : Reach);
+				Writer.WeldNormals(TorsoPart, Limb, Limb < LegPart ? ArmReach : Reach);
 			}
 			Writer.WeldNormals(LegPart, LegPart + 1, Reach * 0.6f);
 		}
@@ -1540,8 +1546,10 @@ namespace
 FSnkShoulderSkinPose FSnorkelerBodyMeshBuilder::MakeShoulderSkinPose(const FVector& Shift, const FVector& Outward, const FVector& Up, int32 Tier)
 {
 	const double Slide = SnkSmooth(0.f, 13.f, static_cast<float>(Shift.Size()));
-	const double Deltoid = Tier == 2 ? 7.0 : 4.0;
-	return { Shift, Shift + Outward * (Deltoid * Slide), Outward, Up, (-Outward * 4.0 - Up * 8.0) * Slide };
+	const double Deltoid = Tier == 2 ? 7.0 : (Tier == 1 ? 4.5 : 4.2);
+	const double SeatOut = Tier == 2 ? 4.8 : (Tier == 1 ? 4.2 : 4.8);
+	const double SeatUp  = Tier == 2 ? 8.2 : (Tier == 1 ? 7.2 : 4.0);
+	return { Shift, Shift + Outward * (Deltoid * Slide), Outward, Up, (-Outward * SeatOut - Up * SeatUp) * Slide };
 }
 
 static FVector SnkSlideNormal(const FVector& Normal, const FVector& Gradient, const FVector& Slide)
@@ -1554,7 +1562,7 @@ void FSnorkelerBodyMeshBuilder::ApplyShoulderSkin(const FSnkShoulderSkin& Skin, 
 	FVector& Position, FVector& Normal)
 {
 	Position += Pose.Support * Skin.Weight - Pose.Shift * Skin.PaletteWeight;
-	const FVector Gradient = Pose.Outward * Skin.AcrossSlope + Pose.Up * Skin.UpSlope;
+	const FVector Gradient = (Pose.Outward * Skin.AcrossSlope + Pose.Up * Skin.UpSlope) * 0.55;
 	Normal = SnkSlideNormal(Normal, Gradient, Pose.Support);
 }
 
@@ -1562,7 +1570,7 @@ void FSnorkelerBodyMeshBuilder::ApplyShoulderCapSkin(const FSnkShoulderCapSkin& 
 	const FVector& ArmUp, FVector& Position, FVector& Normal)
 {
 	Position += Pose.Seat * Skin.Weight;
-	Normal = SnkSlideNormal(Normal, ArmUp * Skin.UpSlope, Pose.Seat);
+	Normal = SnkSlideNormal(Normal, ArmUp * (Skin.UpSlope * 0.55), Pose.Seat);
 }
 
 // -------------------------------------------------------------------------------------------------
