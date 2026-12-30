@@ -1,4 +1,5 @@
 #include "OlympicPoolActor.h"
+#include "UwhLaneFloatMesh.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
@@ -343,25 +344,32 @@ void AOlympicPoolActor::BuildLaneRopes(UMaterialInterface* Plastic, UMaterialInt
 	const float L = PoolLength;
 	const float WaterZ = GetWaterSurfaceZ();
 	const float FD = FMath::Max(LaneRopeFloatDiameter, 4.f);
+	const float FL = FMath::Clamp(LaneRopeFloatLength, 4.f, 20.f);
 	const float LaneW = GetLaneWidth();
 
-	UInstancedStaticMeshComponent* Red    = MakeISM(TEXT("FloatsRed"),    CylinderMesh, Colored(Plastic, RopeRed), false);
-	UInstancedStaticMeshComponent* Blue   = MakeISM(TEXT("FloatsBlue"),   CylinderMesh, Colored(Plastic, RopeBlue), false);
-	UInstancedStaticMeshComponent* Yellow = MakeISM(TEXT("FloatsYellow"), CylinderMesh, Colored(Plastic, RopeYellow), false);
-	UInstancedStaticMeshComponent* Green  = MakeISM(TEXT("FloatsGreen"),  CylinderMesh, Colored(Plastic, RopeGreen), false);
-	UInstancedStaticMeshComponent* DarkF  = MakeISM(TEXT("FloatsDark"),   CylinderMesh, Colored(Plastic, RopeDark), false);
+	// Procedural ribbed wave-quelling float (368 tris LOD 0, 28 tris LOD 1), with the engine cylinder as fallback.
+	UStaticMesh* FloatMesh = UwhLaneFloatMesh::Get();
+	if (!FloatMesh) { FloatMesh = CylinderMesh; }
+
+	UInstancedStaticMeshComponent* Red    = MakeISM(TEXT("FloatsRed"),    FloatMesh, Colored(Plastic, RopeRed), false);
+	UInstancedStaticMeshComponent* Blue   = MakeISM(TEXT("FloatsBlue"),   FloatMesh, Colored(Plastic, RopeBlue), false);
+	UInstancedStaticMeshComponent* Yellow = MakeISM(TEXT("FloatsYellow"), FloatMesh, Colored(Plastic, RopeYellow), false);
+	UInstancedStaticMeshComponent* Green  = MakeISM(TEXT("FloatsGreen"),  FloatMesh, Colored(Plastic, RopeGreen), false);
+	UInstancedStaticMeshComponent* DarkF  = MakeISM(TEXT("FloatsDark"),   FloatMesh, Colored(Plastic, RopeDark), false);
 	UInstancedStaticMeshComponent* Cable  = MakeISM(TEXT("RopeCable"),    CylinderMesh, Metal, false);
 	UInstancedStaticMeshComponent* Hooks  = MakeISM(TEXT("RopeHooks"),    CylinderMesh, Metal, false);
 
 	const int32 Ropes = LaneCount - 1;
-	const int32 FloatsPerRope = FMath::FloorToInt(L / FD);
-	const float FloatZ = WaterZ - FD * 0.15f;     // sits mostly above the surface
+	const int32 FloatsPerRope = FMath::FloorToInt(L / FL);
+	const float FloatZ = WaterZ;                  // floats sit half in the water
 
 	// Clear water over the underwater-hockey court: skip every float and split the cable so no
 	// rope crosses X in [LaneRopeGapMinX, LaneRopeGapMaxX]. A real UWH pitch has the ropes pulled.
 	const float GapMin = FMath::Clamp(LaneRopeGapMinX, 0.f, L);
 	const float GapMax = FMath::Clamp(LaneRopeGapMaxX, 0.f, L);
 	const bool bRopeGap = GapMax > GapMin;
+
+	const FQuat CableAxisRot = FRotationMatrix::MakeFromZ(FVector::ForwardVector).ToQuat();
 
 	for (int32 K = 1; K <= Ropes; ++K)
 	{
@@ -374,26 +382,30 @@ void AOlympicPoolActor::BuildLaneRopes(UMaterialInterface* Plastic, UMaterialInt
 
 		if (bRopeGap)
 		{
-			if (GapMin > 0.f) { AddCylinder(Cable, FVector(0.f, Y, WaterZ - 2.f), FVector(GapMin, Y, WaterZ - 2.f), 1.4f); }
-			if (GapMax < L)   { AddCylinder(Cable, FVector(GapMax, Y, WaterZ - 2.f), FVector(L, Y, WaterZ - 2.f), 1.4f); }
+			if (GapMin > 0.f) { AddCylinder(Cable, FVector(0.f, Y, FloatZ), FVector(GapMin, Y, FloatZ), 1.4f); }
+			if (GapMax < L)   { AddCylinder(Cable, FVector(GapMax, Y, FloatZ), FVector(L, Y, FloatZ), 1.4f); }
 		}
 		else
 		{
-			AddCylinder(Cable, FVector(0.f, Y, WaterZ - 2.f), FVector(L, Y, WaterZ - 2.f), 1.4f);
+			AddCylinder(Cable, FVector(0.f, Y, FloatZ), FVector(L, Y, FloatZ), 1.4f);
 		}
 		AddCylinder(Hooks, FVector(-4.f, Y, WaterZ + 3.f), FVector(10.f, Y, WaterZ + 3.f), 3.f);
 		AddCylinder(Hooks, FVector(L - 10.f, Y, WaterZ + 3.f), FVector(L + 4.f, Y, WaterZ + 3.f), 3.f);
 
 		for (int32 i = 0; i < FloatsPerRope; ++i)
 		{
-			const float X0 = i * FD, X1 = X0 + FD * 0.92f;
-			const float Xc = X0 + FD * 0.5f;
+			const float X0 = i * FL, X1 = X0 + FL * 0.98f;
+			const float Xc = 0.5f * (X0 + X1);
 			if (bRopeGap && X1 > GapMin && X0 < GapMax) { continue; }   // over the court: no rope
 			UInstancedStaticMeshComponent* Target = LaneColour;
 			if (Xc < 500.f || Xc > L - 500.f)                      Target = Red;    // 5 m red at each end
-			else if (FMath::Abs(Xc - 1500.f) < FD || FMath::Abs(Xc - (L - 1500.f)) < FD) Target = DarkF; // 15 m marks
-			else if (FMath::Abs(Xc - L * 0.5f) < FD)               Target = DarkF;  // 25 m mid mark
-			AddCylinder(Target, FVector(X0, Y, FloatZ), FVector(X1, Y, FloatZ), FD);
+			else if (FMath::Abs(Xc - 1500.f) < FL || FMath::Abs(Xc - (L - 1500.f)) < FL) Target = DarkF; // 15 m marks
+			else if (FMath::Abs(Xc - L * 0.5f) < FL)               Target = DarkF;  // 25 m mid mark
+			// Fixed-seed rotation about the cable so consecutive floats do not look stamped.
+			FRandomStream RollRng(17001 + K * 1009 + i * 37);
+			const float RollRad = RollRng.FRandRange(0.f, 2.f * PI);
+			const FQuat FloatRot = CableAxisRot * FQuat(FVector::UpVector, RollRad);
+			Target->AddInstance(FTransform(FloatRot, FVector(Xc, Y, FloatZ), FVector(FD / 100.f, FD / 100.f, (X1 - X0) / 100.f)));
 		}
 	}
 }

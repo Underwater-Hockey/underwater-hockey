@@ -63,6 +63,8 @@ public:
 	    Set Min >= Max for uninterrupted full-length ropes. */
 	UPROPERTY(EditAnywhere, Category = "Pool|Lanes") float LaneRopeGapMinX = 1250.f;
 	UPROPERTY(EditAnywhere, Category = "Pool|Lanes") float LaneRopeGapMaxX = 3750.f;
+	/** Length of each ribbed lane-rope float along the cable (cm; wave-quelling discs are 8-12 cm). */
+	UPROPERTY(EditAnywhere, Category = "Pool|Lanes") float LaneRopeFloatLength = 10.f;
 
 	// ---- materials (soft refs, produced by Scripts/build_level.py) ----------
 	UPROPERTY(EditAnywhere, Category = "Pool|Materials") TSoftObjectPtr<UMaterialInterface> TileMaterial;
