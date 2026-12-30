@@ -1709,6 +1709,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (SkinUpdateAge < Interval) { return; }
 		if (SkinUpdateAge < 0.25f && !SkinnedBody->WasRecentlyRendered(0.25f)) { return; }
 	}
+	const float UnclampedSkinDt = SkinUpdateAge;
 	const float RawSkinDt = FMath::Clamp(SkinUpdateAge, 0.f, 0.15f);
 	const float PoseDt = FMath::Clamp(SkinUpdateAge, 0.f, 1.f / 20.f);
 	SkinUpdateAge = 0.f;
@@ -2744,10 +2745,11 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		}
 		if (bLogSteps)
 		{
+			const uint8 CutFlags = (bLastTurnRollCutByReach ? 1u : 0u) | (bLastTurnRollCutByFloor ? 2u : 0u) | (bLastTurnRollCutByHeadKit ? 4u : 0u);
 			FSnorkelerPackContact::RecordPoseStepMeasurement(
 				this, StepBaseLocal, StepDiveLocal, StepBottomLocal, StepPackLocal, BoneLocal,
 				DiveSurfaceState.DiveWeight, DiveSurfaceState.DiveElapsed, BottomPostureState.Weight,
-				!PackSepState.IsNearlyZero(0.05f), EffectiveRoll, PoseDt);
+				!PackSepState.IsNearlyZero(0.05f), EffectiveRoll, UnclampedSkinDt, CurrentDetailTier, CutFlags);
 		}
 
 		// Sync visual-only fin and head roots to skinned joints while keeping gameplay anchors
