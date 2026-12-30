@@ -3242,7 +3242,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		LastDrawnStickWristDeg = (!LowDir.IsNearlyZero() && !HAxis.IsNearlyZero())
 			? static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(LowDir, HAxis), -1.0, 1.0))))
 			: 0.f;
-		LastDrawnStickGripErrorCm = static_cast<float>(FVector::Distance(BoneBody[StHa].GetLocation(), UnrolledBody[StHa].GetLocation()));
+		LastDrawnStickHandLockErrorCm = static_cast<float>(FVector::Distance(BoneBody[StHa].GetLocation(), UnrolledBody[StHa].GetLocation()));
 		const FVector HipLW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::HipL)].GetLocation());
 		const FVector HipRW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::HipR)].GetLocation());
 		const float FloorZ = (SnorkelerMovement && SnorkelerMovement->bHasWater) ? static_cast<float>(SnorkelerMovement->WaterBounds.Min.Z) : -300.f;

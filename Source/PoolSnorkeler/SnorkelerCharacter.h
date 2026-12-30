@@ -756,6 +756,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnStickGripErrorCm = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnStickHandLockErrorCm = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnStickArmLengthErrorCm = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	bool bLastTurnRollCutByHeadKit = false;
