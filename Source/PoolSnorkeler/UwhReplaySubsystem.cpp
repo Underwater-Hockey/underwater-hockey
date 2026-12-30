@@ -570,7 +570,7 @@ void UUwhReplaySubsystem::RecordSample(UWorld* World, double ElapsedT)
 	RecordStats.EstimatedMemoryBytes = RecordRingCount * (sizeof(UwhReplay::ReplayRow) + 15 * sizeof(UwhReplay::PawnSample));
 }
 
-bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename)
+bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const FString& ExcludeFromPrune)
 {
 	if (!bRecordingActive) { return false; }
 	bRecordingActive = false;
@@ -639,7 +639,7 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename)
 		return false;
 	}
 
-	PruneOwnedReplays();
+	PruneOwnedReplays(ExcludeFromPrune);
 
 	LastMatchReplay.bValid = true;
 	LastMatchReplay.Filename = BaseName;
@@ -668,7 +668,7 @@ void UUwhReplaySubsystem::DiscardRecording()
 // ---------------------------------------------------------------------------
 // Disk listing, pruning & safe deletion
 // ---------------------------------------------------------------------------
-void UUwhReplaySubsystem::PruneOwnedReplays()
+void UUwhReplaySubsystem::PruneOwnedReplays(const FString& ExcludeFilename)
 {
 	const FString Dir = GetReplaysDirectory();
 	TArray<FString> Found;
@@ -678,6 +678,7 @@ void UUwhReplaySubsystem::PruneOwnedReplays()
 	Entries.reserve(Found.Num());
 	for (const FString& Name : Found)
 	{
+		if (!ExcludeFilename.IsEmpty() && Name.Equals(ExcludeFilename, ESearchCase::IgnoreCase)) { continue; }
 		const std::string Utf8 = ReplayToUtf8(Name);
 		if (!UwhReplay::IsOwnedReplayFilename(Utf8)) { continue; }
 		const FDateTime Mod = IFileManager::Get().GetTimeStamp(*FPaths::Combine(Dir, Name));
@@ -836,7 +837,7 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 	}
 	if (bRecordingActive && RecordRingCount >= 2)
 	{
-		StopAndSaveRecording();
+		StopAndSaveRecording(nullptr, FPaths::GetCleanFilename(FilenameOrPath));
 	}
 	else
 	{

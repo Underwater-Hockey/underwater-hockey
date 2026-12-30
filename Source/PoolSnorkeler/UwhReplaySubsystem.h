@@ -88,7 +88,7 @@ public:
 	/** Begin a fresh recording buffer for the current match. No-op during playback or if disabled. */
 	void StartRecording(const FString& ModeName, const FString& SetupName);
 	/** Flush the current recording buffer to Saved/Replays/ and apply retention pruning. */
-	bool StopAndSaveRecording(FString* OutSavedFilename = nullptr);
+	bool StopAndSaveRecording(FString* OutSavedFilename = nullptr, const FString& ExcludeFromPrune = FString());
 	/** Stop recording without writing to disk. */
 	void DiscardRecording();
 
@@ -100,7 +100,7 @@ public:
 	// ---- Disk listing & deletion (safe, strictly inside Saved/Replays/) -------------------------
 	static TArray<FUwhReplayListEntry> ListSavedReplays();
 	static bool DeleteSavedReplay(const FString& Filename, FString& OutError);
-	static void PruneOwnedReplays();
+	static void PruneOwnedReplays(const FString& ExcludeFilename = FString());
 
 	// ---- Playback -------------------------------------------------------------------------------
 	/** Load and start playing a saved replay by bare filename (inside Saved/Replays/) or absolute
