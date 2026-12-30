@@ -899,6 +899,7 @@ void APuckActor::ResetVisualPresentation()
 	VisualSpinDeg = 0.f;
 	VisualSpinRateDegPerSec = 0.f;
 	VisualCatchupTime = 100.f;
+	VisualDriveDuration = 0.065f;
 	bHasVisualBladeTarget = false;
 	bVisualBladeTargetFromDrive = false;
 	bVisualCatchupLatched = false;
@@ -909,7 +910,7 @@ void APuckActor::ResetVisualPresentation()
 	}
 }
 
-void APuckActor::SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive)
+void APuckActor::SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive, float InDriveDur)
 {
 	if (!FApp::CanEverRender() || !PuckVisualMesh || !ASnorkelerCharacter::IsFlickAnimEnabled())
 	{
@@ -919,6 +920,10 @@ void APuckActor::SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool
 	VisualBladeTargetWorld.Z = FMath::Max(VisualBladeTargetWorld.Z, static_cast<double>(GetRestZ()));
 	bHasVisualBladeTarget = true;
 	bVisualBladeTargetFromDrive = bFromDrive;
+	if (bFromDrive && InDriveDur > 0.f)
+	{
+		VisualDriveDuration = InDriveDur;
+	}
 	UpdateVisualPresentation(0.f);
 }
 
@@ -979,7 +984,7 @@ void APuckActor::UpdateVisualPresentation(float DeltaSeconds)
 		}
 		PuckVisualMesh->SetRelativeRotation(FQuat(FVector::UpVector, FMath::DegreesToRadians(VisualSpinDeg)));
 
-		constexpr float DriveDur = 0.065f;
+		const float DriveDur = FMath::Clamp(VisualDriveDuration, 0.01f, 0.11f);
 		constexpr float TotalCatchup = 0.120f;
 		const FVector RealLoc = GetActorLocation();
 		if (VisualCatchupTime < DriveDur && bHasVisualBladeTarget && bVisualBladeTargetFromDrive)
