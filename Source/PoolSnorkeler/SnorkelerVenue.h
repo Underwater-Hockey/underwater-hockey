@@ -156,7 +156,7 @@ public:
 	    sky light as its lower-hemisphere colour while the venue is INDOOR. Desktop gets that bounce
 	    from Lumen; the mobile renderer has no bounced light, so without this every surface that
 	    faces down (the ceiling, the trusses' undersides) or away from the sun is lit by a black lower
-	    hemisphere and the hall goes near black overhead. Black switches it off. OUTDOOR and BEACH
+	    hemisphere and the hall goes near black overhead. Black is the engine default (no bounce). OUTDOOR and BEACH
 	    keep the level's own value. */
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorMobileBounceColor = FLinearColor(0.56f, 0.52f, 0.46f);
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") float IndoorFogDensityScale = 0.5f;
