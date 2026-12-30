@@ -67,6 +67,9 @@ struct FSnkPackSepState
 	float LegKneeVel[2] = { 0.f, 0.f };          // deg/s
 	float LegAnkleDeg[2] = { 0.f, 0.f };
 	float LegAnkleVel[2] = { 0.f, 0.f };         // deg/s
+	float WorldGuardTorsoScale = 1.f;
+	float WorldGuardFreeArmScale = 1.f;
+	float WorldGuardLegScale[2] = { 1.f, 1.f };
 
 	void Reset()
 	{
@@ -90,6 +93,9 @@ struct FSnkPackSepState
 		LegKneeVel[0] = LegKneeVel[1] = 0.f;
 		LegAnkleDeg[0] = LegAnkleDeg[1] = 0.f;
 		LegAnkleVel[0] = LegAnkleVel[1] = 0.f;
+		WorldGuardTorsoScale = 1.f;
+		WorldGuardFreeArmScale = 1.f;
+		WorldGuardLegScale[0] = WorldGuardLegScale[1] = 1.f;
 	}
 
 	bool IsNearlyZero(float Eps = 0.05f) const
@@ -165,6 +171,11 @@ struct FSnkDiveSurfaceState
 	float DiveLiftZCm = 0.f,       DiveLiftZVel = 0.f;
 	float RiseFinClearWeight = 0.f;
 	float RiseExtraLiftZCm   = 0.f;
+	float RiseExtraLiftZVel  = 0.f;
+	float PrevDrawnPelvisZ   = 0.f;
+	float PrevOffPelvisZ     = 0.f;
+	float PrevCapsuleZ       = 0.f;
+	bool  bPrevPelvisZValid  = false;
 	float DolphinPhase = 0.f;
 
 	void Reset()
@@ -188,7 +199,9 @@ struct FSnkDiveSurfaceState
 		StickArmLeadWeight = StickArmLeadVel = 0.f;
 		DiveLiftZCm = DiveLiftZVel = 0.f;
 		RiseFinClearWeight = 0.f;
-		RiseExtraLiftZCm = 0.f;
+		RiseExtraLiftZCm = RiseExtraLiftZVel = 0.f;
+		PrevDrawnPelvisZ = PrevOffPelvisZ = PrevCapsuleZ = 0.f;
+		bPrevPelvisZValid = false;
 		DolphinPhase = 0.f;
 	}
 
@@ -214,11 +227,12 @@ struct FSnkDiveSurfaceState
 struct FSnkPoseStepState
 {
 	FVector PrevActorLoc = FVector::ZeroVector;
-	FQuat PrevRot[6] = {
+	FQuat PrevRot[2] = { FQuat::Identity, FQuat::Identity };
+	FQuat PrevOffset[6] = {
 		FQuat::Identity, FQuat::Identity, FQuat::Identity,
 		FQuat::Identity, FQuat::Identity, FQuat::Identity
 	};
-	float PrevDiveStepDeg = 0.f;
+	float PrevDiveRateDegPerSec = 0.f;
 	bool bValid = false;
 };
 
@@ -368,6 +382,7 @@ public:
 	    with smooth ease-in/out; preserves StickHand lock via 2-bone IK). */
 	static void ApplyDrawnPoseStepLimiter(
 		const ASnorkelerCharacter* Swimmer,
+		const FTransform (&BaseAnimLocal)[NumBones],
 		const FTransform (&UnrolledBody)[NumBones],
 		FTransform (&BoneLocal)[NumBones],
 		FTransform (&BoneBody)[NumBones],

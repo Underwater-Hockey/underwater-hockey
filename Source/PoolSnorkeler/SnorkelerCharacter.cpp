@@ -2598,10 +2598,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 
 		const bool bLogSteps = FSnorkelerPackContact::IsPoseStepLogEnabled();
 		FTransform StepBaseLocal[NumBones], StepDiveLocal[NumBones], StepBottomLocal[NumBones], StepPackLocal[NumBones];
-		if (bLogSteps)
-		{
-			for (int32 b = 0; b < NumBones; ++b) { StepBaseLocal[b] = BoneLocal[b]; }
-		}
+		for (int32 b = 0; b < NumBones; ++b) { StepBaseLocal[b] = BoneLocal[b]; }
 
 		// Visual-only dive & surfacing posture (runs before bottom posture and pack separation;
 		// skipped in FPV, on deck, during referee signal poses, and under -nullrhi).
@@ -2671,7 +2668,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		{
 			const bool bIsDiveNow = !bHoldSignalPose && ((DiveSurfaceState.DiveElapsed >= 0.f) || (DiveSurfaceState.DiveWeight > 0.02f));
 			FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
-				this, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, PoseDt);
+				this, StepBaseLocal, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, PoseDt);
 		}
 		if (bLogSteps)
 		{
@@ -3165,7 +3162,9 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	};
 	// ---- waiting / idling surface treading & sculling (per-swimmer phase) ---
 	const bool bIdleTreading = (State == ESwimState::Surface && Speed < 45.f);
-	const float TreadWeight = bIdleTreading ? (1.f - Ramp01(Speed, 15.f, 45.f)) : 0.f;
+	const float TargetTreadWeight = bIdleTreading ? (1.f - Ramp01(Speed, 15.f, 45.f)) : 0.f;
+	SmoothedTreadWeight = FMath::FInterpTo(SmoothedTreadWeight, TargetTreadWeight, DeltaSeconds, 5.f);
+	const float TreadWeight = SmoothedTreadWeight;
 	const float TreadHz = 0.72f + 0.22f * FMath::Sin(IdlePhaseOffset * 1.7f);
 	IdleTreadPhase = FMath::Fmod(IdleTreadPhase + 2.f * UE_PI * TreadHz * DeltaSeconds, 2.f * UE_PI);
 	const float TP = IdleTreadPhase + IdlePhaseOffset;

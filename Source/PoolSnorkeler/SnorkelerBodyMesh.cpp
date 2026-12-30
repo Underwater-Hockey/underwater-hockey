@@ -586,9 +586,8 @@ namespace
 					const FVector3f FromJoint = Pos[Vert] - Joint;
 					if (Surface.bDeltoid)
 					{
-						const float Inboard = SnkSmooth(-0.5f, -4.8f, FromJoint.Y * Surface.Side);
-						const float Weight = 1.f - 0.44f * Inboard * SnkSmooth(-13.f, -4.f, FromJoint.Z);
-						if (Weight < 0.996f) { VertKey[Vert] = Key(Shoulder, Weight); }
+						// Keep the deltoid cap rigid to the shoulder joint so the rounded arm root swings cleanly
+						// inside the torso/suit at full reach without leaving a half-rotated flap under the armpit.
 					}
 					else
 					{
@@ -1186,10 +1185,10 @@ namespace
 		{
 			//  Z      outer  inner  front  back   cx     bone          blend tier
 			{ 151.2f,  0.0f,  0.0f,  0.0f,  0.0f, -0.4f, B::ShoulderR, 1.00f, 2 },   // top of the deltoid
-			{ 150.2f,  2.8f,  3.6f,  3.2f,  3.4f, -0.4f, B::ShoulderR, 1.00f, 1 },
-			{ 148.4f,  4.6f,  5.3f,  5.1f,  5.4f, -0.3f, B::ShoulderR, 1.00f, 2 },
-			{ 145.6f,  5.7f,  6.1f,  6.1f,  6.1f, -0.1f, B::ShoulderR, 1.00f, 1 },
-			{ 141.0f,  5.9f,  5.7f,  6.0f,  5.9f,  0.0f, B::ShoulderR, 1.00f, 2 },
+			{ 150.2f,  2.6f,  3.4f,  3.0f,  3.1f, -0.4f, B::ShoulderR, 1.00f, 1 },
+			{ 148.4f,  4.2f,  5.0f,  4.8f,  4.9f, -0.3f, B::ShoulderR, 1.00f, 2 },
+			{ 145.6f,  5.2f,  5.8f,  5.8f,  5.5f, -0.1f, B::ShoulderR, 1.00f, 1 },
+			{ 141.0f,  5.4f,  5.5f,  5.8f,  5.4f,  0.0f, B::ShoulderR, 1.00f, 2 },
 			{ 136.0f,  5.2f,  4.6f,  5.0f,  4.8f,  0.0f, B::ShoulderR, 1.00f, 1 },
 			{ 129.0f,  4.6f,  4.3f,  5.0f,  4.5f,  0.2f, B::ShoulderR, 1.00f, 2 },   // biceps
 			{ 123.0f,  4.3f,  4.1f,  4.4f,  4.3f,  0.2f, B::ShoulderR, 1.00f, 1 },
@@ -1547,9 +1546,9 @@ namespace
 FSnkShoulderSkinPose FSnorkelerBodyMeshBuilder::MakeShoulderSkinPose(const FVector& Shift, const FVector& Outward, const FVector& Up, int32 Tier)
 {
 	const double Slide = SnkSmooth(0.f, 13.f, static_cast<float>(Shift.Size()));
-	const double Deltoid = Tier == 2 ? 7.0 : (Tier == 1 ? 4.0 : 2.6);
-	const double SeatOut = Tier >= 1 ? 4.0 : 2.4;
-	const double SeatUp  = Tier >= 1 ? 8.0 : 6.2;
+	const double Deltoid = Tier == 2 ? 7.0 : (Tier == 1 ? 4.5 : 4.2);
+	const double SeatOut = Tier == 2 ? 4.8 : (Tier == 1 ? 4.2 : 4.8);
+	const double SeatUp  = Tier == 2 ? 8.2 : (Tier == 1 ? 7.2 : 4.0);
 	return { Shift, Shift + Outward * (Deltoid * Slide), Outward, Up, (-Outward * SeatOut - Up * SeatUp) * Slide };
 }
 
