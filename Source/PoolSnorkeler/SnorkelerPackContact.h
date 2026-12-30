@@ -67,6 +67,9 @@ struct FSnkPackSepState
 	float LegKneeVel[2] = { 0.f, 0.f };          // deg/s
 	float LegAnkleDeg[2] = { 0.f, 0.f };
 	float LegAnkleVel[2] = { 0.f, 0.f };         // deg/s
+	float WorldGuardTorsoScale = 1.f;
+	float WorldGuardFreeArmScale = 1.f;
+	float WorldGuardLegScale[2] = { 1.f, 1.f };
 
 	void Reset()
 	{
@@ -90,6 +93,9 @@ struct FSnkPackSepState
 		LegKneeVel[0] = LegKneeVel[1] = 0.f;
 		LegAnkleDeg[0] = LegAnkleDeg[1] = 0.f;
 		LegAnkleVel[0] = LegAnkleVel[1] = 0.f;
+		WorldGuardTorsoScale = 1.f;
+		WorldGuardFreeArmScale = 1.f;
+		WorldGuardLegScale[0] = WorldGuardLegScale[1] = 1.f;
 	}
 
 	bool IsNearlyZero(float Eps = 0.05f) const
@@ -163,6 +169,15 @@ struct FSnkDiveSurfaceState
 	float AnklePitchDeg = 0.f,     AnklePitchVel = 0.f;
 	float StickArmLeadWeight = 0.f, StickArmLeadVel = 0.f;
 	float DiveLiftZCm = 0.f,       DiveLiftZVel = 0.f;
+	float RiseFinClearWeight = 0.f;
+	float RiseFinWeightL = 0.f;
+	float RiseFinWeightR = 0.f;
+	float RiseExtraLiftZCm   = 0.f;
+	float RiseExtraLiftZVel  = 0.f;
+	float PrevDrawnPelvisZ   = 0.f;
+	float PrevOffPelvisZ     = 0.f;
+	float PrevCapsuleZ       = 0.f;
+	bool  bPrevPelvisZValid  = false;
 	float DolphinPhase = 0.f;
 
 	void Reset()
@@ -185,6 +200,10 @@ struct FSnkDiveSurfaceState
 		AnklePitchDeg = AnklePitchVel = 0.f;
 		StickArmLeadWeight = StickArmLeadVel = 0.f;
 		DiveLiftZCm = DiveLiftZVel = 0.f;
+		RiseFinClearWeight = RiseFinWeightL = RiseFinWeightR = 0.f;
+		RiseExtraLiftZCm = RiseExtraLiftZVel = 0.f;
+		PrevDrawnPelvisZ = PrevOffPelvisZ = PrevCapsuleZ = 0.f;
+		bPrevPelvisZValid = false;
 		DolphinPhase = 0.f;
 	}
 
@@ -193,6 +212,10 @@ struct FSnkDiveSurfaceState
 		return DiveWeight < Eps
 			&& SurfaceAscentWeight < Eps
 			&& SurfaceFloatWeight < Eps
+			&& RiseFinClearWeight < Eps
+			&& RiseFinWeightL < Eps
+			&& RiseFinWeightR < Eps
+			&& FMath::Abs(RiseExtraLiftZCm) < Eps
 			&& FMath::Abs(PelvisPitchDeg) < Eps
 			&& FMath::Abs(SpinePitchDeg) < Eps
 			&& FMath::Abs(NeckHeadPitchDeg) < Eps
@@ -202,6 +225,22 @@ struct FSnkDiveSurfaceState
 			&& StickArmLeadWeight < Eps
 			&& FMath::Abs(DiveLiftZCm) < Eps;
 	}
+};
+
+/** Visual-only per-swimmer previous drawn pose for smooth angular rate limiting & layer handovers. */
+struct FSnkPoseStepState
+{
+	FVector PrevActorLoc = FVector::ZeroVector;
+	FQuat PrevRot[6] = {
+		FQuat::Identity, FQuat::Identity, FQuat::Identity,
+		FQuat::Identity, FQuat::Identity, FQuat::Identity
+	};
+	FQuat PrevOffset[6] = {
+		FQuat::Identity, FQuat::Identity, FQuat::Identity,
+		FQuat::Identity, FQuat::Identity, FQuat::Identity
+	};
+	float PrevDiveRateDegPerSec = 0.f;
+	bool bValid = false;
 };
 
 class FSnorkelerPackContact
@@ -326,4 +365,37 @@ public:
 		const FVector& RealFinTipL,
 		const FVector& RealFinTipR,
 		FSnkDiveSurfaceState& State);
+
+	static bool IsPoseStepLogEnabled();
+	static void ResetPoseStepMeasurement();
+	static void DumpPoseStepMeasurement(const TCHAR* Reason = TEXT("dump"));
+
+	static void RecordPoseStepMeasurement(
+		const ASnorkelerCharacter* Swimmer,
+		const FTransform (&BaseAnimLocal)[NumBones],
+		const FTransform (&AfterDiveLocal)[NumBones],
+		const FTransform (&AfterBottomLocal)[NumBones],
+		const FTransform (&AfterPackLocal)[NumBones],
+		const FTransform (&FinalLocal)[NumBones],
+		float DiveWeight,
+		float DiveElapsed,
+		float BottomWeight,
+		bool bPackActive,
+		float EffectiveRoll,
+		float PoseDt,
+		int32 DetailTier = 0,
+		uint8 CutFlags = 0);
+
+	/** Visual-only final angular step limiter for drawn Pelvis/Spine/Hips/Knees (smooths layer handovers and
+	    keeps ordinary swimming/turning hips & pelvis <= 3 deg/frame at 30 fps while allowing dive's 295 deg/s
+	    with smooth ease-in/out; preserves StickHand lock via 2-bone IK). */
+	static void ApplyDrawnPoseStepLimiter(
+		const ASnorkelerCharacter* Swimmer,
+		const FTransform (&BaseAnimLocal)[NumBones],
+		const FTransform (&UnrolledBody)[NumBones],
+		FTransform (&BoneLocal)[NumBones],
+		FTransform (&BoneBody)[NumBones],
+		FSnkPoseStepState& State,
+		bool bIsDive,
+		float PoseDt);
 };

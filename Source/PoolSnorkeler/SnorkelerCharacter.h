@@ -819,6 +819,7 @@ protected:
 	FSnkPackSepState PackSepState;
 	FSnkBottomPostureState BottomPostureState;
 	FSnkDiveSurfaceState DiveSurfaceState;
+	FSnkPoseStepState PoseStepState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;
@@ -829,6 +830,7 @@ protected:
 	float LastPushedSkinWetness = -1.f;
 	float IdlePhaseOffset = 0.f;
 	float IdleTreadPhase = 0.f;
+	float SmoothedTreadWeight = 0.f;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAL;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeAR;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> CachedFinBladeBL;

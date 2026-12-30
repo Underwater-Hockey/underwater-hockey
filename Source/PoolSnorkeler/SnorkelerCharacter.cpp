@@ -1703,6 +1703,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (SkinUpdateAge < Interval) { return; }
 		if (SkinUpdateAge < 0.25f && !SkinnedBody->WasRecentlyRendered(0.25f)) { return; }
 	}
+	const float UnclampedSkinDt = SkinUpdateAge;
+	const float RawSkinDt = FMath::Clamp(SkinUpdateAge, 0.f, 0.15f);
 	const float PoseDt = FMath::Clamp(SkinUpdateAge, 0.f, 1.f / 20.f);
 	SkinUpdateAge = 0.f;
 	bSkinPoseDirty = false;
@@ -2596,6 +2598,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
+		const bool bLogSteps = FSnorkelerPackContact::IsPoseStepLogEnabled();
+		FTransform StepBaseLocal[NumBones], StepDiveLocal[NumBones], StepBottomLocal[NumBones], StepPackLocal[NumBones];
+		for (int32 b = 0; b < NumBones; ++b) { StepBaseLocal[b] = BoneLocal[b]; }
+
 		// Visual-only dive & surfacing posture (runs before bottom posture and pack separation;
 		// skipped in FPV, on deck, during referee signal poses, and under -nullrhi).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsDiveSurfacingEnabled())
@@ -2609,6 +2615,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			DiveSurfaceState.Reset();
 		}
 
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepDiveLocal[b] = BoneLocal[b]; }
+		}
 		if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
 		{
 			for (int32 b = 0; b < NumBones; ++b) { PreBottomBoneBody[b] = BoneBody[b]; }
@@ -2628,6 +2638,10 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			BottomPostureState.Reset();
 		}
 
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepBottomLocal[b] = BoneLocal[b]; }
+		}
 		// Visual-only pack contact separation and upright-in-pack pose fix (never runs in FPV or
 		// during referee signals; keeps StickHandB locked to UnrolledBody[StickHandB]).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsSeparationEnabled())
@@ -2641,13 +2655,37 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			PackSepState.Reset();
 		}
 
-		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering nor
-		// pack separation can push any body part, mask, fin, or free hand through the floor or kerb.
+		if (bLogSteps)
+		{
+			for (int32 b = 0; b < NumBones; ++b) { StepPackLocal[b] = BoneLocal[b]; }
+		}
+		// Rate-limit layer rotational offsets before the final floor/kerb safety clamp so the clamp
+		// remains the last writer and referee signal poses pass through untouched.
+		if (!bHoldSignalPose)
+		{
+			const bool bIsDiveNow = (DiveSurfaceState.DiveElapsed >= 0.f) || (DiveSurfaceState.DiveWeight > 0.02f);
+			FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
+				this, StepBaseLocal, UnrolledBody, BoneLocal, BoneBody, PoseStepState, bIsDiveNow, RawSkinDt);
+		}
+		else
+		{
+			PoseStepState = FSnkPoseStepState();
+		}
+		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering,
+		// pack separation, nor offset smoothing can push any body part, mask, fin, or free hand through the floor or kerb.
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
 		{
 			FSnorkelerPackContact::EnforceBottomFloorClearance(
 				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, EffectiveRoll,
 				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR);
+		}
+		if (bLogSteps)
+		{
+			const uint8 CutFlags = (bLastTurnRollCutByReach ? 1u : 0u) | (bLastTurnRollCutByFloor ? 2u : 0u) | (bLastTurnRollCutByHeadKit ? 4u : 0u);
+			FSnorkelerPackContact::RecordPoseStepMeasurement(
+				this, StepBaseLocal, StepDiveLocal, StepBottomLocal, StepPackLocal, BoneLocal,
+				DiveSurfaceState.DiveWeight, DiveSurfaceState.DiveElapsed, BottomPostureState.Weight,
+				!PackSepState.IsNearlyZero(0.05f), EffectiveRoll, UnclampedSkinDt, CurrentDetailTier, CutFlags);
 		}
 
 		// Sync visual-only fin and head roots to skinned joints while keeping gameplay anchors
@@ -3134,7 +3172,9 @@ void ASnorkelerCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	};
 	// ---- waiting / idling surface treading & sculling (per-swimmer phase) ---
 	const bool bIdleTreading = (State == ESwimState::Surface && Speed < 45.f);
-	const float TreadWeight = bIdleTreading ? (1.f - Ramp01(Speed, 15.f, 45.f)) : 0.f;
+	const float TargetTreadWeight = bIdleTreading ? (1.f - Ramp01(Speed, 15.f, 45.f)) : 0.f;
+	SmoothedTreadWeight = FMath::FInterpTo(SmoothedTreadWeight, TargetTreadWeight, DeltaSeconds, 5.f);
+	const float TreadWeight = SmoothedTreadWeight;
 	const float TreadHz = 0.72f + 0.22f * FMath::Sin(IdlePhaseOffset * 1.7f);
 	IdleTreadPhase = FMath::Fmod(IdleTreadPhase + 2.f * UE_PI * TreadHz * DeltaSeconds, 2.f * UE_PI);
 	const float TP = IdleTreadPhase + IdlePhaseOffset;

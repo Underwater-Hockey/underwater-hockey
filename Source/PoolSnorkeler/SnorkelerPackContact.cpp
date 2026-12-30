@@ -1720,10 +1720,29 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 		BoneLocal[b] = BaseLocal[b];
 		BoneBody[b]  = BaseBody[b];
 	}
-	FSnkPackSepState DrawState = State;
-	ConstrainTorsoShiftForWorldStatic(W, MC ? MC->WaterBounds : FBox(ForceInit), MC && MC->bHasWater,
-		BodyWorld, BaseBody, FloorZ, DrawState.TorsoShiftWorld);
+	auto BuildScaledDrawState = [&](const FSnkPackSepState& Src) -> FSnkPackSepState
+	{
+		FSnkPackSepState Out = Src;
+		Out.TorsoShiftWorld.X *= Src.WorldGuardTorsoScale;
+		Out.TorsoShiftWorld.Y *= Src.WorldGuardTorsoScale;
+		if (Out.TorsoShiftWorld.Z < 0.0) { Out.TorsoShiftWorld.Z *= Src.WorldGuardTorsoScale; }
+		Out.TorsoPitchDeg     *= Src.WorldGuardTorsoScale;
+		Out.TorsoYawDeg       *= Src.WorldGuardTorsoScale;
+		Out.UprightFixDeg     *= Src.WorldGuardTorsoScale;
+		Out.FreeArmRotVecDeg  *= Src.WorldGuardFreeArmScale;
+		Out.FreeElbowDeg      *= Src.WorldGuardFreeArmScale;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			Out.LegHipRotVecDeg[Side] *= Src.WorldGuardLegScale[Side];
+			Out.LegKneeDeg[Side]      *= Src.WorldGuardLegScale[Side];
+			Out.LegAnkleDeg[Side]     *= Src.WorldGuardLegScale[Side];
+		}
+		ConstrainTorsoShiftForWorldStatic(W, MC ? MC->WaterBounds : FBox(ForceInit), MC && MC->bHasWater,
+			BodyWorld, BaseBody, FloorZ, Out.TorsoShiftWorld);
+		return Out;
+	};
 
+	FSnkPackSepState DrawState = BuildScaledDrawState(State);
 	float ShiftUsedCm = 0.f;
 	if (!DrawState.IsNearlyZero(1e-4f))
 	{
@@ -1731,8 +1750,12 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 			StickHandTarget, BaseWristTwistRad, MaxWristDeg, MaxElbowDeg, StickL1, StickL2, DrawState, BoneLocal, BoneBody);
 	}
 
-	// Cheap post-pose WorldStatic guard for torso tilt & limb offsets near bottom/kerbs/troughs (caches base floor probes per point)
-	if (Clearance < 130.0 && !DrawState.IsNearlyZero(0.05f))
+	// Smooth post-pose WorldStatic guard: updates persistent WorldGuard*Scale continuously in deg/s-equivalent
+	// rates (never slashing UprightFixDeg or LegHipRotVecDeg by 30 deg in 1 frame, and no hard cliff at Clearance=130).
+	float TargetTorsoGuard = 1.f;
+	float TargetFreeGuard  = 1.f;
+	float TargetLegGuard[2] = { 1.f, 1.f };
+	if (Clearance < 145.0 && !DrawState.IsNearlyZero(0.05f))
 	{
 		auto BoneW = [&](const FTransform* Arr, ESnkBodyBone B) -> FVector
 		{
@@ -1744,125 +1767,94 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 			const FVector& Tip = (Side == 0) ? RealFinTipL : RealFinTipR;
 			return BodyWorld.TransformPosition(Arr[static_cast<int32>(AnB)].TransformPosition(Tip));
 		};
-		struct FCachedBasePt
+		auto PtWorseBelow = [&](const FVector& BaseW, const FVector& PostW, float Rad) -> double
 		{
-			FVector BaseW;
-			float   Rad;
-			double  BaseClr = 0.0;
-			bool    bProbed = false;
-		};
-		FCachedBasePt BasePts[14] = {
-			{ 0.5 * (BoneW(BaseBody, ESnkBodyBone::Pelvis) + BoneW(BaseBody, ESnkBodyBone::Chest)), 10.f },
-			{ BoneW(BaseBody, ESnkBodyBone::Pelvis),    10.f },
-			{ BoneW(BaseBody, ESnkBodyBone::Chest),     11.f },
-			{ BoneW(BaseBody, ESnkBodyBone::ShoulderL),  7.f },
-			{ BoneW(BaseBody, ESnkBodyBone::ShoulderR),  7.f },
-			{ BoneW(BaseBody, ESnkBodyBone::Head),       9.f },
-			{ BoneW(BaseBody, StickHaB),                 4.5f },
-			{ BoneW(BaseBody, FreeHaB),                  4.5f },
-			{ BoneW(BaseBody, ESnkBodyBone::KneeL),      6.f },
-			{ BoneW(BaseBody, ESnkBodyBone::AnkleL),     5.f },
-			{ FinW(BaseBody, 0),                         4.f },
-			{ BoneW(BaseBody, ESnkBodyBone::KneeR),      6.f },
-			{ BoneW(BaseBody, ESnkBodyBone::AnkleR),     5.f },
-			{ FinW(BaseBody, 1),                         4.f }
-		};
-		auto PtWorseBelow = [&](int32 Idx, const FVector& PostW) -> double
-		{
-			FCachedBasePt& BP = BasePts[Idx];
-			if ((PostW.Z > FloorZ + 115.0 && BP.BaseW.Z > FloorZ + 115.0) || FVector::DistSquared(BP.BaseW, PostW) < 0.04)
+			if ((PostW.Z > FloorZ + 115.0 && BaseW.Z > FloorZ + 115.0) || FVector::DistSquared(BaseW, PostW) < 0.04)
 			{
 				return 0.0;
 			}
-			if (!BP.bProbed)
-			{
-				BP.BaseClr = (BP.BaseW.Z - BP.Rad) - ProbePackWorldStaticFloorZ(W, BP.BaseW, FloorZ);
-				BP.bProbed = true;
-			}
-			const double PostClr = (PostW.Z - BP.Rad) - ProbePackWorldStaticFloorZ(W, PostW, FloorZ);
-			return (PostClr < 0.0 && PostClr < BP.BaseClr) ? (BP.BaseClr - PostClr) : 0.0;
+			const double BaseClr = (BaseW.Z - Rad) - ProbePackWorldStaticFloorZ(W, BaseW, FloorZ);
+			const double PostClr = (PostW.Z - Rad) - ProbePackWorldStaticFloorZ(W, PostW, FloorZ);
+			return (PostClr < 0.0 && PostClr < BaseClr) ? (BaseClr - PostClr) : 0.0;
 		};
 
-		for (int32 Iter = 0; Iter < 3; ++Iter)
+		const FVector BaseBelly = 0.5 * (BoneW(BaseBody, ESnkBodyBone::Pelvis) + BoneW(BaseBody, ESnkBodyBone::Chest));
+		const FVector PostBelly = 0.5 * (BoneW(BoneBody, ESnkBodyBone::Pelvis) + BoneW(BoneBody, ESnkBodyBone::Chest));
+		double TorsoWorse = 0.0;
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BaseBelly, PostBelly, 10.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, ESnkBodyBone::Pelvis),    BoneW(BoneBody, ESnkBodyBone::Pelvis),    10.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, ESnkBodyBone::Chest),     BoneW(BoneBody, ESnkBodyBone::Chest),     11.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, ESnkBodyBone::ShoulderL), BoneW(BoneBody, ESnkBodyBone::ShoulderL),  7.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, ESnkBodyBone::ShoulderR), BoneW(BoneBody, ESnkBodyBone::ShoulderR),  7.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, ESnkBodyBone::Head),      BoneW(BoneBody, ESnkBodyBone::Head),       9.f));
+		TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(BoneW(BaseBody, StickHaB),                BoneW(BoneBody, StickHaB),                 4.5f));
+		if (TorsoWorse > 1.2)
 		{
-			bool bNeedsReapply = false;
-			const double Scale = (Iter < 2) ? 0.45 : 0.0;
+			TargetTorsoGuard = FMath::Clamp(1.f - static_cast<float>(TorsoWorse / 6.0), 0.f, 1.f);
+		}
 
-			const FVector PostBelly = 0.5 * (BoneW(BoneBody, ESnkBodyBone::Pelvis) + BoneW(BoneBody, ESnkBodyBone::Chest));
-			double TorsoWorse = 0.0;
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(0, PostBelly));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(1, BoneW(BoneBody, ESnkBodyBone::Pelvis)));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(2, BoneW(BoneBody, ESnkBodyBone::Chest)));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(3, BoneW(BoneBody, ESnkBodyBone::ShoulderL)));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(4, BoneW(BoneBody, ESnkBodyBone::ShoulderR)));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(5, BoneW(BoneBody, ESnkBodyBone::Head)));
-			TorsoWorse = FMath::Max(TorsoWorse, PtWorseBelow(6, BoneW(BoneBody, StickHaB)));
-			if (TorsoWorse > 1.5)
-			{
-				DrawState.TorsoShiftWorld.X *= Scale;
-				DrawState.TorsoShiftWorld.Y *= Scale;
-				// Keep positive Z lifts (which move clear of kerbs/floor) unless zeroing completely on the final pass.
-				if (DrawState.TorsoShiftWorld.Z < 0.0 || Scale == 0.0) { DrawState.TorsoShiftWorld.Z *= Scale; }
-				DrawState.TorsoPitchDeg *= static_cast<float>(Scale);
-				DrawState.TorsoYawDeg   *= static_cast<float>(Scale);
-				DrawState.UprightFixDeg *= static_cast<float>(Scale);
-				bNeedsReapply = true;
-			}
+		const double FreeWorse = PtWorseBelow(BoneW(BaseBody, FreeHaB), BoneW(BoneBody, FreeHaB), 4.5f);
+		if (FreeWorse > 1.2)
+		{
+			TargetFreeGuard = FMath::Clamp(1.f - static_cast<float>(FreeWorse / 6.0), 0.f, 1.f);
+		}
 
-			if (PtWorseBelow(7, BoneW(BoneBody, FreeHaB)) > 1.5)
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const ESnkBodyBone KnB = (Side == 0) ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR;
+			const ESnkBodyBone AnB = (Side == 0) ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR;
+			double LegWorse = 0.0;
+			LegWorse = FMath::Max(LegWorse, PtWorseBelow(BoneW(BaseBody, KnB), BoneW(BoneBody, KnB), 6.f));
+			LegWorse = FMath::Max(LegWorse, PtWorseBelow(BoneW(BaseBody, AnB), BoneW(BoneBody, AnB), 5.f));
+			LegWorse = FMath::Max(LegWorse, PtWorseBelow(FinW(BaseBody, Side), FinW(BoneBody, Side), 4.f));
+			if (LegWorse > 1.2)
 			{
-				DrawState.FreeArmRotVecDeg *= Scale;
-				DrawState.FreeElbowDeg     *= static_cast<float>(Scale);
-				if (Iter >= 1)
-				{
-					DrawState.TorsoShiftWorld.X *= Scale;
-					DrawState.TorsoShiftWorld.Y *= Scale;
-					if (DrawState.TorsoShiftWorld.Z < 0.0 || Scale == 0.0) { DrawState.TorsoShiftWorld.Z *= Scale; }
-					DrawState.TorsoPitchDeg     *= static_cast<float>(Scale);
-					DrawState.TorsoYawDeg       *= static_cast<float>(Scale);
-					DrawState.UprightFixDeg     *= static_cast<float>(Scale);
-				}
-				bNeedsReapply = true;
+				TargetLegGuard[Side] = FMath::Clamp(1.f - static_cast<float>(LegWorse / 6.0), 0.f, 1.f);
 			}
+		}
+	}
 
-			for (int32 Side = 0; Side < 2; ++Side)
-			{
-				const ESnkBodyBone KnB = (Side == 0) ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR;
-				const ESnkBodyBone AnB = (Side == 0) ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR;
-				const int32 BaseIdx = (Side == 0) ? 8 : 11;
-				double LegWorse = 0.0;
-				LegWorse = FMath::Max(LegWorse, PtWorseBelow(BaseIdx + 0, BoneW(BoneBody, KnB)));
-				LegWorse = FMath::Max(LegWorse, PtWorseBelow(BaseIdx + 1, BoneW(BoneBody, AnB)));
-				LegWorse = FMath::Max(LegWorse, PtWorseBelow(BaseIdx + 2, FinW(BoneBody, Side)));
-				if (LegWorse > 1.5)
-				{
-					DrawState.LegHipRotVecDeg[Side] *= Scale;
-					DrawState.LegKneeDeg[Side]      *= static_cast<float>(Scale);
-					DrawState.LegAnkleDeg[Side]     *= static_cast<float>(Scale);
-					if (Iter >= 1)
-					{
-						DrawState.TorsoShiftWorld.X *= Scale;
-						DrawState.TorsoShiftWorld.Y *= Scale;
-						if (Scale == 0.0) { DrawState.TorsoShiftWorld.Z = 0.0; }
-						DrawState.TorsoPitchDeg     *= static_cast<float>(Scale);
-						DrawState.TorsoYawDeg       *= static_cast<float>(Scale);
-						DrawState.UprightFixDeg     *= static_cast<float>(Scale);
-					}
-					bNeedsReapply = true;
-				}
-			}
-
-			if (!bNeedsReapply) { break; }
-			for (int32 b = 0; b < NumBones; ++b)
-			{
-				BoneLocal[b] = BaseLocal[b];
-				BoneBody[b]  = BaseBody[b];
-			}
-			if (Scale == 0.0 && State.IsNearlyZero(1e-4f))
-			{
-				ShiftUsedCm = 0.f;
-				break;
-			}
+	auto SmoothGuard = [&](float Cur, float Target, float RefDeg) -> float
+	{
+		const float MaxScaleRate = (RefDeg > 1.f) ? FMath::Clamp(75.f / RefDeg, 1.2f, 5.f) : 4.f;
+		return FMath::FInterpConstantTo(Cur, Target, PoseDt, MaxScaleRate);
+	};
+	const float TorsoRefDeg = FMath::Max3(FMath::Abs(State.UprightFixDeg), FMath::Abs(State.TorsoPitchDeg), FMath::Abs(State.TorsoYawDeg));
+	const float FreeRefDeg  = FMath::Max(static_cast<float>(State.FreeArmRotVecDeg.Size()), FMath::Abs(State.FreeElbowDeg));
+	const float OldTorsoG = State.WorldGuardTorsoScale;
+	const float OldFreeG  = State.WorldGuardFreeArmScale;
+	const float OldLegG0  = State.WorldGuardLegScale[0];
+	const float OldLegG1  = State.WorldGuardLegScale[1];
+	State.WorldGuardTorsoScale   = SmoothGuard(State.WorldGuardTorsoScale,   TargetTorsoGuard,  TorsoRefDeg);
+	State.WorldGuardFreeArmScale = SmoothGuard(State.WorldGuardFreeArmScale, TargetFreeGuard,   FreeRefDeg);
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float LegRefDeg = FMath::Max(static_cast<float>(State.LegHipRotVecDeg[Side].Size()), FMath::Abs(State.LegKneeDeg[Side]));
+		State.WorldGuardLegScale[Side] = SmoothGuard(State.WorldGuardLegScale[Side], TargetLegGuard[Side], LegRefDeg);
+	}
+	const bool bImmediateShiftClamp = (TargetTorsoGuard < 0.75f || TargetFreeGuard < 0.75f || TargetLegGuard[0] < 0.75f || TargetLegGuard[1] < 0.75f);
+	if (bImmediateShiftClamp
+		|| FMath::Abs(State.WorldGuardTorsoScale - OldTorsoG) > 1e-4f
+		|| FMath::Abs(State.WorldGuardFreeArmScale - OldFreeG) > 1e-4f
+		|| FMath::Abs(State.WorldGuardLegScale[0] - OldLegG0) > 1e-4f
+		|| FMath::Abs(State.WorldGuardLegScale[1] - OldLegG1) > 1e-4f)
+	{
+		for (int32 b = 0; b < NumBones; ++b)
+		{
+			BoneLocal[b] = BaseLocal[b];
+			BoneBody[b]  = BaseBody[b];
+		}
+		DrawState = BuildScaledDrawState(State);
+		if (bImmediateShiftClamp)
+		{
+			const float ShiftScale = FMath::Min(FMath::Min(TargetTorsoGuard, TargetFreeGuard), FMath::Min(TargetLegGuard[0], TargetLegGuard[1]));
+			DrawState.TorsoShiftWorld.X *= ShiftScale;
+			DrawState.TorsoShiftWorld.Y *= ShiftScale;
+			if (DrawState.TorsoShiftWorld.Z < 0.0) { DrawState.TorsoShiftWorld.Z *= ShiftScale; }
+		}
+		ShiftUsedCm = 0.f;
+		if (!DrawState.IsNearlyZero(1e-4f))
+		{
 			ShiftUsedCm = ApplyStateToPose(Swimmer->bReferee, BodyWorld, StickShB, StickElB, StickHaB, FreeShB, FreeElB, FreeHaB,
 				StickHandTarget, BaseWristTwistRad, MaxWristDeg, MaxElbowDeg, StickL1, StickL2, DrawState, BoneLocal, BoneBody);
 		}
@@ -2687,11 +2679,24 @@ void FSnorkelerPackContact::ApplyBottomPosture(
 				TargetLift = Hi;
 			}
 
-			const float LiftRate = (TargetLift > State.LegLiftDeg[Side]) ? 240.f : 90.f;
+			const float LiftRate = (TargetLift > State.LegLiftDeg[Side]) ? 200.f : 90.f;
 			State.LegLiftDeg[Side] = FMath::FInterpConstantTo(State.LegLiftDeg[Side], TargetLift, Dt, LiftRate);
-			// Hard floor guarantee: never let smoothing lag below the required floor clearance.
-			State.LegLiftDeg[Side] = FMath::Max(State.LegLiftDeg[Side], TargetLift);
+			// Smooth hip lift follows State.LegLiftDeg; any instant kerb deficit is absorbed by knee flexion.
 			ApplyLegWithLift(State.LegLiftDeg[Side]);
+			if (TargetLift > State.LegLiftDeg[Side] + 0.1f)
+			{
+				const double PenBefore = LegPenetration();
+				const float ExtraKnee = (TargetLift - State.LegLiftDeg[Side]) * 1.15f;
+				const float CurKD = MeasureKneeFlexDeg(BoneLocal[KneeIdx].GetRotation());
+				const float SafeAdd = FMath::Clamp(ExtraKnee, 0.f, FMath::Max(0.f, FMath::Max(125.f, CurKD) - CurKD));
+				BoneLocal[KneeIdx].SetRotation((BoneLocal[KneeIdx].GetRotation() * FQuat(FVector::RightVector, FMath::DegreesToRadians(SafeAdd))).GetNormalized());
+				BoneBody[KneeIdx] = BoneLocal[KneeIdx] * BoneBody[HipIdx];
+				BoneBody[AnkleIdx] = BoneLocal[AnkleIdx] * BoneBody[KneeIdx];
+				if (LegPenetration() > PenBefore + 0.05)
+				{
+					ApplyLegWithLift(FMath::Max(State.LegLiftDeg[Side], TargetLift));
+				}
+			}
 		}
 	}
 
@@ -3173,7 +3178,7 @@ void FSnorkelerPackContact::EnforceBottomFloorClearance(
 			const float MaxAddK = FMath::Max(0.f, FMath::Max(125.f, BaseKD) - BaseKD);
 			auto TryLift = [&](float Deg)
 			{
-				const FQuat CandHip = (BaseHipQ * FQuat(FVector::RightVector, FMath::DegreesToRadians(FMath::Min(Deg * 0.35f, 20.f)))).GetNormalized();
+				const FQuat CandHip = (BaseHipQ * FQuat(FVector::RightVector, FMath::DegreesToRadians(FMath::Min(Deg * 0.12f, 5.5f)))).GetNormalized();
 				BoneLocal[HipIdx].SetRotation(ClampHipLocalRotation(BaseHipQ, CandHip, Side));
 				BoneBody[HipIdx] = BoneLocal[HipIdx] * BoneBody[PelvisIdx];
 				const float AddK = FMath::Clamp(Deg * 0.90f, 0.f, MaxAddK);
@@ -3224,6 +3229,10 @@ namespace
 		FString MaxWorsePartName;
 		float PeakHipFlexInFirst035s = 0.f;
 		int32 FramesFinAboveWater = 0;
+		float MaxDrawnPelvisVzCmPerSec = 0.f;
+		float MaxOffPelvisVzCmPerSec = 0.f;
+		float MaxCapsuleVzCmPerSec = 0.f;
+		float MaxRisePelvisLiftCm = 0.f;
 	};
 	FDiveSurfaceAccumulator GDiveStats;
 }
@@ -3280,6 +3289,13 @@ void FSnorkelerPackContact::DumpDiveSurfacingMeasurement(const TCHAR* Reason)
 			GDiveStats.MaxWorseBelowFloorCm,
 			GDiveStats.MaxWorsePartName.IsEmpty() ? TEXT("None") : *GDiveStats.MaxWorsePartName);
 	}
+	UE_LOG(LogTemp, Display,
+		TEXT("[RisePelvisSpeed] reason=%s max_drawn_pelvis_vz=%.1f max_off_pelvis_vz=%.1f max_capsule_vz=%.1f max_rise_lift_cm=%.2f"),
+		Reason ? Reason : TEXT("dump"),
+		GDiveStats.MaxDrawnPelvisVzCmPerSec,
+		GDiveStats.MaxOffPelvisVzCmPerSec,
+		GDiveStats.MaxCapsuleVzCmPerSec,
+		GDiveStats.MaxRisePelvisLiftCm);
 }
 
 void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
@@ -3424,11 +3440,30 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		State.SurfaceElapsed = -1.f;
 	}
 
-	// Detect underwater surfacing ascent (look up on the way)
+	// Detect underwater surfacing ascent (look up on the way) and near-floor rise (fin clearance)
 	const bool bAscendingToSurface = (SwimState == ESwimState::Underwater)
 		&& !bDiveActive
 		&& (Vel.Z > 28.f)
 		&& (MC->bAscendHeld || DepthCm < 190.f);
+	const bool bNearFloorRise = (SwimState == ESwimState::Underwater)
+		&& !bDiveActive
+		&& (MC->bAscendHeld || Vel.Z > 1.f)
+		&& (FloorClrCm < 145.f);
+
+	// Probe each base fin tip independently against the floor during near-floor rise;
+	// only correct a fin while it would actually be under the tile, gone by FloorClrCm >= 145 cm.
+	float RiseDeficitL = 0.f;
+	float RiseDeficitR = 0.f;
+	const float RiseHeightFade = bNearFloorRise ? FMath::Clamp((145.f - FloorClrCm) / 30.f, 0.f, 1.f) : 0.f;
+	if (bNearFloorRise && RiseHeightFade > 0.f)
+	{
+		const FVector FinLW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)].TransformPosition(RealFinTipL));
+		const FVector FinRW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].TransformPosition(RealFinTipR));
+		const double FloorZL = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, FinLW, BasinFloorZ, ActorLoc.Z);
+		const double FloorZR = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, FinRW, BasinFloorZ, ActorLoc.Z);
+		RiseDeficitL = static_cast<float>((FloorZL + 1.0) - FinLW.Z);
+		RiseDeficitR = static_cast<float>((FloorZR + 1.0) - FinRW.Z);
+	}
 
 	// Smooth weights
 	const float TargetDiveW = bDiveActive
@@ -3440,15 +3475,26 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 	const float TargetFloatW = bSurfaceFloatActive
 		? FMath::Clamp((1.10f - State.SurfaceElapsed) / 0.45f, 0.f, 1.f)
 		: 0.f;
+	const float TargetRiseWL = (bNearFloorRise && RiseDeficitL > 0.f)
+		? FMath::Clamp(RiseDeficitL / 18.f, 0.f, 1.f) * RiseHeightFade
+		: 0.f;
+	const float TargetRiseWR = (bNearFloorRise && RiseDeficitR > 0.f)
+		? FMath::Clamp(RiseDeficitR / 18.f, 0.f, 1.f) * RiseHeightFade
+		: 0.f;
 
-	State.DiveWeight          = FMath::FInterpTo(State.DiveWeight,          TargetDiveW,   Dt, bDiveActive ? 16.f : 8.f);
-	State.SurfaceAscentWeight = FMath::FInterpTo(State.SurfaceAscentWeight, TargetAscentW, Dt, bAscendingToSurface ? 6.f : 5.f);
-	State.SurfaceFloatWeight  = FMath::FInterpTo(State.SurfaceFloatWeight,  TargetFloatW,  Dt, bSurfaceFloatActive ? 8.f : 5.f);
+	State.DiveWeight          = FMath::FInterpTo(State.DiveWeight,          TargetDiveW,    Dt, bDiveActive ? 16.f : 8.f);
+	State.SurfaceAscentWeight = FMath::FInterpTo(State.SurfaceAscentWeight, TargetAscentW,  Dt, bAscendingToSurface ? 6.f : 5.f);
+	State.SurfaceFloatWeight  = FMath::FInterpTo(State.SurfaceFloatWeight,  TargetFloatW,   Dt, bSurfaceFloatActive ? 8.f : 5.f);
+	// Ease each fin in and out within ~0.2 s (5.0/s)
+	State.RiseFinWeightL      = FMath::FInterpConstantTo(State.RiseFinWeightL, TargetRiseWL, Dt, 5.0f);
+	State.RiseFinWeightR      = FMath::FInterpConstantTo(State.RiseFinWeightR, TargetRiseWR, Dt, 5.0f);
+	State.RiseFinClearWeight  = FMath::Max(State.RiseFinWeightL, State.RiseFinWeightR);
 
 	// Early out when completely inactive and settled to zero (zero cost in normal play!)
-	if (!bDiveActive && !bAscendingToSurface && !bSurfaceFloatActive && State.IsNearlyZero(0.02f))
+	if (!bDiveActive && !bAscendingToSurface && !bSurfaceFloatActive && !bNearFloorRise && State.IsNearlyZero(0.02f))
 	{
-		State.DiveWeight = State.SurfaceAscentWeight = State.SurfaceFloatWeight = 0.f;
+		State.DiveWeight = State.SurfaceAscentWeight = State.SurfaceFloatWeight = State.RiseFinClearWeight = State.RiseFinWeightL = State.RiseFinWeightR = 0.f;
+		State.RiseExtraLiftZCm = 0.f;
 		State.PelvisPitchDeg = State.SpinePitchDeg = State.NeckHeadPitchDeg = 0.f;
 		State.HipFlexDeg = State.KneeFlexDeg = State.AnklePitchDeg = State.StickArmLeadWeight = State.DiveLiftZCm = 0.f;
 		State.PelvisPitchVel = State.SpinePitchVel = State.NeckHeadPitchVel = 0.f;
@@ -3534,7 +3580,7 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		TargetNeckHead   = -32.f * HeadBackW;
 		TargetSpinePitch = -10.f * HeadBackW;
 	}
-	else if (bAscendingToSurface)
+	else if (bAscendingToSurface || bNearFloorRise)
 	{
 		const float W = State.SurfaceAscentWeight;
 		TargetNeckHead   = -30.f * W;
@@ -3611,8 +3657,9 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		BoneLocal[HeadIdx].SetRotation((BoneLocal[HeadIdx].GetRotation() * HQ).GetNormalized());
 	}
 
-	const float LegBlend = FMath::Clamp(State.DiveWeight, 0.f, 1.f) * FMath::Clamp((FloorClrCm - 55.f) / 35.f, 0.f, 1.f);
-	if (LegBlend > 0.01f)
+	const float DiveLegBlend = FMath::Clamp(State.DiveWeight, 0.f, 1.f) * FMath::Clamp((FloorClrCm - 55.f) / 35.f, 0.f, 1.f);
+	const float RiseLegBlend = FMath::Clamp(State.RiseFinClearWeight, 0.f, 1.f);
+	if (DiveLegBlend > 0.01f)
 	{
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
@@ -3622,16 +3669,45 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 
 			const FQuat BaseHipQ = BoneLocal[HipIdx].GetRotation();
 			const FQuat TargetHipQ = FRotator(State.HipFlexDeg, 0.f, 0.f).Quaternion();
-			const FQuat CandHipQ = FQuat::Slerp(BaseHipQ, TargetHipQ, LegBlend).GetNormalized();
+			const FQuat CandHipQ = FQuat::Slerp(BaseHipQ, TargetHipQ, DiveLegBlend).GetNormalized();
 			BoneLocal[HipIdx].SetRotation(ClampHipLocalRotation(BaseHipQ, CandHipQ, Side));
 
 			const FQuat BaseKneeQ = BoneLocal[KneeIdx].GetRotation();
 			const FQuat TargetKneeQ = FRotator(FMath::Clamp(State.KneeFlexDeg, -125.f, 0.f), 0.f, 0.f).Quaternion();
-			BoneLocal[KneeIdx].SetRotation(FQuat::Slerp(BaseKneeQ, TargetKneeQ, LegBlend).GetNormalized());
+			BoneLocal[KneeIdx].SetRotation(FQuat::Slerp(BaseKneeQ, TargetKneeQ, DiveLegBlend).GetNormalized());
 
 			const FQuat BaseAnkQ = BoneLocal[AnkleIdx].GetRotation();
 			const FQuat TargetAnkQ = FRotator(State.AnklePitchDeg, 0.f, 0.f).Quaternion();
-			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, TargetAnkQ, LegBlend).GetNormalized());
+			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, TargetAnkQ, DiveLegBlend).GetNormalized());
+		}
+	}
+	else if (RiseLegBlend > 0.005f)
+	{
+		// Bounded per-fin correction while that fin would be under the tile:
+		// <= 15 deg extra hip, <= 25 deg extra knee, <= 70 deg total knee, gentle ankle point,
+		// preserving the alternating flutter kick and trailing legs.
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const float SideW = (Side == 0) ? State.RiseFinWeightL : State.RiseFinWeightR;
+			if (SideW <= 0.005f) { continue; }
+			const int32 HipIdx   = static_cast<int32>(Side == 0 ? ESnkBodyBone::HipL   : ESnkBodyBone::HipR);
+			const int32 KneeIdx  = static_cast<int32>(Side == 0 ? ESnkBodyBone::KneeL  : ESnkBodyBone::KneeR);
+			const int32 AnkleIdx = static_cast<int32>(Side == 0 ? ESnkBodyBone::AnkleL : ESnkBodyBone::AnkleR);
+
+			const FQuat BaseHipQ = BoneLocal[HipIdx].GetRotation();
+			const FQuat HipLiftQ(FVector::RightVector, FMath::DegreesToRadians(15.f * SideW));
+			const FQuat CandHipQ = (BaseHipQ * HipLiftQ).GetNormalized();
+			BoneLocal[HipIdx].SetRotation(ClampHipLocalRotation(BaseHipQ, CandHipQ, Side));
+
+			const FQuat BaseKneeQ = BoneLocal[KneeIdx].GetRotation();
+			const float BaseKD = MeasureKneeFlexDeg(BaseKneeQ);
+			const float SafeAddKnee = FMath::Clamp(25.f * SideW, 0.f, FMath::Max(0.f, 70.f - BaseKD));
+			const FQuat KneeLiftQ(FVector::RightVector, FMath::DegreesToRadians(SafeAddKnee));
+			BoneLocal[KneeIdx].SetRotation((BaseKneeQ * KneeLiftQ).GetNormalized());
+
+			const FQuat BaseAnkQ = BoneLocal[AnkleIdx].GetRotation();
+			const FQuat PointAnkQ = FRotator(-64.f, 0.f, 0.f).Quaternion();
+			BoneLocal[AnkleIdx].SetRotation(FQuat::Slerp(BaseAnkQ, PointAnkQ, SideW * 0.45f).GetNormalized());
 		}
 	}
 
@@ -3659,6 +3735,51 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 	for (int32 b = 1; b < NumBones; ++b)
 	{
 		BoneBody[b] = BoneLocal[b] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(b)];
+	}
+
+	// Visual-only floor safety for fin tips on initial rise frames: smooth pelvis lift if leg bend alone
+	// hasn't finished clearing the tile on the first frames of pitching head-up; decays smoothly to 0.
+	float TargetExtraLift = 0.f;
+	if (bNearFloorRise)
+	{
+		const FVector PostFinLW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)].TransformPosition(RealFinTipL));
+		const FVector PostFinRW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].TransformPosition(RealFinTipR));
+		const FVector PostLowFin = (PostFinLW.Z <= PostFinRW.Z) ? PostFinLW : PostFinRW;
+		const double PostFloorZ = ProbeStaticFloorZ(Swimmer->GetWorld(), Swimmer, PostLowFin, BasinFloorZ, ActorLoc.Z);
+		const float RemDeficit = static_cast<float>((PostFloorZ + 2.0) - PostLowFin.Z);
+		if (RemDeficit > 0.f)
+		{
+			TargetExtraLift = FMath::Clamp(RemDeficit, 0.f, 12.f) * RiseHeightFade;
+		}
+	}
+	float RiseLiftStep = 0.f, RiseLiftSpd = 0.f;
+	State.RiseExtraLiftZCm = SmoothScalarAccCapped(State.RiseExtraLiftZCm, State.RiseExtraLiftZVel, TargetExtraLift,
+		Dt, 9.f, 5.f, 36.f, 140.f, RiseLiftStep, RiseLiftSpd);
+	if (State.RiseExtraLiftZCm > 0.05f)
+	{
+		const FVector ExtraBodyLift = BodyWorld.InverseTransformVectorNoScale(FVector(0.0, 0.0, State.RiseExtraLiftZCm));
+		BoneLocal[PelvisIdx].AddToTranslation(ExtraBodyLift);
+		for (int32 b = 1; b < NumBones; ++b)
+		{
+			BoneBody[b] = BoneLocal[b] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(b)];
+		}
+	}
+	if (bLog && Dt > 1e-4f)
+	{
+		const float DrawnPelvisZ = static_cast<float>(BodyWorld.TransformPosition(BoneBody[PelvisIdx].GetLocation()).Z);
+		const float OffPelvisZ   = static_cast<float>(BodyWorld.TransformPosition(PreDiveBody[PelvisIdx].GetLocation()).Z);
+		const float CapsuleZ     = static_cast<float>(ActorLoc.Z);
+		if (State.bPrevPelvisZValid && (bNearFloorRise || bAscendingToSurface))
+		{
+			GDiveStats.MaxDrawnPelvisVzCmPerSec = FMath::Max(GDiveStats.MaxDrawnPelvisVzCmPerSec, (DrawnPelvisZ - State.PrevDrawnPelvisZ) / Dt);
+			GDiveStats.MaxOffPelvisVzCmPerSec   = FMath::Max(GDiveStats.MaxOffPelvisVzCmPerSec,   (OffPelvisZ   - State.PrevOffPelvisZ)   / Dt);
+			GDiveStats.MaxCapsuleVzCmPerSec     = FMath::Max(GDiveStats.MaxCapsuleVzCmPerSec,     (CapsuleZ     - State.PrevCapsuleZ)     / Dt);
+			GDiveStats.MaxRisePelvisLiftCm      = FMath::Max(GDiveStats.MaxRisePelvisLiftCm,      State.RiseExtraLiftZCm);
+		}
+		State.PrevDrawnPelvisZ  = DrawnPelvisZ;
+		State.PrevOffPelvisZ    = OffPelvisZ;
+		State.PrevCapsuleZ      = CapsuleZ;
+		State.bPrevPelvisZValid = true;
 	}
 
 	// Telemetry (zero cost when DiveSurfacingLog == 0)
@@ -3738,6 +3859,475 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 		if (bDiveActive && (FinLW.Z > WaterZ + 2.0 || FinRW.Z > WaterZ + 2.0))
 		{
 			++GDiveStats.FramesFinAboveWater;
+		}
+	}
+}
+
+// ===========================================================================
+// Job 4: Per-frame drawn joint-step telemetry (snorkeler.PoseStepLog)
+// ===========================================================================
+namespace
+{
+	static TAutoConsoleVariable<int32> CVarSnorkelerPoseStepLog(
+		TEXT("snorkeler.PoseStepLog"),
+		0,
+		TEXT("0 = off (zero cost in normal play), 1 = measure per-frame angular steps of drawn pelvis/spine/hips/knees."),
+		ECVF_Default);
+
+	static FAutoConsoleCommand CmdPoseStepDump(
+		TEXT("snorkeler.PoseStepDump"),
+		TEXT("Dump accumulated per-frame drawn joint step summary and top-10 causes."),
+		FConsoleCommandDelegate::CreateStatic([]() { FSnorkelerPackContact::DumpPoseStepMeasurement(TEXT("cmd")); }));
+
+	static FAutoConsoleCommand CmdPoseStepReset(
+		TEXT("snorkeler.PoseStepReset"),
+		TEXT("Reset accumulated per-frame drawn joint step counters."),
+		FConsoleCommandDelegate::CreateStatic([]() { FSnorkelerPackContact::ResetPoseStepMeasurement(); }));
+
+	struct FPoseStepTopEntry
+	{
+		float StepDeg = 0.f;
+		FString Swimmer;
+		FString Joint;
+		int64 Frame = 0;
+		float BaseStep = 0.f;
+		float DiveStep = 0.f;
+		float BottomStep = 0.f;
+		float PackStep = 0.f;
+		float ClampStep = 0.f;
+		float DiveW = 0.f;
+		float BottomW = 0.f;
+		bool bPack = false;
+		float RollDeg = 0.f;
+		float ActorZ = 0.f;
+		float VelZ = 0.f;
+		uint8 SwimState = 0;
+		bool bSnapped = false;
+		float Dt = 0.f;
+		float RateDps = 0.f;
+		int32 Tier = 0;
+		uint8 CutFlags = 0;
+	};
+
+	struct FPrevSwimmerPoseStep
+	{
+		TWeakObjectPtr<const ASnorkelerCharacter> Swimmer;
+		FVector PrevLoc = FVector::ZeroVector;
+		FQuat PrevBase[6];
+		FQuat PrevDive[6];
+		FQuat PrevBottom[6];
+		FQuat PrevPack[6];
+		FQuat PrevFinal[6];
+		float PrevDiveStep = 0.f;
+		bool bValid = false;
+	};
+
+	struct FPoseStepAccumulator
+	{
+		TArray<FPrevSwimmerPoseStep> Swimmers;
+		int64 OrdFrames = 0;
+		int64 DiveFrames = 0;
+		// 0=Pelvis, 1=Spine, 2=HipL, 3=HipR, 4=KneeL, 5=KneeR
+		float OrdMaxDeg[6] = { 0, 0, 0, 0, 0, 0 };
+		float DiveMaxDeg[6] = { 0, 0, 0, 0, 0, 0 };
+		int64 OrdPelvisOver3 = 0;
+		int64 OrdHipOver3 = 0;
+		int64 OrdAnyHipPelvisOver3 = 0;
+		float DiscMaxPelvisDeg = 0.f;
+		float DiscMaxHipDeg = 0.f;
+		float RawOffMaxHipDeg = 0.f;
+		int64 DiscOver3 = 0;
+		float JumpMaxPelvisDeg30 = 0.f;
+		float JumpMaxPelvisDps = 0.f;
+		float JumpMaxHipOffDeg30 = 0.f;
+		float JumpMaxHipOffDps = 0.f;
+		int64 HealthyBankFrames = 0;
+		int64 PelvisJumpsOver175Dps = 0;
+		int64 HipOffJumpsOver90Dps = 0;
+		float DiveMaxAccelDeg = 0.f;
+		TArray<FPoseStepTopEntry> TopOrd;
+	};
+
+	FPoseStepAccumulator GPoseStep;
+
+	static float QuatDeltaDeg(const FQuat& A, const FQuat& B)
+	{
+		return FMath::RadiansToDegrees(static_cast<float>(A.AngularDistance(B)));
+	}
+}
+
+bool FSnorkelerPackContact::IsPoseStepLogEnabled()
+{
+	return CVarSnorkelerPoseStepLog.GetValueOnGameThread() != 0;
+}
+
+void FSnorkelerPackContact::ResetPoseStepMeasurement()
+{
+	GPoseStep = FPoseStepAccumulator();
+}
+
+void FSnorkelerPackContact::DumpPoseStepMeasurement(const TCHAR* Reason)
+{
+	const float MaxOrdHip = FMath::Max(GPoseStep.OrdMaxDeg[2], GPoseStep.OrdMaxDeg[3]);
+	const float MaxOrdKnee = FMath::Max(GPoseStep.OrdMaxDeg[4], GPoseStep.OrdMaxDeg[5]);
+	const float MaxDiveHip = FMath::Max(GPoseStep.DiveMaxDeg[2], GPoseStep.DiveMaxDeg[3]);
+	const float MaxDiveKnee = FMath::Max(GPoseStep.DiveMaxDeg[4], GPoseStep.DiveMaxDeg[5]);
+	UE_LOG(LogTemp, Display,
+		TEXT("[PoseStepSummary] reason=%s ord_frames=%lld max_pelvis=%.2f max_spine=%.2f max_hip=%.2f max_knee=%.2f pelvis_over_3=%lld hip_over_3=%lld hip_or_pelvis_over_3=%lld | disc_max_pelvis=%.2f disc_max_hip=%.2f raw_hip_off_max=%.2f disc_over_3=%lld | healthy_bank=%lld pelvis_jumps_gt175dps=%lld max_pelvis_dps=%.1f (deg30=%.2f) hip_off_jumps_gt90dps=%lld max_hip_off_dps=%.1f (deg30=%.2f) | dive_frames=%lld dive_max_pelvis=%.2f dive_max_spine=%.2f dive_max_hip=%.2f dive_max_knee=%.2f dive_max_step_delta=%.2f"),
+		Reason ? Reason : TEXT("dump"),
+		GPoseStep.OrdFrames,
+		GPoseStep.OrdMaxDeg[0], GPoseStep.OrdMaxDeg[1], MaxOrdHip, MaxOrdKnee,
+		GPoseStep.OrdPelvisOver3, GPoseStep.OrdHipOver3, GPoseStep.OrdAnyHipPelvisOver3,
+		GPoseStep.DiscMaxPelvisDeg, GPoseStep.DiscMaxHipDeg, GPoseStep.RawOffMaxHipDeg, GPoseStep.DiscOver3,
+		GPoseStep.HealthyBankFrames, GPoseStep.PelvisJumpsOver175Dps, GPoseStep.JumpMaxPelvisDps, GPoseStep.JumpMaxPelvisDeg30,
+		GPoseStep.HipOffJumpsOver90Dps, GPoseStep.JumpMaxHipOffDps, GPoseStep.JumpMaxHipOffDeg30,
+		GPoseStep.DiveFrames,
+		GPoseStep.DiveMaxDeg[0], GPoseStep.DiveMaxDeg[1], MaxDiveHip, MaxDiveKnee, GPoseStep.DiveMaxAccelDeg);
+
+	GPoseStep.TopOrd.Sort([](const FPoseStepTopEntry& A, const FPoseStepTopEntry& B) { return A.RateDps > B.RateDps; });
+	const int32 Show = FMath::Min(15, GPoseStep.TopOrd.Num());
+	for (int32 i = 0; i < Show; ++i)
+	{
+		const FPoseStepTopEntry& E = GPoseStep.TopOrd[i];
+		UE_LOG(LogTemp, Display,
+			TEXT("[PoseStepTop] rank=%d rate=%.1fdps step=%.2f dt=%.4f tier=%d cut=%u joint=%s swimmer=%s frame=%lld base=%.2f after_dive=%.2f after_bp=%.2f after_pack=%.2f clamp_delta=%.2f | dive_w=%.2f bp_w=%.2f pack=%d roll=%.1f z=%.1f vz=%.1f st=%u snap=%d"),
+			i + 1, E.RateDps, E.StepDeg, E.Dt, E.Tier, E.CutFlags, *E.Joint, *E.Swimmer, E.Frame,
+			E.BaseStep, E.DiveStep, E.BottomStep, E.PackStep, E.ClampStep,
+			E.DiveW, E.BottomW, E.bPack ? 1 : 0, E.RollDeg, E.ActorZ, E.VelZ, E.SwimState, E.bSnapped ? 1 : 0);
+	}
+}
+
+void FSnorkelerPackContact::RecordPoseStepMeasurement(
+	const ASnorkelerCharacter* Swimmer,
+	const FTransform (&BaseAnimLocal)[NumBones],
+	const FTransform (&AfterDiveLocal)[NumBones],
+	const FTransform (&AfterBottomLocal)[NumBones],
+	const FTransform (&AfterPackLocal)[NumBones],
+	const FTransform (&FinalLocal)[NumBones],
+	float DiveWeight,
+	float DiveElapsed,
+	float BottomWeight,
+	bool bPackActive,
+	float EffectiveRoll,
+	float PoseDt,
+	int32 DetailTier,
+	uint8 CutFlags)
+{
+	if (!Swimmer) { return; }
+	static constexpr ESnkBodyBone Tracked[6] = {
+		ESnkBodyBone::Pelvis, ESnkBodyBone::Spine,
+		ESnkBodyBone::HipL,   ESnkBodyBone::HipR,
+		ESnkBodyBone::KneeL,  ESnkBodyBone::KneeR
+	};
+	static const TCHAR* Names[6] = {
+		TEXT("Pelvis"), TEXT("Spine"), TEXT("HipL"), TEXT("HipR"), TEXT("KneeL"), TEXT("KneeR")
+	};
+
+	FPrevSwimmerPoseStep* Slot = nullptr;
+	for (FPrevSwimmerPoseStep& Entry : GPoseStep.Swimmers)
+	{
+		if (Entry.Swimmer.Get() == Swimmer) { Slot = &Entry; break; }
+	}
+	if (!Slot)
+	{
+		Slot = &GPoseStep.Swimmers.AddDefaulted_GetRef();
+		Slot->Swimmer = Swimmer;
+	}
+
+	const FVector Loc = Swimmer->GetActorLocation();
+	const bool bTeleported = !Slot->bValid || (FVector::DistSquared(Loc, Slot->PrevLoc) > 250.0 * 250.0);
+	const USnorkelerMovementComponent* MC = Swimmer->GetSnorkelerMovement();
+	const uint8 SwimSt = MC ? static_cast<uint8>(MC->GetSwimState()) : 0;
+	const bool bSnapped = MC ? MC->bSnappedToBottom : false;
+
+	if (!bTeleported && SwimSt != static_cast<uint8>(ESwimState::None))
+	{
+		const bool bIsDive = (DiveElapsed >= 0.f) || (DiveWeight > 0.02f);
+		float FinalSteps[6];
+		for (int32 j = 0; j < 6; ++j)
+		{
+			const int32 bi = static_cast<int32>(Tracked[j]);
+			FinalSteps[j] = QuatDeltaDeg(Slot->PrevFinal[j], FinalLocal[bi].GetRotation());
+		}
+
+		if (bIsDive)
+		{
+			++GPoseStep.DiveFrames;
+			for (int32 j = 0; j < 6; ++j)
+			{
+				GPoseStep.DiveMaxDeg[j] = FMath::Max(GPoseStep.DiveMaxDeg[j], FinalSteps[j]);
+			}
+			const float CurMax = FMath::Max(FinalSteps[0], FMath::Max(FinalSteps[2], FinalSteps[3]));
+			GPoseStep.DiveMaxAccelDeg = FMath::Max(GPoseStep.DiveMaxAccelDeg, FMath::Abs(CurMax - Slot->PrevDiveStep));
+			Slot->PrevDiveStep = CurMax;
+		}
+		else
+		{
+			Slot->PrevDiveStep = 0.f;
+			++GPoseStep.OrdFrames;
+			for (int32 j = 0; j < 6; ++j)
+			{
+				GPoseStep.OrdMaxDeg[j] = FMath::Max(GPoseStep.OrdMaxDeg[j], FinalSteps[j]);
+			}
+			const bool bPelvisOver = FinalSteps[0] > 3.0f;
+			const bool bHipOver = (FinalSteps[2] > 3.0f) || (FinalSteps[3] > 3.0f);
+			if (bPelvisOver) { ++GPoseStep.OrdPelvisOver3; }
+			if (bHipOver) { ++GPoseStep.OrdHipOver3; }
+			if (bPelvisOver || bHipOver) { ++GPoseStep.OrdAnyHipPelvisOver3; }
+
+			// Discontinuity step beyond the base kick's own rate:
+			// Pelvis has no kick (full step); hips measure the change in layer offset (Base^-1 * Final).
+			float DiscSteps[4];
+			DiscSteps[0] = FinalSteps[0];
+			DiscSteps[1] = FinalSteps[1];
+			for (int32 j = 2; j <= 3; ++j)
+			{
+				const int32 bi = static_cast<int32>(Tracked[j]);
+				const FQuat PrevOff = (Slot->PrevBase[j].Inverse() * Slot->PrevFinal[j]).GetNormalized();
+				const FQuat CurOff  = (BaseAnimLocal[bi].GetRotation().Inverse() * FinalLocal[bi].GetRotation()).GetNormalized();
+				const float RawOff = QuatDeltaDeg(PrevOff, CurOff);
+				GPoseStep.RawOffMaxHipDeg = FMath::Max(GPoseStep.RawOffMaxHipDeg, RawOff);
+				DiscSteps[j] = FMath::Min(RawOff, FinalSteps[j]);
+			}
+			const float SafeDt = FMath::Max(PoseDt, 1.f / 240.f);
+			const float PelvisDps = DiscSteps[0] / SafeDt;
+			const float HipOffMax = FMath::Max(DiscSteps[2], DiscSteps[3]);
+			const float HipOffDps = HipOffMax / SafeDt;
+			GPoseStep.DiscMaxPelvisDeg = FMath::Max(GPoseStep.DiscMaxPelvisDeg, DiscSteps[0]);
+			GPoseStep.DiscMaxHipDeg    = FMath::Max(GPoseStep.DiscMaxHipDeg, HipOffMax);
+			if (DiscSteps[0] > 3.0f || DiscSteps[2] > 3.0f || DiscSteps[3] > 3.0f) { ++GPoseStep.DiscOver3; }
+			GPoseStep.JumpMaxPelvisDps   = FMath::Max(GPoseStep.JumpMaxPelvisDps, PelvisDps);
+			GPoseStep.JumpMaxPelvisDeg30 = FMath::Max(GPoseStep.JumpMaxPelvisDeg30, PelvisDps / 30.f);
+			GPoseStep.JumpMaxHipOffDps   = FMath::Max(GPoseStep.JumpMaxHipOffDps, HipOffDps);
+			GPoseStep.JumpMaxHipOffDeg30 = FMath::Max(GPoseStep.JumpMaxHipOffDeg30, HipOffDps / 30.f);
+			if (PelvisDps > 175.0f) { ++GPoseStep.PelvisJumpsOver175Dps; }
+			else if (PelvisDps > 90.0f) { ++GPoseStep.HealthyBankFrames; }
+			if (HipOffDps > 90.0f) { ++GPoseStep.HipOffJumpsOver90Dps; }
+
+			// Record worst rate (deg/s) on this frame into TopOrd (keep top 30)
+			int32 BestJ = 0;
+			if (DiscSteps[2] > DiscSteps[BestJ]) { BestJ = 2; }
+			if (DiscSteps[3] > DiscSteps[BestJ]) { BestJ = 3; }
+			const float BestRate = DiscSteps[BestJ] / SafeDt;
+			if (BestRate > 90.0f)
+			{
+				const int32 bi = static_cast<int32>(Tracked[BestJ]);
+				FPoseStepTopEntry E;
+				E.StepDeg = DiscSteps[BestJ];
+				E.Dt = SafeDt;
+				E.RateDps = BestRate;
+				E.Tier = DetailTier;
+				E.CutFlags = CutFlags;
+				E.Swimmer = Swimmer->GetName();
+				E.Joint = Names[BestJ];
+				E.Frame = static_cast<int64>(GFrameCounter);
+				E.BaseStep   = QuatDeltaDeg(Slot->PrevBase[BestJ],   BaseAnimLocal[bi].GetRotation());
+				E.DiveStep   = QuatDeltaDeg(Slot->PrevDive[BestJ],   AfterDiveLocal[bi].GetRotation());
+				E.BottomStep = QuatDeltaDeg(Slot->PrevBottom[BestJ], AfterBottomLocal[bi].GetRotation());
+				E.PackStep   = QuatDeltaDeg(Slot->PrevPack[BestJ],   AfterPackLocal[bi].GetRotation());
+				E.ClampStep  = QuatDeltaDeg(AfterPackLocal[bi].GetRotation(), FinalLocal[bi].GetRotation());
+				E.DiveW = DiveWeight;
+				E.BottomW = BottomWeight;
+				E.bPack = bPackActive;
+				E.RollDeg = EffectiveRoll;
+				E.ActorZ = static_cast<float>(Loc.Z);
+				E.VelZ = static_cast<float>(Swimmer->GetVelocity().Z);
+				E.SwimState = SwimSt;
+				E.bSnapped = bSnapped;
+				if (GPoseStep.TopOrd.Num() < 30)
+				{
+					GPoseStep.TopOrd.Add(MoveTemp(E));
+				}
+				else
+				{
+					int32 MinIdx = 0;
+					for (int32 k = 1; k < GPoseStep.TopOrd.Num(); ++k)
+					{
+						if (GPoseStep.TopOrd[k].RateDps < GPoseStep.TopOrd[MinIdx].RateDps) { MinIdx = k; }
+					}
+					if (E.RateDps > GPoseStep.TopOrd[MinIdx].RateDps) { GPoseStep.TopOrd[MinIdx] = MoveTemp(E); }
+				}
+			}
+		}
+	}
+
+	Slot->PrevLoc = Loc;
+	for (int32 j = 0; j < 6; ++j)
+	{
+		const int32 bi = static_cast<int32>(Tracked[j]);
+		Slot->PrevBase[j]   = BaseAnimLocal[bi].GetRotation();
+		Slot->PrevDive[j]   = AfterDiveLocal[bi].GetRotation();
+		Slot->PrevBottom[j] = AfterBottomLocal[bi].GetRotation();
+		Slot->PrevPack[j]   = AfterPackLocal[bi].GetRotation();
+		Slot->PrevFinal[j]  = FinalLocal[bi].GetRotation();
+	}
+	Slot->bValid = true;
+}
+
+void FSnorkelerPackContact::ApplyDrawnPoseStepLimiter(
+	const ASnorkelerCharacter* Swimmer,
+	const FTransform (&BaseAnimLocal)[NumBones],
+	const FTransform (&UnrolledBody)[NumBones],
+	FTransform (&BoneLocal)[NumBones],
+	FTransform (&BoneBody)[NumBones],
+	FSnkPoseStepState& State,
+	bool bIsDive,
+	float PoseDt)
+{
+	if (!Swimmer || PoseDt <= 1e-4f) { return; }
+	const USnorkelerMovementComponent* MC = Swimmer->GetSnorkelerMovement();
+	if (!MC || MC->GetSwimState() == ESwimState::None)
+	{
+		State.bValid = false;
+		return;
+	}
+
+	static constexpr ESnkBodyBone Tracked[6] = {
+		ESnkBodyBone::Pelvis, ESnkBodyBone::Spine,
+		ESnkBodyBone::HipL,   ESnkBodyBone::HipR,
+		ESnkBodyBone::KneeL,  ESnkBodyBone::KneeR
+	};
+
+	const FVector Loc = Swimmer->GetActorLocation();
+	if (!State.bValid || FVector::DistSquared(Loc, State.PrevActorLoc) > 250.0 * 250.0)
+	{
+		State.PrevActorLoc = Loc;
+		for (int32 j = 0; j < 6; ++j)
+		{
+			const int32 bi = static_cast<int32>(Tracked[j]);
+			State.PrevRot[j] = BoneLocal[bi].GetRotation();
+			State.PrevOffset[j] = (BaseAnimLocal[bi].GetRotation().Inverse() * BoneLocal[bi].GetRotation()).GetNormalized();
+		}
+		State.PrevDiveRateDegPerSec = 0.f;
+		State.bValid = true;
+		return;
+	}
+
+	// Pure frame-rate-independent angular rates (deg/s * PoseDt, NO per-frame cap):
+	// - Hips & knees: smooth ONLY the non-kick layer offset (BaseAnimLocal^-1 * FinalLocal) so ordinary
+	//   flutter kick, walk and turn pass through with 0% amplitude loss and 0 frames of lag at 30/60/120 fps.
+	// - Pelvis & spine: carry no kick oscillation, so smoothing their drawn rotation removes both layer
+	//   handovers and base turn-bank/floor-cut snaps.
+	// - Dive: allows up to 295 deg/s with smooth acceleration.
+	const float OrdTorsoRate = 85.f;
+	const float OrdHipOffRate = 85.f;
+	const float OrdKneeOffRate = 240.f;
+	const float DiveRateCap = bIsDive ? FMath::Min(295.f, State.PrevDiveRateDegPerSec + 2400.f * PoseDt) : OrdTorsoRate;
+
+	const FQuat PrePelvisQ = BoneLocal[static_cast<int32>(Tracked[0])].GetRotation();
+	const FQuat PreSpineQ  = BoneLocal[static_cast<int32>(Tracked[1])].GetRotation();
+
+	bool bAnyChanged = false;
+	bool bTorsoChanged = false;
+	float CurDiveRate = 0.f;
+
+	// Smooth ONLY the layer offset (BaseAnimLocal^-1 * FinalLocal) for Pelvis & Spine as well,
+	// so base turn bank (up to 175 deg/s) and signal poses pass through untouched.
+	for (int32 j = 0; j < 2; ++j)
+	{
+		const int32 bi = static_cast<int32>(Tracked[j]);
+		const FQuat BaseQ = BaseAnimLocal[bi].GetRotation();
+		const FQuat CurOff = (BaseQ.Inverse() * BoneLocal[bi].GetRotation()).GetNormalized();
+		const float DeltaDeg = QuatDeltaDeg(State.PrevOffset[j], CurOff);
+		const float MaxDeg = (bIsDive ? DiveRateCap : OrdTorsoRate) * PoseDt;
+		float AppliedDeg = DeltaDeg;
+		FQuat FinalOff = CurOff;
+		if (DeltaDeg > MaxDeg && DeltaDeg > 1e-3f)
+		{
+			const float Alpha = FMath::Clamp(MaxDeg / DeltaDeg, 0.f, 1.f);
+			FinalOff = FQuat::Slerp(State.PrevOffset[j], CurOff, Alpha).GetNormalized();
+			BoneLocal[bi].SetRotation((BaseQ * FinalOff).GetNormalized());
+			AppliedDeg = MaxDeg;
+			bAnyChanged = true;
+			bTorsoChanged = true;
+		}
+		// Safety cap on final drawn Pelvis/Spine at 175 deg/s (= TurnRollSpeed) so healthy turn
+		// banks pass untouched while single-frame reach/head-kit/floor scale drops cannot jump.
+		if (!bIsDive)
+		{
+			const FQuat CurRot = BoneLocal[bi].GetRotation();
+			const float AbsDelta = QuatDeltaDeg(State.PrevRot[j], CurRot);
+			const float AbsMax = 174.9f * PoseDt;
+			if (AbsDelta > AbsMax && AbsDelta > 1e-3f)
+			{
+				const float Alpha = FMath::Clamp(AbsMax / AbsDelta, 0.f, 1.f);
+				const FQuat ClampedRot = FQuat::Slerp(State.PrevRot[j], CurRot, Alpha).GetNormalized();
+				BoneLocal[bi].SetRotation(ClampedRot);
+				FinalOff = (BaseQ.Inverse() * ClampedRot).GetNormalized();
+				bAnyChanged = true;
+				bTorsoChanged = true;
+			}
+		}
+		if (bIsDive && j == 0) { CurDiveRate = FMath::Max(CurDiveRate, AppliedDeg / PoseDt); }
+		State.PrevRot[j] = BoneLocal[bi].GetRotation();
+		State.PrevOffset[j] = FinalOff;
+	}
+
+	for (int32 j = 2; j < 6; ++j)
+	{
+		const int32 bi = static_cast<int32>(Tracked[j]);
+		const FQuat BaseQ = BaseAnimLocal[bi].GetRotation();
+		const FQuat CurRot = BoneLocal[bi].GetRotation();
+		const FQuat CurOff = (BaseQ.Inverse() * CurRot).GetNormalized();
+		const float DeltaDeg = QuatDeltaDeg(State.PrevOffset[j], CurOff);
+		const float ActualStepDeg = QuatDeltaDeg(State.PrevRot[j], CurRot);
+		const float Rate = bIsDive ? DiveRateCap : (j < 4 ? OrdHipOffRate : OrdKneeOffRate);
+		const float MaxDeg = Rate * PoseDt;
+		float AppliedDeg = DeltaDeg;
+		FQuat FinalOff = CurOff;
+		if (DeltaDeg > MaxDeg && ActualStepDeg > MaxDeg && DeltaDeg > 1e-3f)
+		{
+			const float Alpha = FMath::Clamp(MaxDeg / DeltaDeg, 0.f, 1.f);
+			FinalOff = FQuat::Slerp(State.PrevOffset[j], CurOff, Alpha).GetNormalized();
+			BoneLocal[bi].SetRotation((BaseQ * FinalOff).GetNormalized());
+			AppliedDeg = MaxDeg;
+			bAnyChanged = true;
+		}
+		if (bIsDive && (j == 2 || j == 3)) { CurDiveRate = FMath::Max(CurDiveRate, AppliedDeg / PoseDt); }
+		State.PrevRot[j] = BoneLocal[bi].GetRotation();
+		State.PrevOffset[j] = FinalOff;
+	}
+
+	State.PrevDiveRateDegPerSec = bIsDive ? CurDiveRate : 0.f;
+	State.PrevActorLoc = Loc;
+
+	if (bAnyChanged)
+	{
+		BoneBody[0] = FTransform::Identity;
+		for (int32 b = 1; b < NumBones; ++b)
+		{
+			BoneBody[b] = BoneLocal[b] * BoneBody[FSnorkelerBodyMeshBuilder::GetParent(b)];
+		}
+
+		// Preserve 0.0 cm StickHand gameplay lock when non-dive Pelvis/Spine offset is smoothed
+		// (during a dive, StickVisualRoot tracks drawn BoneBody[StickHand] while DiveSurfaceState is active),
+		// and enforce the <= 44.8 deg wrist limit in both dive and non-dive frames.
+		if (bTorsoChanged && !Swimmer->bReferee)
+		{
+			const bool bLeftStick = Swimmer->IsLeftHanded();
+			const int32 ShIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR);
+			const int32 ElIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::ElbowL    : ESnkBodyBone::ElbowR);
+			const int32 HaIdx = static_cast<int32>(bLeftStick ? ESnkBodyBone::HandL     : ESnkBodyBone::HandR);
+			if (!bIsDive)
+			{
+				const double L1 = FVector::Distance(UnrolledBody[ElIdx].GetLocation(), UnrolledBody[ShIdx].GetLocation());
+				const double L2 = FVector::Distance(UnrolledBody[HaIdx].GetLocation(), UnrolledBody[ElIdx].GetLocation());
+				const double BaseTwistRad = ExtractZTwistRadians(BaseAnimLocal[HaIdx].GetRotation());
+				SolveTwoBoneArmIK(ShIdx, ElIdx, HaIdx, UnrolledBody[HaIdx], BaseTwistRad, L1, L2, 0.f, 44.8f, BoneLocal, BoneBody);
+			}
+			float PostW = 0.f, PostE = 0.f;
+			MeasureArmBends(BoneBody, ShIdx, ElIdx, HaIdx, PostW, PostE);
+			if (PostW > 44.8f)
+			{
+				const FQuat HaQ = BoneLocal[HaIdx].GetRotation();
+				const double Ang = HaQ.AngularDistance(FQuat::Identity);
+				if (Ang > 1e-4)
+				{
+					const float Keep = FMath::Clamp(static_cast<float>(FMath::DegreesToRadians(44.5) / Ang), 0.f, 1.f);
+					BoneLocal[HaIdx].SetRotation(FQuat::Slerp(FQuat::Identity, HaQ, Keep).GetNormalized());
+					BoneBody[HaIdx] = BoneLocal[HaIdx] * BoneBody[ElIdx];
+				}
+			}
 		}
 	}
 }
