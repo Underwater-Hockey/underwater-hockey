@@ -42,6 +42,8 @@ class USkyLightComponent;
 class UExponentialHeightFogComponent;
 class USceneComponent;
 
+namespace SnorkelerVenueAmbience { struct FBedRender; }
+
 /** The surroundings of the pool. Order is the order of the tiles on the settings page. */
 UENUM(BlueprintType)
 enum class EUwhVenue : uint8
@@ -211,7 +213,19 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorBannerColorA = FLinearColor(0.70f, 0.08f, 0.08f);
 	UPROPERTY(EditAnywhere, Category = "Venue|Indoor") FLinearColor IndoorBannerColorB = FLinearColor(0.04f, 0.18f, 0.50f);
 
+	// ---- sound (docs/audio.md "Venue ambience") ------------------------------------------------
+	/** Indoors and at the beach, replace the level's wind-and-birds surface bed with one that fits. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Sound") bool bVenueAmbience = true;
+	/** Linear gain on each bed. Both are rendered at the level bed's own loudness, so 1 matches it. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Sound", meta = (ClampMin = "0.0", ClampMax = "2.0")) float IndoorAmbienceVolume = 1.f;
+	UPROPERTY(EditAnywhere, Category = "Venue|Sound", meta = (ClampMin = "0.0", ClampMax = "2.0")) float BeachAmbienceVolume = 1.f;
+
 protected:
+	/** Puts the current venue's bed on the player's surface-ambience voice if it is not there yet.
+	    Runs on a slow timer as well as on every switch, because the venue can be applied before the
+	    player's swimmer exists and the swimmer starts the level's bed itself. */
+	void RefreshAmbience();
+
 	/** Finds the level's sun, sky light, fog, clouds, grass and water once and remembers their values. */
 	void CaptureWorld();
 	/** Sun, sky light, fog, clouds, grass and the water material for NewVenue (OUTDOOR = the snapshot). */
@@ -279,6 +293,17 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> BuiltMaterials;
 	/** The water plane's venue MID (created on the first non-outdoor switch). */
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> WaterMID;
+
+	/** The beds, rendered the first time their venue is chosen; null in a process with no audio. */
+	UPROPERTY(Transient) TObjectPtr<class USoundBase> IndoorBed;
+	UPROPERTY(Transient) TObjectPtr<class USoundBase> BeachBed;
+	/** Their background renders: started on the first visit, polled by RefreshAmbience, kept afterwards
+	    because the playing sound reads its loop from them. */
+	TSharedPtr<SnorkelerVenueAmbience::FBedRender, ESPMode::ThreadSafe> IndoorBedRender;
+	TSharedPtr<SnorkelerVenueAmbience::FBedRender, ESPMode::ThreadSafe> BeachBedRender;
+	/** What the swimmer was playing before the first swap: the level's own bed, restored for OUTDOOR. */
+	UPROPERTY(Transient) TObjectPtr<class USoundBase> LevelSurfaceBed;
+	FTimerHandle AmbienceTimer;
 
 	FSnorkelerVenueWorldSnapshot Snapshot;
 	EUwhVenue CurrentVenue = EUwhVenue::Outdoor;
