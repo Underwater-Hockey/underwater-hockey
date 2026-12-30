@@ -431,6 +431,7 @@ void ASnorkelerWaterVfx::Tick(float DeltaSeconds)
 		{
 			TrimPoolsToLimit(0, 0);
 		}
+		Tracks.Reset();
 		return;
 	}
 
