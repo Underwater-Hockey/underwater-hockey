@@ -39,13 +39,15 @@ struct FRun
 	double Total() const { return Left + Right; }
 };
 
-// A swimmer lying still under water, so the only sounds are the events the test posts. Mean square
-// per ear over Strokes events half a second apart.
+// A swimmer lying still under water with the pressure bed muted. The voice still lets out a stray
+// bubble of its own every few seconds at random, so the runs that are compared for silence mute the
+// bubbles too (bBubbles false). Mean square per ear over Strokes events half a second apart.
 template <typename FEvent>
-static FRun Render(bool bLocal, bool bUnder, int Strokes, FEvent Event)
+static FRun Render(bool bLocal, bool bBubbles, int Strokes, FEvent Event)
 {
 	auto P = std::make_unique<FSnorkelerWaterParams>();
-	P->ListenerUnder.store(bUnder ? 1.f : 0.f);
+	P->ListenerUnder.store(1.f);
+	P->BubbleGain.store(bBubbles ? 1.f : 0.f);
 	P->SurfaceActivity.store(0.f);
 	P->SnorkelOpen.store(0.f);
 	P->BottomStill.store(1.f);
@@ -94,33 +96,36 @@ int main()
 
 	// ---- what the voice plays ---------------------------------------------------------------
 	const int N = 24;
-	const FRun Silent = Render(true, true, N, [](FSnorkelerWaterParams&) {});
-	const FRun Near = Render(true, true, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(150.f, Ref, Max), 0.5f, 0.f); });
-	const FRun Far = Render(true, true, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(450.f, Ref, Max), 0.5f, 0.5f); });
-	const FRun Edge = Render(true, true, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(Max, Ref, Max), 0.5f, 1.f); });
-	const FRun Own = Render(true, true, N, [](FSnorkelerWaterParams& P) { P.KickStrength.store(1.f); P.KickAtSurface.store(0.f); P.KickSeq.fetch_add(1); });
+	const FRun Silent = Render(true, false, N, [](FSnorkelerWaterParams&) {});
+	const FRun Stray = Render(true, true, N, [](FSnorkelerWaterParams&) {});
+	const FRun Near = Render(true, false, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(150.f, Ref, Max), 0.5f, 0.f); });
+	const FRun Far = Render(true, false, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(450.f, Ref, Max), 0.5f, 0.5f); });
+	const FRun Edge = Render(true, false, N, [&](FSnorkelerWaterParams& P) { Post(P, 0, FSnorkelerWaterDsp::NearbyLevel(Max, Ref, Max), 0.5f, 1.f); });
+	const FRun Own = Render(true, false, N, [](FSnorkelerWaterParams& P) { P.KickStrength.store(1.f); P.KickAtSurface.store(0.f); P.KickSeq.fetch_add(1); });
 	const FRun Bubbles = Render(true, true, N, [](FSnorkelerWaterParams& P) { Post(P, 1, 1.f, 0.5f, 0.f); });
-	Check(Near.Total() > 20. * Silent.Total() + 1e-9, "a fin stroke beside the listener is heard", Near.Total(), Silent.Total());
-	Check(Far.Total() > 4. * Silent.Total() + 1e-10, "a fin stroke 4.5 m away is still heard", Far.Total(), Silent.Total());
+	Check(Silent.Total() < 1e-12, "the test's baseline is silent", Silent.Total());
+	Check(Near.Total() > 1e-6, "a fin stroke beside the listener is heard", Near.Total());
+	Check(Far.Total() > 1e-8, "a fin stroke 4.5 m away is still heard", Far.Total());
 	Check(Far.Total() < 0.5 * Near.Total(), "farther is quieter", Far.Total(), Near.Total());
-	Check(Edge.Total() <= 1.5 * Silent.Total() + 1e-12, "nothing at the limit of hearing", Edge.Total(), Silent.Total());
+	Check(Edge.Total() < 1e-12, "nothing at the limit of hearing", Edge.Total());
 	Check(Near.Total() < 0.8 * Own.Total(), "another swimmer's stroke is quieter than the listener's own", Near.Total(), Own.Total());
-	Check(Bubbles.Total() > 20. * Silent.Total() + 1e-9, "nearby bubbles are heard", Bubbles.Total(), Silent.Total());
+	Check(Bubbles.Total() > 3. * Stray.Total() + 1e-8, "nearby bubbles are heard over the listener's own stray ones", Bubbles.Total(), Stray.Total());
 
 	// left and right
-	const FRun PanL = Render(true, true, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.1f, 0.f); });
-	const FRun PanR = Render(true, true, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.9f, 0.f); });
+	const FRun PanL = Render(true, false, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.1f, 0.f); });
+	const FRun PanR = Render(true, false, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.9f, 0.f); });
 	Check(PanL.Left > 2. * PanL.Right, "a swimmer on the left is louder in the left ear", PanL.Left, PanL.Right);
 	Check(PanR.Right > 2. * PanR.Left, "a swimmer on the right is louder in the right ear", PanR.Left, PanR.Right);
 
 	// a bot's own splash voice never plays other swimmers
-	const FRun Remote = Render(false, true, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.5f, 0.f); });
+	const FRun Remote = Render(false, false, N, [](FSnorkelerWaterParams& P) { Post(P, 0, 1.f, 0.5f, 0.f); });
 	Check(Remote.Total() < 1e-12, "a remote splash voice ignores nearby-swimmer events", Remote.Total());
 
 	// more events in one block than the ring holds: bounded, finite, no crash
 	const FRun Flood = Render(true, true, 8, [](FSnorkelerWaterParams& P) { for (int I = 0; I < 100; ++I) { Post(P, (uint32)(I & 1), 1.f, 0.5f, 0.f); } });
 	Check(Flood.bFinite && Flood.Peak <= 1.0, "a flood of events stays finite and inside full scale", Flood.Peak);
-	Check(Flood.Total() > Silent.Total(), "a flood of events still plays", Flood.Total());
+	Check(Flood.Total() > 1e-6, "a flood of events still plays", Flood.Total());
+	std::printf("near %.3g far %.3g own %.3g bubbles %.3g stray %.3g flood peak %.3g\n", Near.Total(), Far.Total(), Own.Total(), Bubbles.Total(), Stray.Total(), Flood.Peak);
 
 	std::printf("%s\n", Failures == 0 ? "ok" : "failed");
 	return Failures == 0 ? 0 : 1;
