@@ -634,6 +634,73 @@ def test_make_batch_and_batch_file():
             os.environ['POOLSNORKELER_PROJECT_DIR'] = old
 
 
+def test_club_court_metrics():
+    """claude_metrics reads 'court' from the run file (defaulting to 'standard' for old files)
+    and claude_sim.validate_run_spec checks 'court' and puck bounds against the chosen arena."""
+    # Puck at (1600, 720): on Club (arena X 1414..3586, Y 650..1850), wall_dist = 70 (< 150) and
+    # corner dist X = 186 (< 500) -> wall150 = 1.0, corner = 1.0.
+    # On Standard (arena X 1214..3786, Y 500..2000), wall_dist = 220 (> 150), wall300 = 1.0, corner = 1.0.
+    rows = [
+        dict(t=0.0, phase='Playing', puck=[1600.0, 720.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1650, 720), _pawn('B1', 'BLACK', 2500, 1250)]),
+        dict(t=0.1, phase='Playing', puck=[1600.0, 720.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1650, 720), _pawn('B1', 'BLACK', 2500, 1250)]),
+    ]
+    old_run = dict(name='legacy', spec=dict(seed=1, seconds=1), rows=rows)
+    club_run = dict(name='club_run', court='club', spec=dict(seed=1, seconds=1, court='club'), rows=rows)
+
+    m_old = M.run_metrics(old_run)
+    m_club = M.run_metrics(club_run)
+    assert m_old['wall150_frac'] == 0.0 and m_old['wall300_frac'] == 1.0, m_old
+    assert m_club['wall150_frac'] == 1.0 and m_club['corner_frac'] == 1.0, m_club
+
+    # validate_run_spec: club accepts puck inside club arena, rejects puck outside club arena or bad court name
+    ok_club = S.kickoff(seed=1, seconds=10, court='club')
+    assert S.validate_run_spec(ok_club) == [], S.validate_run_spec(ok_club)
+    bad_puck = S.custom(name='bad_puck', court='club', puck=[2500.0, 560.0])
+    assert any('outside the arena' in e for e in S.validate_run_spec(bad_puck))
+    bad_court = S.kickoff(seed=1, seconds=10, court='olympic')
+    assert any('court' in e for e in S.validate_run_spec(bad_court))
+
+    # Club wall_ys must stay strictly inside club's clamped Y range (800..1700) with distinct values
+    ys_club = S.wall_ys(6, court='club')
+    assert len(set(ys_club)) == 6 and min(ys_club) > 800.0 and max(ys_club) < 1700.0, ys_club
+    assert all(800.0 < b['y'] < 1700.0 for b in ok_club['bots']), ok_club['bots']
+
+    # Club corner preset must place puck and all placed bots inside the club arena (X 1414..3586, Y 650..1850)
+    for side in ('White', 'Black'):
+        c_club = S.corner(1, defending=side, court='club')
+        px, py = c_club['puck']
+        assert 1414.0 < px < 3586.0 and 650.0 < py < 1850.0, (side, c_club['puck'])
+        for pl in c_club['place']:
+            assert 1414.0 < pl['x'] < 3586.0 and 650.0 < pl['y'] < 1850.0, (side, pl)
+    assert S.corner(1, defending='White')['puck'] == [1330.0, 600.0]
+    assert S.corner(1, defending='Black')['puck'] == [3670.0, 1900.0]
+
+    # players_at_wall_at_buzzer_frac must use the active court's restart wall X (1564/3436 on club)
+    buzzer_rows = [
+        dict(t=0.0, phase='Ready', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1564, 1000), _pawn('B1', 'BLACK', 3436, 1000)]),
+        dict(t=0.1, phase='Playing', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1580, 1000), _pawn('B1', 'BLACK', 3420, 1000)]),
+        dict(t=0.2, phase='Playing', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1600, 1000), _pawn('B1', 'BLACK', 3400, 1000)]),
+    ]
+    m_buz_club = M.run_metrics(dict(name='buz_club', court='club', rows=buzzer_rows))
+    assert m_buz_club['players_at_wall_at_buzzer_frac'] == 1.0, m_buz_club
+    # Same swimmers positioned at 1564/3436 would be 200 cm off standard wall (1364/3636); test 1650/3350
+    buzzer_rows_club_in = [
+        dict(t=0.0, phase='Ready', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1650, 1000), _pawn('B1', 'BLACK', 3350, 1000)]),
+        dict(t=0.1, phase='Playing', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1660, 1000), _pawn('B1', 'BLACK', 3340, 1000)]),
+        dict(t=0.2, phase='Playing', puck=[2500.0, 1250.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1670, 1000), _pawn('B1', 'BLACK', 3330, 1000)]),
+    ]
+    assert M.run_metrics(dict(name='c', court='club', rows=buzzer_rows_club_in))['players_at_wall_at_buzzer_frac'] == 1.0
+    assert M.run_metrics(dict(name='s', court='standard', rows=buzzer_rows_club_in))['players_at_wall_at_buzzer_frac'] == 0.0
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
     failed = 0

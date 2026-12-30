@@ -805,31 +805,37 @@ namespace UwhScenario
 
 	// ---- Pitch frame & formations -------------------------------------------
 
-	void UVToWorld(double u, double v, bool attacking_black, double& out_x, double& out_y)
+	void UVToWorld(double u, double v, bool attacking_black, double& out_x, double& out_y,
+		const UwhCourt::CourtGeometry& court)
 	{
+		const double len = court.court.LengthX();
+		const double wid = court.court.WidthY();
 		if (!attacking_black)
 		{
-			out_x = kCourtMinX + u * kCourtLength;
-			out_y = kCourtMinY + v * kCourtWidth;
+			out_x = court.court.min.x + u * len;
+			out_y = court.court.min.y + v * wid;
 		}
 		else
 		{
-			out_x = kCourtMaxX - u * kCourtLength;
-			out_y = kCourtMaxY - v * kCourtWidth;
+			out_x = court.court.max.x - u * len;
+			out_y = court.court.max.y - v * wid;
 		}
 	}
 
-	void WorldToUV(double x, double y, bool attacking_black, double& out_u, double& out_v)
+	void WorldToUV(double x, double y, bool attacking_black, double& out_u, double& out_v,
+		const UwhCourt::CourtGeometry& court)
 	{
+		const double len = court.court.LengthX();
+		const double wid = court.court.WidthY();
 		if (!attacking_black)
 		{
-			out_u = (x - kCourtMinX) / kCourtLength;
-			out_v = (y - kCourtMinY) / kCourtWidth;
+			out_u = (x - court.court.min.x) / len;
+			out_v = (y - court.court.min.y) / wid;
 		}
 		else
 		{
-			out_u = (kCourtMaxX - x) / kCourtLength;
-			out_v = (kCourtMaxY - y) / kCourtWidth;
+			out_u = (court.court.max.x - x) / len;
+			out_v = (court.court.max.y - y) / wid;
 		}
 	}
 
@@ -1093,8 +1099,8 @@ namespace UwhScenario
 				if (const JsonValue* ja = pt.Find("ahead")) { if (ja->IsNumber()) { ahead += ja->num; } }
 				if (const JsonValue* jb = pt.Find("behind")) { if (jb->IsNumber()) { ahead -= jb->num; } }
 				if (const JsonValue* js = pt.Find("side")) { if (js->IsNumber()) { side = js->num; } }
-				out_u = bu + ahead / kCourtLength;
-				out_v = bv + side / kCourtWidth;
+				out_u = bu + ahead / court_.court.LengthX();
+				out_v = bv + side / court_.court.WidthY();
 				return true;
 			}
 			return false;
@@ -1910,13 +1916,13 @@ namespace UwhScenario
 		{
 			bool any_overlap = false;
 			double mx = 0.0, my = 0.0;
-			UVToWorld(moved->u, moved->v, state_.attacking_black, mx, my);
+			UVToWorld(moved->u, moved->v, state_.attacking_black, mx, my, court_);
 
 			for (const Swimmer& other : state_.swimmers)
 			{
 				if (other.id == moved_id) { continue; }
 				double ox = 0.0, oy = 0.0;
-				UVToWorld(other.u, other.v, state_.attacking_black, ox, oy);
+				UVToWorld(other.u, other.v, state_.attacking_black, ox, oy, court_);
 				double dx = mx - ox;
 				double dy = my - oy;
 				double dist = std::hypot(dx, dy);
@@ -1932,9 +1938,9 @@ namespace UwhScenario
 					const double push = (kMinSwimmerSeparationCm - dist) + 1.0;
 					mx += (dx / dist) * push;
 					my += (dy / dist) * push;
-					WorldToUV(mx, my, state_.attacking_black, moved->u, moved->v);
+					WorldToUV(mx, my, state_.attacking_black, moved->u, moved->v, court_);
 					ClampSwimmerUV(moved->u, moved->v);
-					UVToWorld(moved->u, moved->v, state_.attacking_black, mx, my);
+					UVToWorld(moved->u, moved->v, state_.attacking_black, mx, my, court_);
 				}
 			}
 			if (!any_overlap) { break; }

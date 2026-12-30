@@ -279,9 +279,25 @@ ASnorkelerAIController::ASnorkelerAIController(const FObjectInitializer& ObjectI
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
+void ASnorkelerAIController::SyncCourtBoundsFromGameMode()
+{
+	const UWorld* World = GetWorld();
+	const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	if (!GM) { return; }
+	const UwhCourt::CourtGeometry& G = GM->GetCourtGeometry();
+	CourtMinX = static_cast<float>(G.court.min.x);
+	CourtMaxX = static_cast<float>(G.court.max.x);
+	CourtMinY = static_cast<float>(G.court.min.y);
+	CourtMaxY = static_cast<float>(G.court.max.y);
+	WestGoalX = static_cast<float>(G.west_goal_x);
+	EastGoalX = static_cast<float>(G.east_goal_x);
+	GoalY     = static_cast<float>(G.goal_y);
+}
+
 void ASnorkelerAIController::OnPossess(APawn* InPawn)
 {
 	Super::OnPossess(InPawn);
+	SyncCourtBoundsFromGameMode();
 
 	Swimmer = Cast<ASnorkelerCharacter>(InPawn);
 	SeedRandom(InPawn);
@@ -751,10 +767,12 @@ int32 ASnorkelerAIController::ScoreCarryHeadings(const ASnorkelerCharacter* Me, 
 		}
 	}
 	// Defensive third: prefer the nearest side wall over the middle, and never curl through the open
-	// water in front of our own goal.
+	// water in front of our own goal. Scale DefensiveThirdDepth proportionally with court length
+	// (2500 cm on standard -> exact value unchanged; 2100 cm on club -> 1050 cm, still half-court).
 	const FVector OwnGoal = GetOwnGoalPoint(Me);
-	const bool bDefensiveThird = (FMath::Abs(static_cast<float>(PuckLoc.X - OwnGoal.X))
-		< FMath::Max(0.f, DefensiveThirdDepth));
+	const double CourtSpan = FMath::Max(1.0, FMath::Abs(GetAttackGoalPoint(Me).X - OwnGoal.X));
+	const float EffectiveDefensiveDepth = FMath::Max(0.f, DefensiveThirdDepth) * static_cast<float>(CourtSpan / 2500.0);
+	const bool bDefensiveThird = (FMath::Abs(static_cast<float>(PuckLoc.X - OwnGoal.X)) < EffectiveDefensiveDepth);
 	// Their corner: the exit is up the end wall at the goal, or 45 deg out of the corner into space.
 	FVector CornerGoalDir = FVector::ZeroVector;
 	FVector CornerWallDir = FVector::ZeroVector;
@@ -1912,10 +1930,11 @@ EUwhThird ASnorkelerAIController::GetThird(const ASnorkelerCharacter* Me, const 
 	const FVector OwnGoal = GetOwnGoalPoint(Me);
 	const FVector Goal = GetAttackGoalPoint(Me);
 	const FVector A = GetAttackDir(Me);
-	// Distance up the attack line from our own goal line.
+	// Distance up the attack line from our own goal line. Scale ThirdLength proportionally with court
+	// length so it stays one real third on any court (exact value unchanged on 2500 cm standard).
 	const double Along = FVector::DotProduct(P - OwnGoal, A);
 	const double Span = FMath::Max(1.0, FVector::DotProduct(Goal - OwnGoal, A));
-	const double Third = static_cast<double>(FMath::Clamp(ThirdLength, 50.f, 100000.f));
+	const double Third = static_cast<double>(FMath::Clamp(ThirdLength, 50.f, 100000.f)) * (Span / 2500.0);
 
 	if (Along < Third)          { return EUwhThird::Defensive; }
 	if (Along > Span - Third)   { return EUwhThird::Offensive; }
@@ -3376,6 +3395,7 @@ void ASnorkelerAIController::ExecuteScriptedAction(ASnorkelerCharacter* Me, USno
 void ASnorkelerAIController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	SyncCourtBoundsFromGameMode();
 
 	ASnorkelerCharacter* Me = Swimmer.Get();
 	if (!Me)

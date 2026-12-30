@@ -103,10 +103,9 @@ State machine (`ERefState`, `GetRefStateName()` / `GetRefDetail()` "State(sub)")
 
 Where the code deviates from, or pins down, the contract above:
 
-- **Referee spots** are measured off the goal LINES, not the arena end wall: West = `WestGoalX + 500`, East = `EastGoalX - 500`
-  (game-mode tunables under `UWH|Arena`, 1250 / 3750), Y = arena `Min.Y + 200`; Side = arena centre X, `Max.Y - 60`. That gives
-  exactly (1750, 700), (3250, 700), (2500, 1940) on the shipped court; the arena end wall is at 1214, so "5 m in from the wall"
-  would have been 1714. `GetRefereeSpot(Index)` clamps 60 cm inside the kerb whatever the arena is set to.
+- **Referee spots** are measured off the active court's goal LINES (`UwhCourt::CourtGeometry` owned by `ASnorkelerGameMode`), not fixed literals: West = `WestGoalX + 500`, East = `EastGoalX - 500`
+  (1250 / 3750 on Standard 25×15 m; 1450 / 3550 on Club 21×12 m), Y = arena `Min.Y + 200`; Side = arena centre X, `Max.Y - 60`. That gives
+  exactly (1750, 700), (3250, 700), (2500, 1940) on Standard and (1950, 850), (3050, 850), (2500, 1790) on Club. `KickoffVertex` and `GetRefereeSpot(Index)` clamp inside the active `GetArena()` kerb on both courts.
 - **`ToSpot` is a surface swim the whole way** (ascend held, no bottom leg for the last 3 m): referees wait and signal at the surface.
 - **Phase advancement** is polled from `ASnorkelerGameMode::Tick` (`UpdateMatchPhase`), not timers. `GoalSignal -> PuckReturn` when the
   goal referee reports `IsGoalSignalDone()`, with a backstop of `StopSignalSeconds + GoalSignalSeconds + 5 s`; with **no referees**

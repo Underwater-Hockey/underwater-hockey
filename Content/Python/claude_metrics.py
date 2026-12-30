@@ -47,11 +47,42 @@ import sys
 import collections
 
 # ---- arena constants (cm) -------------------------------------------------------------------
-ARENA_X0, ARENA_X1 = 1214.0, 3786.0        # kerb inner faces along the pitch
+COURT_SPECS = {
+    'standard': dict(
+        court_x0=1250.0, court_x1=3750.0, court_y0=500.0, court_y1=2000.0,
+        arena_x0=1214.0, arena_x1=3786.0, arena_y0=500.0, arena_y1=2000.0,
+        goal_west_x=1250.0, goal_east_x=3750.0, mid_y=1250.0,
+        centre_spot=(2500.0, 1250.0),
+        restart_wall_x={'WHITE': 1364.0, 'BLACK': 3636.0},
+    ),
+    'club': dict(
+        court_x0=1450.0, court_x1=3550.0, court_y0=650.0, court_y1=1850.0,
+        arena_x0=1414.0, arena_x1=3586.0, arena_y0=650.0, arena_y1=1850.0,
+        goal_west_x=1450.0, goal_east_x=3550.0, mid_y=1250.0,
+        centre_spot=(2500.0, 1250.0),
+        restart_wall_x={'WHITE': 1564.0, 'BLACK': 3436.0},
+    ),
+}
+ARENA_X0, ARENA_X1 = 1214.0, 3786.0        # kerb inner faces along the pitch (standard default)
 ARENA_Y0, ARENA_Y1 = 500.0, 2000.0         # kerb inner faces across the pitch (the "side walls")
 ARENA_MID_Y = 1250.0
 GOAL_WEST_X, GOAL_EAST_X = 1250.0, 3750.0  # White defends West and attacks East; Black the reverse
 ATTACK_SIGN = {'WHITE': 1.0, 'BLACK': -1.0}  # sign of +X progress toward the goal the team attacks
+
+
+def court_bounds(run_or_name=None):
+    """Return the court geometry dict for a run object, spec dict, or court name ('standard'|'club').
+    Missing or unknown court fields default to 'standard' so older run files keep working unchanged."""
+    name = 'standard'
+    if isinstance(run_or_name, str):
+        name = run_or_name.strip().lower()
+    elif isinstance(run_or_name, dict):
+        raw = run_or_name.get('court')
+        if not raw and isinstance(run_or_name.get('spec'), dict):
+            raw = run_or_name['spec'].get('court')
+        if isinstance(raw, str) and raw.strip():
+            name = raw.strip().lower()
+    return COURT_SPECS.get(name, COURT_SPECS['standard'])
 
 NEAR_PUCK_CM = 250.0
 FAR_PUCK_CM = 1500.0
@@ -186,9 +217,11 @@ def _dist3(a, b):
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 
 
-def _wall_dist(r):
+def _wall_dist(r, cb=None):
     y = r['puck'][1]
-    return min(y - ARENA_Y0, ARENA_Y1 - y)
+    y0 = cb['arena_y0'] if cb else ARENA_Y0
+    y1 = cb['arena_y1'] if cb else ARENA_Y1
+    return min(y - y0, y1 - y)
 
 
 def _sub_of(detail):
@@ -234,7 +267,7 @@ def _min_bearing_gap_deg(px, py, pts):
 
 
 # ---- referees / restarts ----------------------------------------------------------------------
-def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
+def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s, cb=None):
     """Fill m with the REFEREE_METRICS (docs/referees.md).
 
     all_rows: every sample; play_rows: the same rows with referees stripped (players only); refs_by_row: the
@@ -321,6 +354,8 @@ def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
     restart_count = 0
     i = 0
     n = len(all_rows)
+    centre_spot = cb['centre_spot'] if cb else CENTRE_SPOT
+    restart_wall_x = cb['restart_wall_x'] if cb else RESTART_WALL_X
     while i < n - 1:
         if phases[i] == PHASE_PLAYING and phases[i + 1] == PHASE_GOAL:
             restart_count += 1
@@ -330,7 +365,7 @@ def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
             while j < n and phases[j] != PHASE_PLAYING:
                 if t_back is None and phases[j] in (PHASE_RETURN, PHASE_READY):
                     px, py = _puck_xy(all_rows[j])
-                    if math.hypot(px - CENTRE_SPOT[0], py - CENTRE_SPOT[1]) <= PUCK_AT_CENTRE_CM:
+                    if math.hypot(px - centre_spot[0], py - centre_spot[1]) <= PUCK_AT_CENTRE_CM:
                         t_back = float(all_rows[j]['t'])
                 j += 1
             if j < n:                                 # play resumed inside the run
@@ -346,7 +381,7 @@ def _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s):
             if pawns:
                 ok = 0
                 for p in pawns:
-                    wx = RESTART_WALL_X.get(_team_key(p.get('team')))
+                    wx = restart_wall_x.get(_team_key(p.get('team')))
                     if wx is not None and abs(float(p['x']) - wx) <= AT_WALL_CM:
                         ok += 1
                 at_wall.append(ok / float(len(pawns)))
@@ -465,7 +500,8 @@ def run_metrics(run):
     m['goals'] = m['score_white'] + m['score_black']
     m['first_goal_t'] = next((r['t'] for r in all_rows if sum(r.get('score') or [0, 0]) > sum(s0)), None)
 
-    _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s)
+    cb = court_bounds(run)
+    _referee_metrics(m, all_rows, play_rows, refs_by_row, live_mask, playing_s, cb=cb)
     _play_metrics(m, run, all_rows, play_rows, live_mask)
 
     if len(rows) < 2:
@@ -550,11 +586,14 @@ def run_metrics(run):
     m['puck_progress_cm_per_s'] = (prog / prog_t) if prog_t > 0 else None
 
     # ---- wall / corner / lateral bands ----
-    wd = [_wall_dist(r) for r in rows]
+    cb = court_bounds(run)
+    ax0, ax1 = cb['arena_x0'], cb['arena_x1']
+    mid_y = cb['mid_y']
+    wd = [_wall_dist(r, cb) for r in rows]
     m['wall150_frac'] = sum(1 for d in wd if d < 150) / float(n_rows)
     m['wall300_frac'] = sum(1 for d in wd if d < 300) / float(n_rows)
     m['corner_frac'] = sum(1 for r, d in zip(rows, wd)
-                           if d < 500 and (r['puck'][0] - ARENA_X0 < 500 or ARENA_X1 - r['puck'][0] < 500)) / float(n_rows)
+                           if d < 500 and (r['puck'][0] - ax0 < 500 or ax1 - r['puck'][0] < 500)) / float(n_rows)
     episodes = []
     cur = None
     for r, d in zip(rows, wd):
@@ -571,7 +610,7 @@ def run_metrics(run):
     bands = collections.Counter()
     for r, d in zip(rows, wd):
         y = r['puck'][1]
-        bands['wall' if d < 300 else ('mid' if abs(y - ARENA_MID_Y) < 300 else 'lane')] += 1
+        bands['wall' if d < 300 else ('mid' if abs(y - mid_y) < 300 else 'lane')] += 1
     for b in ('wall', 'mid', 'lane'):
         m['band_' + b] = bands[b] / float(n_rows)
 
@@ -636,7 +675,7 @@ def run_metrics(run):
     acc = collections.defaultdict(list)
     for r in rows:
         px, py = r['puck'][0], r['puck'][1]
-        side_sign = 1.0 if py > ARENA_MID_Y else -1.0   # strong side = the nearer side wall
+        side_sign = 1.0 if py > mid_y else -1.0         # strong side = the nearer side wall
         for p in r['pawns']:
             if not p.get('ai') or not p.get('pos'):
                 continue

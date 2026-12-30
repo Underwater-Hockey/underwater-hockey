@@ -260,3 +260,7 @@ contested outcome, so:
 2. `S.status()` until `done`, then `S.compare('baseline', 'feature_x')` — `**` marks a delta beyond two standard errors.
 3. Only when the numbers need eyes: `S.visual(<run spec>, seconds=30, dilation=0.1)` in PIE for an overhead clip (frames in
    `Saved/Screenshots/WindowsEditor/`, samples + metrics from the same sampler), after `live_coding_compile` so the editor DLL matches.
+
+## Court size (`"court"`)
+
+Run specs accept an optional `"court"` field: `"standard"` (25×15 m, default when omitted) or `"club"` (21×12 m, centred at `(2500, 1250)`). `SimHarness::SetupScenario` applies the requested court on `ASnorkelerGameMode` before spawning formations/bots, and writes `"court": "standard" | "club"` into the run JSON output. `claude_metrics.court_bounds(run)` reads `"court"` from the run file (defaulting missing/legacy fields to `"standard"` so older run files continue to work identically) and computes wall, corner, and lane-band metrics against that court's arena. `claude_sim.validate_run_spec` validates `"court"` and checks puck coordinates against the chosen court's arena.

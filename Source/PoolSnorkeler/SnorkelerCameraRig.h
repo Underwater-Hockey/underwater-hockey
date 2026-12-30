@@ -106,6 +106,8 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Updates the court X bounds for the belt strip when the active court size changes. */
+	void SetCourtXBounds(float InMinX, float InMaxX) { CourtMinX = InMinX; CourtMaxX = InMaxX; }
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void PossessedBy(AController* NewController) override;
 	/** Drops the rig's mapping context off the local player, so its keys stop shadowing the swimmer's. */

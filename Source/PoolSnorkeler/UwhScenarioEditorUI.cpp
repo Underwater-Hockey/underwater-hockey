@@ -239,7 +239,16 @@ bool FUwhScenarioEditorUI::DeleteRunSpecFile(const FString& Filename, FString& O
 
 FBox FUwhScenarioEditorUI::GetCourtBox(ASnorkelerPlayerController* PC) const
 {
-	(void)PC;
+	if (PC)
+	{
+		if (const UWorld* World = PC->GetWorld())
+		{
+			if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				return GM->GetCourtBox();
+			}
+		}
+	}
 	return GEditorCourtBox;
 }
 
@@ -356,6 +365,16 @@ void FUwhScenarioEditorUI::SetupOverheadEditorCamera(ASnorkelerPlayerController*
 
 void FUwhScenarioEditorUI::OpenNew(ASnorkelerPlayerController* PC)
 {
+	if (PC)
+	{
+		if (const UWorld* World = PC->GetWorld())
+		{
+			if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				Editor.SetCourtGeometry(GM->GetCourtGeometry());
+			}
+		}
+	}
 	Editor.NewBlank(false, "3-3");
 	bOpen = true;
 	bHasDraft = true;
@@ -385,6 +404,16 @@ bool FUwhScenarioEditorUI::OpenExisting(ASnorkelerPlayerController* PC, const FS
 		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError,
 			{ FString(TEXT("could not read play file")) });
 		return false;
+	}
+	if (PC)
+	{
+		if (const UWorld* World = PC->GetWorld())
+		{
+			if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				Editor.SetCourtGeometry(GM->GetCourtGeometry());
+			}
+		}
 	}
 	std::string Err;
 	if (!Editor.LoadFromJson(FToStd(Json), Err, bIsShipped, FToStd(Filename)))

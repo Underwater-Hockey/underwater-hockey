@@ -2758,11 +2758,15 @@ bool UwhPlaybookResolveAction(const FUwhPlayRule& Rule, const FUwhPlaybookScope&
 /** The box the pitch frame is built over: the arena kerb when the match uses one, else the CMAS court. */
 FBox UwhPlaybookCourtBox(const UWorld* World)
 {
-	// The COURT, not the arena: u 0 and 1 are the goal lines (X 1250 / 3750), which is what the
-	// loader's default, the Python mirror and the docs all use. The arena kerb sits 36 cm outside
-	// each goal line, and measuring "their_goal" to the kerb put every shot 36 cm short of where
-	// the play thought it was. The game mode's own Y span is the same 500..2000.
-	(void)World;
+	// The COURT, not the arena: u 0 and 1 are the goal lines (X 1250 / 3750 on Standard,
+	// 1450 / 3550 on Club), which is what the loader, Python mirror, and docs use.
+	if (World)
+	{
+		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			return GM->GetCourtBox();
+		}
+	}
 	return UwhPlaybookDefaultCourt;
 }
 
@@ -3320,7 +3324,7 @@ FString UUwhPlaybookLibrary::DumpVocabulary()
 	return FUwhPlayLoader::DumpVocabulary();
 }
 
-FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName)
+FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& Team, const FString& RunName, const FString& Court)
 {
 	FUwhPlay Play;
 	TArray<FString> Errors;
@@ -3332,9 +3336,14 @@ FString UUwhPlaybookLibrary::PlayToRunSpec(const FString& Json, const FString& T
 
 	bool bOk = false;
 	const EUwhTeam Side = UwhPlaybookTeamFromString(Team, bOk);
-	// No world here (this is a pure function for the converter), so the shipped court is used.
+	const UwhCourt::ECourtSize CourtSize = Court.TrimStartAndEnd().Equals(TEXT("club"), ESearchCase::IgnoreCase)
+		? UwhCourt::ECourtSize::Club : UwhCourt::ECourtSize::Standard;
+	const UwhCourt::CourtGeometry Geom = UwhCourt::MakeCourtGeometry(CourtSize);
+	const FBox CourtBox(
+		FVector(Geom.court.min.x, Geom.court.min.y, Geom.court.min.z),
+		FVector(Geom.court.max.x, Geom.court.max.y, Geom.court.max.z));
 	const FString Name = RunName.IsEmpty() ? FString(TEXT("coach")) : RunName;
-	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Side, UwhPlaybookDefaultCourt, nullptr, Name);
+	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Side, CourtBox, nullptr, Name);
 	if (!Spec.IsValid()) { return TEXT("{\"error\":\"the play's setup could not be turned into a run spec\"}"); }
 
 	FString Out;

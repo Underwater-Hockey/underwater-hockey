@@ -238,6 +238,9 @@ private:
 
 	bool bSavedVenueForRestore = false;
 	EUwhVenue VenueBeforeReplay = EUwhVenue::Outdoor;
+	bool bSavedCourtForRestore = false;
+	EUwhCourtSize CourtBeforeReplay = EUwhCourtSize::Standard;
+	EUwhCourtSize PendingCourtBeforeReplay = EUwhCourtSize::Standard;
 
 	TMap<FString, TWeakObjectPtr<ASnorkelerCharacter>> ReplayActors;
 	TMap<TWeakObjectPtr<const ASnorkelerCharacter>, FString> ReplayPositionTags;

@@ -28,6 +28,10 @@ import re
 import sys
 
 # ---- the pitch frame (mirror of FUwhPlayFrame) -----------------------------------------------
+COURTS = {
+    'standard': (1250.0, 3750.0, 500.0, 2000.0),
+    'club':     (1450.0, 3550.0, 650.0, 1850.0),
+}
 COURT_X0, COURT_X1 = 1250.0, 3750.0     # West (White's own) and East (Black's own) goal lines
 COURT_Y0, COURT_Y1 = 500.0, 2000.0      # side walls (the arena kerb)
 COURT_MID_Y = 0.5 * (COURT_Y0 + COURT_Y1)
@@ -36,6 +40,15 @@ WIDTH = COURT_Y1 - COURT_Y0             # 1500 cm across
 FLOOR_Z = -300.0                        # the tile; a play's points resolve on this plane
 BOTTOM_Z = -260.0                       # capsule centre of a swimmer resting on the bottom
 SURFACE_Z = -65.0                       # capsule centre of a swimmer floating at the surface
+
+
+def _court_name(court='standard'):
+    c = str(court or 'standard').strip().lower()
+    return c if c in COURTS else 'standard'
+
+
+def _court_box(court='standard'):
+    return COURTS[_court_name(court)]
 
 FORMATIONS = ('3-3', '2-3-1', '3-2-1', '3-1-2', '2-2-2')
 # Dealing order per formation (offensive line first), i.e. the order EUwhPosition slots are handed
@@ -86,18 +99,22 @@ def other_team(name):
     return 'Black' if _team(name) == 'White' else 'White'
 
 
-def frame(team='White'):
+def frame(team='White', court='standard'):
     """The team's pitch frame: attack axis A, right axis R, own goal-line point, and the extents."""
+    x0, x1, y0, y1 = _court_box(court)
+    mid_y = 0.5 * (y0 + y1)
+    length = x1 - x0
+    width = y1 - y0
     if _team(team) == 'White':
-        return dict(team='White', a=(1.0, 0.0), r=(0.0, 1.0), own_goal=(COURT_X0, COURT_MID_Y),
-                    length=LENGTH, width=WIDTH, floor_z=FLOOR_Z)
-    return dict(team='Black', a=(-1.0, 0.0), r=(0.0, -1.0), own_goal=(COURT_X1, COURT_MID_Y),
-                length=LENGTH, width=WIDTH, floor_z=FLOOR_Z)
+        return dict(team='White', court=_court_name(court), a=(1.0, 0.0), r=(0.0, 1.0), own_goal=(x0, mid_y),
+                    length=length, width=width, floor_z=FLOOR_Z)
+    return dict(team='Black', court=_court_name(court), a=(-1.0, 0.0), r=(0.0, -1.0), own_goal=(x1, mid_y),
+                length=length, width=width, floor_z=FLOOR_Z)
 
 
-def to_world(u, v, team='White', z=None):
+def to_world(u, v, team='White', z=None, court='standard'):
     """(u, v) -> (x, y, z). World = OwnGoalLine + A * u * Length + R * (v - 0.5) * Width."""
-    f = frame(team)
+    f = frame(team, court=court)
     ox, oy = f['own_goal']
     ax, ay = f['a']
     rx, ry = f['r']
@@ -106,9 +123,9 @@ def to_world(u, v, team='White', z=None):
     return (x, y, FLOOR_Z if z is None else float(z))
 
 
-def to_uv(x, y, team='White'):
+def to_uv(x, y, team='White', court='standard'):
     """(x, y) -> (u, v), the inverse of to_world (unclamped)."""
-    f = frame(team)
+    f = frame(team, court=court)
     ox, oy = f['own_goal']
     ax, ay = f['a']
     rx, ry = f['r']
@@ -329,18 +346,21 @@ KICKOFF_V = {'CF': 0.5, 'C': 0.433, 'FB': 0.367, 'CB': 0.567, 'LF': 0.3, 'RF': 0
 DEMO_SKILLS = {'SwimSpeed': 150.0, 'SprintMultiplier': 1.6, 'FlickDistance': 300.0, 'BumpDistance': 150.0, 'ReactionMin': 0.01, 'ReactionMax': 0.01}   # 0 would mean "unset" to the AI
 
 
-def kickoff_wall_y(position, team):
+def kickoff_wall_y(position, team, court='standard'):
     """Wall Y for a position at a kick-off, through that TEAM's frame (their LF on their left)."""
     v = KICKOFF_V.get(position, 0.5)
-    return round(to_world(0.0, v, team)[1], 1)
+    return round(to_world(0.0, v, team, court=court)[1], 1)
 
 
-def _resolve_uv(at, play, placed=None):
+def _resolve_uv(at, play, placed=None, court='standard'):
     """A setup point -> (u, v): a dict with u/v, a named point of the play, a STATIC landmark, or a
     relative point {"from": X, "ahead"/"behind"/"side" cm} where X is a static landmark, a named pitch
     point, "puck" (the setup's puck) or a position already placed (`placed`: name -> (u, v), ours
     before theirs, filled by the two-pass loop in run_spec_from_play)."""
     placed = placed or {}
+    x0, x1, y0, y1 = _court_box(court)
+    length = x1 - x0
+    width = y1 - y0
     if isinstance(at, dict):
         if 'u' in at and 'v' in at:
             return float(at['u']), float(at['v'])
@@ -349,19 +369,19 @@ def _resolve_uv(at, play, placed=None):
             if base == 'puck':
                 if (play.get('setup') or {}).get('puck') is None:
                     raise ValueError('relative point %r: the setup has no puck' % (at,))
-                bu, bv = _resolve_uv(play['setup']['puck'], play, placed)
+                bu, bv = _resolve_uv(play['setup']['puck'], play, placed, court=court)
             elif base in placed:
                 bu, bv = placed[base]
             else:
-                bu, bv = _resolve_uv(base, play, placed)
+                bu, bv = _resolve_uv(base, play, placed, court=court)
             ahead = float(at.get('ahead', 0.0)) - float(at.get('behind', 0.0))
             side = float(at.get('side', 0.0))
-            return bu + ahead / LENGTH, bv + side / WIDTH
+            return bu + ahead / length, bv + side / width
         raise ValueError('setup point %r needs u and v, or from' % (at,))
     key = str(at)
     named = (play.get('points') or {}).get(key)
     if isinstance(named, dict):
-        return _resolve_uv(named, play, placed)
+        return _resolve_uv(named, play, placed, court=court)
     if key in STATIC_LANDMARK_UV:
         return STATIC_LANDMARK_UV[key]
     raise ValueError('setup point %r is not a named point or a static landmark' % key)
@@ -376,7 +396,7 @@ def _player_entry(setup, key, pos):
     return dict(table.get('*') or {})
 
 
-def _placement(entry, play, team, bot_index, yaw, placed=None):
+def _placement(entry, play, team, bot_index, yaw, placed=None, court='standard'):
     """(`place[]` row, (u, v) or None) for one staged swimmer, or (None, None) with no entry at all.
 
     An entry with no point (`"*": {"down": true}`) still produces a row: docs/sim_harness.md lets a
@@ -393,8 +413,8 @@ def _placement(entry, play, team, bot_index, yaw, placed=None):
         at = {'u': entry['u'], 'v': entry['v']}
     uv = None
     if at is not None:
-        u, v = _resolve_uv(at, play, placed)
-        x, y, _ = to_world(u, v, team)
+        u, v = _resolve_uv(at, play, placed, court=court)
+        x, y, _ = to_world(u, v, team, court=court)
         row.update(x=round(x, 1), y=round(y, 1), z=(BOTTOM_Z if down else SURFACE_Z), yaw=yaw)
         uv = (u, v)
     if entry.get('breath') is not None:
@@ -402,7 +422,7 @@ def _placement(entry, play, team, bot_index, yaw, placed=None):
     return row, uv
 
 
-def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=None):
+def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=None, court='standard'):
     """A play's `setup` -> a docs/sim_harness.md run spec that stages it and loads the play.
 
     Mirrors `FUwhPlayLoader::BuildRunSpec`: our bots first then theirs, named with a letter prefix in
@@ -439,11 +459,12 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
         their_positions = their_positions[:count]
     their_positions = their_positions[:6]
 
+    court_name = _court_name(court)
     bots = []
     for i, pos in enumerate(our_positions):
         # "position" pins the bot to it in SetupScenario (dealing by roster index only matches this
         # list when the roster is a prefix of the formation order); the name is a stable sort key.
-        bots.append(dict(team=team, y=kickoff_wall_y(pos, team), position=pos,
+        bots.append(dict(team=team, y=kickoff_wall_y(pos, team, court=court_name), position=pos,
                          skills=dict(DEMO_SKILLS, Name='%s-%s' % (OUR_LETTERS[i], pos))))
     our_count = len(bots)
     # setup.opponent_skills {POS: {SwimSpeed: .., ...}} (and "*" for all of theirs) goes on top of the
@@ -451,7 +472,7 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
     their_skills = setup.get('opponent_skills') or {}
     for i, pos in enumerate(their_positions):
         extra = dict(their_skills.get('*') or {}, **(their_skills.get(pos) or {}))
-        bots.append(dict(team=theirs_team, y=kickoff_wall_y(pos, theirs_team), position=pos,
+        bots.append(dict(team=theirs_team, y=kickoff_wall_y(pos, theirs_team, court=court_name), position=pos,
                          skills=dict(DEMO_SKILLS, Name='%s-%s' % (THEIR_LETTERS[i], pos), **extra)))
 
     # Facing: everybody looks the way their team attacks (White +X = yaw 0, Black -X = yaw 180).
@@ -459,6 +480,7 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
     their_yaw = 180.0 - our_yaw
 
     spec = dict(name=_safe_name(name or play.get('name')),
+                court=court_name,
                 seed=int(seed if seed is not None else setup.get('seed', DEFAULT_SEED)),
                 seconds=float(setup.get('seconds', DEFAULT_SECONDS)),
                 formations={team: _formation_of(play), theirs_team: their_formation},
@@ -483,7 +505,7 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
             for item in todo:
                 bot_index, pos, entry, yaw = item
                 try:
-                    row, uv = _placement(entry, play, team, bot_index, yaw, placed)
+                    row, uv = _placement(entry, play, team, bot_index, yaw, placed, court=court_name)
                 except ValueError:
                     if final:
                         raise
@@ -498,8 +520,8 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
         if place:
             spec['place'] = place
         if setup.get('puck') is not None:
-            u, v = _resolve_uv(setup['puck'], play)
-            x, y, _ = to_world(u, v, team)
+            u, v = _resolve_uv(setup['puck'], play, court=court_name)
+            x, y, _ = to_world(u, v, team, court=court_name)
             spec['puck'] = [round(x, 1), round(y, 1)]
         if setup.get('carrier') and setup['carrier'] in our_positions:
             spec['carrier'] = our_positions.index(setup['carrier'])
@@ -636,12 +658,12 @@ def validate(json_text_or_play):
     return _lib().validate_play(json.dumps(play))
 
 
-def run_spec_cpp(play, team='White', name=''):
+def run_spec_cpp(play, team='White', name='', court='standard'):
     """The run spec the ENGINE's FUwhPlayLoader::BuildRunSpec builds for the same play, as a dict.
 
     Worth a look whenever a staged picture surprises you: `run_spec_from_play` is a mirror of that
     function, and any disagreement between the two is a bug in one of them."""
-    text = _lib().play_to_run_spec(json.dumps(load_play(play)), _team(team), str(name))
+    text = _lib().play_to_run_spec(json.dumps(load_play(play)), _team(team), str(name), _court_name(court))
     try:
         return json.loads(text)
     except Exception:
@@ -713,7 +735,7 @@ def _sim():
     return claude_sim
 
 
-def play_specs(plays, team='White', opponent_play=None):
+def play_specs(plays, team='White', opponent_play=None, court='standard'):
     """[(group name, run spec factory)] for claude_sim.make_batch, one entry per play."""
     runs = []
     for p in plays:
@@ -721,23 +743,24 @@ def play_specs(plays, team='White', opponent_play=None):
         group = _safe_name(play.get('name'))
 
         def factory(seed, _play=play, _group=group):
-            return run_spec_from_play(_play, team=team, seed=seed, name=_group, opponent_play=opponent_play)
+            return run_spec_from_play(_play, team=team, seed=seed, name=_group,
+                                      opponent_play=opponent_play, court=court)
 
         runs.append((group, factory))
     return runs
 
 
-def play_batch(name, plays, repeats=3, seed=1, team='White', opponent_play=None, **kw):
+def play_batch(name, plays, repeats=3, seed=1, team='White', opponent_play=None, court='standard', **kw):
     """Run one headless batch per play (docs/sim_harness.md). `plays`: names under Content/Playbook,
     paths or play dicts. Extra keywords go to claude_sim.batch (build=True, hz, launch, config...)."""
     S = _sim()
-    spec = S.make_batch(name, play_specs(plays, team=team, opponent_play=opponent_play),
+    spec = S.make_batch(name, play_specs(plays, team=team, opponent_play=opponent_play, court=court),
                         repeats=repeats, seed=seed, hz=kw.pop('hz', 30), sample_hz=kw.pop('sample_hz', 10),
                         warmup=kw.pop('warmup', 1.0))
     return S.batch(name, spec=spec, **kw)
 
 
-def eval_batch(name, scenario_ids=None, repeats=1, seed=1, team='White', **kw):
+def eval_batch(name, scenario_ids=None, repeats=1, seed=1, team='White', court='standard', **kw):
     """Run tests/coach_eval/scenarios.json through the harness as `default`-rule plays: the baseline
     the converter has to beat, and a check that every staged picture is stageable at all."""
     wanted = set(scenario_ids) if scenario_ids else None
@@ -745,7 +768,7 @@ def eval_batch(name, scenario_ids=None, repeats=1, seed=1, team='White', **kw):
              if wanted is None or s['id'] in wanted]
     if not plays:
         return 'no scenarios matched %r' % (scenario_ids,)
-    return play_batch(name, plays, repeats=repeats, seed=seed, team=team, **kw)
+    return play_batch(name, plays, repeats=repeats, seed=seed, team=team, court=court, **kw)
 
 
 def report(name):
@@ -858,7 +881,7 @@ def _row_at(rows, t):
     return best if best is not None else (rows[-1] if rows else None)
 
 
-def _snapshot(row, team, directory, limit=8):
+def _snapshot(row, team, directory, limit=8, court='standard'):
     """A one-line-per-swimmer picture of OUR side at a row: position, u/v, depth, breath."""
     if not row:
         return []
@@ -867,7 +890,7 @@ def _snapshot(row, team, directory, limit=8):
         e = directory.get(p.get('n')) or {}
         if not e.get('mine'):
             continue
-        u, v = to_uv(float(p.get('x', 0.0)), float(p.get('y', 0.0)), team)
+        u, v = to_uv(float(p.get('x', 0.0)), float(p.get('y', 0.0)), team, court=court)
         out.append(dict(pos=e.get('pos') or p.get('n'), u=round(u, 2), v=round(v, 2),
                         down=bool(p.get('swim') == 2 or float(p.get('z', 0.0)) < -150.0),
                         breath=round(float(p.get('breath', 1.0)), 2),
@@ -935,7 +958,7 @@ def run_report(run, team='White', play=None):
             v['at_t'] = round(float(row.get('t', 0.0)) - offset, 2)
             v['phase_then'] = (row.get('play_phase') or {}).get(team.lower()) or ''
             v['carrier_then'] = _who(directory, row.get('carrier') or '')
-            v['players_then'] = _snapshot(row, team, directory)
+            v['players_then'] = _snapshot(row, team, directory, court=run.get('court', 'standard'))
 
     report = dict(ok=not failed, passed=len(verdicts) - len(failed), total=len(verdicts),
                   verdicts=verdicts, failed=failed, timeline=timeline, possession=possession,
@@ -991,7 +1014,7 @@ def report_text(report):
 
 
 def convert_check(play, team='White', seed=None, serve_dir=None, name=None,
-                  config='DebugGame', seconds=None, timeout=300.0, poll=0.5, wait=True):
+                  config='DebugGame', seconds=None, timeout=300.0, poll=0.5, wait=True, court='standard'):
     """Run one play headlessly and return `run_report`'s verdict / report dict.
 
     The converter's inner loop (docs/coach_mode.md "Part 3"): build the run spec from the play's own
@@ -1001,7 +1024,7 @@ def convert_check(play, team='White', seed=None, serve_dir=None, name=None,
     S = _sim()
     play = load_play(play)
     group = _safe_name(name or play.get('name') or 'play')
-    run_spec = run_spec_from_play(play, team=team, seed=seed, name=group)
+    run_spec = run_spec_from_play(play, team=team, seed=seed, name=group, court=court)
     if seconds is not None:
         run_spec['seconds'] = float(seconds)
     run_spec['name'] = group + '_r0'

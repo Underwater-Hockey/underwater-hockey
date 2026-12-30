@@ -381,6 +381,52 @@ namespace
 		CHECK(reloaded.GetState().attacking_black == true);
 		CHECK(UwhScenario::kMaxOwnPlays >= 20 && UwhScenario::kMaxOwnPlays <= 100);
 	}
+
+	void TestClubCourtGeometryAndRelativePoints()
+	{
+		const UwhCourt::CourtGeometry club = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Club);
+		double x = 0.0, y = 0.0, u = 0.0, v = 0.0;
+		UwhScenario::UVToWorld(0.0, 0.0, false, x, y, club);
+		CHECK(std::fabs(x - 1450.0) < 1e-6 && std::fabs(y - 650.0) < 1e-6);
+		UwhScenario::UVToWorld(1.0, 1.0, false, x, y, club);
+		CHECK(std::fabs(x - 3550.0) < 1e-6 && std::fabs(y - 1850.0) < 1e-6);
+		UwhScenario::WorldToUV(2500.0, 1250.0, true, u, v, club);
+		CHECK(std::fabs(u - 0.5) < 1e-6 && std::fabs(v - 0.5) < 1e-6);
+
+		// Relative cm distances ("ahead", "behind", "side") must divide by club length/width (2100/1200)
+		// so the world distance matches exactly on club.
+		const std::string rel_json = R"({
+			"version": 1,
+			"name": "club-rel",
+			"formation": "3-3",
+			"setup": {
+				"puck": { "u": 0.5, "v": 0.5 },
+				"players": {
+					"CF": { "at": { "u": 0.5, "v": 0.5 }, "down": true },
+					"CB": { "at": { "from": "puck", "behind": 210, "side": 120 }, "down": true }
+				}
+			},
+			"phases": [{ "id": "p0", "rules": {} }]
+		})";
+		UwhScenario::Editor ed;
+		ed.SetCourtGeometry(club);
+		std::string err;
+		CHECK(ed.LoadFromJson(rel_json, err, false, "club-rel.json"));
+		const UwhScenario::Swimmer* cb = nullptr;
+		for (const auto& s : ed.GetState().swimmers)
+		{
+			if (!s.is_opponent && s.pos == "CB") { cb = &s; }
+		}
+		CHECK(cb != nullptr);
+		if (cb)
+		{
+			CHECK(std::fabs(cb->u - 0.40) < 1e-5); // 0.5 - 210/2100
+			CHECK(std::fabs(cb->v - 0.60) < 1e-5); // 0.5 + 120/1200
+			UwhScenario::UVToWorld(cb->u, cb->v, false, x, y, club);
+			CHECK(std::fabs(x - (2500.0 - 210.0)) < 1e-4);
+			CHECK(std::fabs(y - (1250.0 + 120.0)) < 1e-4);
+		}
+	}
 } // namespace
 
 int main(int argc, char** argv)
@@ -393,6 +439,7 @@ int main(int argc, char** argv)
 	TestFilenameSafetyAndBrokenFiles();
 	TestShippedPlaysLosslessRoundTrip(playbook_dir);
 	TestBlackAttackingTeamFieldAndOwnLimit();
+	TestClubCourtGeometryAndRelativePoints();
 
 	std::printf("scenario_editor_cpp: %d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

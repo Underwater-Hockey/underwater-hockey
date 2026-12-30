@@ -17,11 +17,17 @@ they only come on for the human and go back when called.
 
 ## Geometry (`ASnorkelerGameMode::GetSubBox`)
 
-| | White (defends West, goal line X 1250) | Black (defends East, goal line X 3750) |
-|---|---|---|
-| X | 1750 .. 2250 | 2750 .. 3250 |
-| Y | 2010 .. 2310 | 2010 .. 2310 |
-| Z | floor to water surface | floor to water surface |
+| Court | | White (defends West) | Black (defends East) |
+|---|---|---|---|
+| **Standard (25×15 m)** | Goal line X | 1250 | 3750 |
+| | X (5–10 m from own goal line) | 1750 .. 2250 | 2750 .. 3250 |
+| | Y (`CourtMaxY + 10 .. + 310`) | 2010 .. 2310 | 2010 .. 2310 |
+| **Club (21×12 m)** | Goal line X | 1450 | 3550 |
+| | X (5–10 m from own goal line) | 1950 .. 2450 | 2550 .. 3050 |
+| | Y (`CourtMaxY + 10 .. + 310`) | 1860 .. 2160 | 1860 .. 2160 |
+| Both | Z | floor to water surface | floor to water surface |
+
+Per **CMAS Underwater Hockey Rules of Play, Volume 1, Version 13 (February 2025)**, the substitution area keeps its fixed 5 m × 3 m size and 5–10 m offset from each team's defended goal line on both courts; `ASnorkelerGameMode::GetSubBox` reads the active `UwhCourt::CourtGeometry` and `RefreshSubBoxMarkerGeometry()` moves the rope markers when switching courts.
 
 North sideline (the officials' table is on the south deck). The box starts `SubBoxSidelineGap` 10 cm past
 the kerb's inner face (Y 2000), reaches `SubBoxDepth` 300 cm into the pool and is `SubBoxLength` 500 cm

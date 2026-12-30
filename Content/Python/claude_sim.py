@@ -29,6 +29,15 @@ import time
 P = {}   # module-level process / path registry: build Popen, sim Popen, spec paths, timestamps
 
 FORMATIONS = ('3-3', '2-3-1', '3-2-1', '3-1-2', '2-2-2')
+COURT_SIZES = ('standard', 'club')
+COURT_ARENAS = {
+    'standard': (1214.0, 3786.0, 500.0, 2000.0),
+    'club':     (1414.0, 3586.0, 650.0, 1850.0),
+}
+COURT_WALL_Y = {
+    'standard': (550.0, 1950.0),   # historic standard range (preserved for 0-diff determinism)
+    'club':     (800.0, 1700.0),   # club arena Y 650..1850 inset by ArenaWallInset (150 cm)
+}
 ARENA_X0, ARENA_X1, ARENA_Y0, ARENA_Y1 = 1214.0, 3786.0, 500.0, 2000.0
 WALL_Y_MIN, WALL_Y_MAX = 550.0, 1950.0     # game mode BotWallY clamp range along a team's wall
 BOTTOM_Z = -260.0                          # floor -300 + swim capsule half height 40
@@ -123,14 +132,16 @@ def build_script():
 
 
 # ---- presets (pure) ------------------------------------------------------------------------
-def wall_ys(n):
-    """n evenly spaced wall Ys strictly inside the BotWallY clamp range 550..1950 ((i+1)/(n+1) spacing)."""
-    return [round(WALL_Y_MIN + (WALL_Y_MAX - WALL_Y_MIN) * (i + 1) / float(n + 1), 1) for i in range(n)]
+def wall_ys(n, court='standard'):
+    """n evenly spaced wall Ys strictly inside the court's BotWallY clamp range ((i+1)/(n+1) spacing)."""
+    c = str(court or 'standard').strip().lower()
+    y_min, y_max = COURT_WALL_Y.get(c, (WALL_Y_MIN, WALL_Y_MAX))
+    return [round(y_min + (y_max - y_min) * (i + 1) / float(n + 1), 1) for i in range(n)]
 
 
-def _bots(n_white, n_black, white_skills=None, black_skills=None):
-    ws = wall_ys(n_white)
-    bs = wall_ys(n_black)
+def _bots(n_white, n_black, white_skills=None, black_skills=None, court='standard'):
+    ws = wall_ys(n_white, court=court)
+    bs = wall_ys(n_black, court=court)
     bots = [dict(team='White', y=y, skills=(white_skills[i] if white_skills else None)) for i, y in enumerate(ws)]
     bots += [dict(team='Black', y=y, skills=(black_skills[i] if black_skills else None)) for i, y in enumerate(bs)]
     return bots
@@ -163,7 +174,8 @@ def _spec(name, seed, seconds, formations, bots, referees=REFEREES, **extra):
 def kickoff(seed, white='3-3', black='3-3', n=6, seconds=90, stop_score=0, referees=REFEREES, **overrides):
     """n v n kickoff from the walls, random skills, puck on the centre spot (ResetMatch).
     stop_score > 0 = a game to that many goals (`seconds` becomes the safety cap)."""
-    s = _spec('kickoff', seed, seconds, {'White': white, 'Black': black}, _bots(n, n), referees=referees,
+    court = overrides.get('court', 'standard')
+    s = _spec('kickoff', seed, seconds, {'White': white, 'Black': black}, _bots(n, n, court=court), referees=referees,
               stop_score=(int(stop_score) or None))
     s.update(overrides)
     return s
@@ -174,11 +186,13 @@ def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', refere
     attackers already down around it, everyone else at their wall."""
     defending = 'Black' if str(defending).lower().startswith('b') else 'White'
     attacking = 'Black' if defending == 'White' else 'White'
-    bots = _bots(6, 6)
+    court = overrides.get('court', 'standard')
+    bots = _bots(6, 6, court=court)
+    ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
     if defending == 'White':
-        px, py, ax, ay = 1330.0, 600.0, 1.0, 1.0       # West corner; "inward" is +X, +Y
+        px, py, ax, ay = ax0 + 116.0, ay0 + 100.0, 1.0, 1.0    # West corner (Std 1330, 600); inward is +X, +Y
     else:
-        px, py, ax, ay = 3670.0, 1900.0, -1.0, -1.0    # East corner; inward is -X, -Y
+        px, py, ax, ay = ax1 - 116.0, ay1 - 100.0, -1.0, -1.0  # East corner (Std 3670, 1900); inward is -X, -Y
     d_idx = _team_indices(bots, defending)
     a_idx = _team_indices(bots, attacking)
     carrier = d_idx[-1]                                 # the back bot = last spawned on that side
@@ -196,9 +210,11 @@ def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', refere
 
 
 def wall(seed, seconds=45, white='3-3', black='3-3', referees=REFEREES, **overrides):
-    """6 v 6, puck on the Y 500 wall at X 2500; a White carrier on it facing +X, Black's nearest bot 300 cm ahead."""
-    bots = _bots(6, 6)
-    px, py = 2500.0, 560.0
+    """6 v 6, puck on the side wall at X 2500; a White carrier on it facing +X, Black's nearest bot 300 cm ahead."""
+    court = overrides.get('court', 'standard')
+    bots = _bots(6, 6, court=court)
+    ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
+    px, py = 2500.0, ay0 + 60.0
     w = min(_team_indices(bots, 'White'), key=lambda i: abs(bots[i]['y'] - py))
     b = min(_team_indices(bots, 'Black'), key=lambda i: abs(bots[i]['y'] - py))
     place = [_place(w, px - 40, py, 0.0), _place(b, px + 300, py, 180.0)]
@@ -208,12 +224,15 @@ def wall(seed, seconds=45, white='3-3', black='3-3', referees=REFEREES, **overri
 
 
 def goal_restart(seed, seconds=60, white='3-3', black='3-3', referees=REFEREES, **overrides):
-    """6 v 6 with three referees; the puck at (3600, 1250), 150 cm short of the East goal line, on the stick of a White
+    """6 v 6 with three referees; the puck 150 cm short of the East goal line, on the stick of a White
     carrier facing +X, everybody else at their wall. A White goal follows within seconds, so the run measures the
     whole restart sequence (Playing -> GoalSignal -> PuckReturn -> Ready -> Playing): restart_mean_s,
     puck_return_mean_s, players_at_wall_at_buzzer_frac."""
-    bots = _bots(6, 6)
-    px, py = 3600.0, 1250.0
+    court = overrides.get('court', 'standard')
+    bots = _bots(6, 6, court=court)
+    ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
+    east_goal_x = ax1 - 36.0
+    px, py = east_goal_x - 150.0, 0.5 * (ay0 + ay1)
     w = min(_team_indices(bots, 'White'), key=lambda i: abs(bots[i]['y'] - py))
     place = [_place(w, px - 40, py, 0.0)]
     s = _spec('goal_restart', seed, seconds, {'White': white, 'Black': black}, bots, referees=referees,
@@ -312,11 +331,17 @@ def validate_run_spec(spec):
             e.append('bots[%d].y %r outside 0..2500' % (i, b.get('y')))
         if b.get('skills') is not None and not isinstance(b['skills'], dict):
             e.append('bots[%d].skills must be a dict or null' % i)
+    court = spec.get('court', 'standard')
+    if not isinstance(court, str) or court.strip().lower() not in COURT_SIZES:
+        e.append('court %r not in %s' % (court, COURT_SIZES))
+        ax0, ax1, ay0, ay1 = COURT_ARENAS['standard']
+    else:
+        ax0, ax1, ay0, ay1 = COURT_ARENAS[court.strip().lower()]
     puck = spec.get('puck')
     if puck is not None:
         if not (isinstance(puck, (list, tuple)) and len(puck) == 2 and all(_num(v) for v in puck)):
             e.append('puck must be [x, y]')
-        elif not (ARENA_X0 <= puck[0] <= ARENA_X1 and ARENA_Y0 <= puck[1] <= ARENA_Y1):
+        elif not (ax0 <= puck[0] <= ax1 and ay0 <= puck[1] <= ay1):
             e.append('puck %r outside the arena' % (puck,))
     c = spec.get('carrier')
     if c is not None and (not isinstance(c, int) or isinstance(c, bool) or not (0 <= c < len(bots))):

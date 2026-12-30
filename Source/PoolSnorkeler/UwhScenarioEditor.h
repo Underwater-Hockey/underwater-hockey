@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "UwhCourtGeometry.h"
+
 namespace UwhScenario
 {
 	// Court geometry (CLAUDE.md "Conventions" & FUwhPlayFrame).
@@ -97,8 +99,10 @@ namespace UwhScenario
 
 	// ---- Pitch frame & formations -------------------------------------------
 
-	void UVToWorld(double u, double v, bool attacking_black, double& out_x, double& out_y);
-	void WorldToUV(double x, double y, bool attacking_black, double& out_u, double& out_v);
+	void UVToWorld(double u, double v, bool attacking_black, double& out_x, double& out_y,
+		const UwhCourt::CourtGeometry& court = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Standard));
+	void WorldToUV(double x, double y, bool attacking_black, double& out_u, double& out_v,
+		const UwhCourt::CourtGeometry& court = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Standard));
 	void ClampSwimmerUV(double& u, double& v);
 	void ClampPuckUV(double& u, double& v);
 
@@ -220,6 +224,8 @@ namespace UwhScenario
 		int SelectedId() const { return state_.selected_id; }
 
 		// ---- Scenario settings ----------------------------------------------
+		void SetCourtGeometry(const UwhCourt::CourtGeometry& court) { court_ = court; }
+		const UwhCourt::CourtGeometry& GetCourtGeometry() const { return court_; }
 		void SetAttackingTeam(bool attacking_black);
 		bool SetFormation(const std::string& formation);
 		bool SetOpponentsMode(const std::string& mode);
@@ -257,6 +263,7 @@ namespace UwhScenario
 			double puck_u, double puck_v, double& out_u, double& out_v) const;
 
 		State state_;
+		UwhCourt::CourtGeometry court_ = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Standard);
 		JsonValue base_json_;
 		bool has_base_ = false;
 		bool is_shipped_ = false;

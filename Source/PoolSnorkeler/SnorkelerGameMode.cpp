@@ -14,20 +14,44 @@
 #include "SnorkelerCameraRig.h"
 #include "SnorkelerSettings.h"
 #include "UwhDeckRefereeStation.h"
+#include "UwhGoalActor.h"
 #include "UwhRefDeskGameMode.h"
 
+#include "Components/BoxComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInterface.h"
 #include "Math/RandomStream.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/DateTime.h"
 #include "TimerManager.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+
+namespace
+{
+	const TCHAR* const SnorkelerCourtConfigSection = TEXT("/Script/PoolSnorkeler.SnorkelerGameMode");
+	const TCHAR* const SnorkelerCourtConfigKey     = TEXT("CourtSize");
+
+	UwhCourt::ECourtSize ToEngineFreeCourt(EUwhCourtSize Size)
+	{
+		return (Size == EUwhCourtSize::Club) ? UwhCourt::ECourtSize::Club : UwhCourt::ECourtSize::Standard;
+	}
+
+	FBox Box3ToFBox(const UwhCourt::Box3& B)
+	{
+		return FBox(FVector(B.min.x, B.min.y, B.min.z), FVector(B.max.x, B.max.y, B.max.z));
+	}
+}
 
 namespace
 {
@@ -103,6 +127,17 @@ void ASnorkelerGameMode::BeginPlay()
 	// Ready phase, so the kickoff's start signal can be scheduled for the buzzer moment.
 	SpawnSignalStation();
 
+	// Apply saved court size for interactive sessions; headless -SimSpec runs always start on Standard
+	// unless the spec explicitly sets "court": "club", keeping headless batches deterministic.
+	FString SimSpecArg;
+	const bool bHeadlessSim = FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg);
+	if (FApp::CanEverRender() && !bHeadlessSim)
+	{
+		const EUwhCourtSize SavedCourt = LoadSavedCourtSize();
+		PendingCourtSize = SavedCourt;
+		ApplyCourtSize(SavedCourt);
+	}
+
 	// The two substitution box markers (docs/substitutions.md): presentation only, hidden until a game with
 	// benches is chosen. The boxes themselves are GetSubBox, so a render-less process needs none.
 	if (FApp::CanEverRender())
@@ -124,8 +159,6 @@ void ASnorkelerGameMode::BeginPlay()
 	// spot (auto-pilot hold) and UpdateMatchPhase stands still, so the pool just sits there behind the
 	// menu. Skipped for a render-less process and for the headless sim harness (-SimSpec=), which
 	// configure their own line-ups.
-	FString SimSpecArg;
-	const bool bHeadlessSim = FParse::Value(FCommandLine::Get(), TEXT("-SimSpec="), SimSpecArg);
 	if (bShowSetupMenuAtStart && FApp::CanEverRender() && !bHeadlessSim)
 	{
 		bAwaitingSetup = true;
@@ -876,6 +909,7 @@ void ASnorkelerGameMode::ReturnToSetupMenu()
 	// No game chosen, waiting for one: RESUME disappears and UpdateMatchPhase stands still.
 	bSetupChosen = false;
 	bAwaitingSetup = true;
+	ApplyPendingCourtSizeIfNeeded();
 
 	// Puck on the spot, the human back on its own spot (a teleport that also drops a carry and ends any
 	// auto-pilot), full lungs, then held there behind the menu like at level start.
@@ -1068,6 +1102,7 @@ void ASnorkelerGameMode::RefDesk()
 
 void ASnorkelerGameMode::ResetMatch()
 {
+	ApplyPendingCourtSizeIfNeeded();
 	// Any explicit reset (the menu, the console, the experiment scripts) ends the wait for a setup.
 	bAwaitingSetup = false;
 	ScoreWhite = 0;
@@ -1130,6 +1165,7 @@ void ASnorkelerGameMode::ResetMatch()
 // ---------------------------------------------------------------------------
 void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 {
+	ApplyPendingCourtSizeIfNeeded();
 	int32 Opponents = 0;
 	int32 Teammates = 0;
 	int32 Refs = 0;
@@ -2187,4 +2223,595 @@ void ASnorkelerGameMode::ResetSubstitutions()
 			AssignBenchSlot(Bot);
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Court size switching (UwhCourtGeometry.h; standard 25x15 m / club 21x12 m)
+// ---------------------------------------------------------------------------
+EUwhCourtSize ASnorkelerGameMode::LoadSavedCourtSize()
+{
+	FString Saved;
+	EUwhCourtSize Parsed = EUwhCourtSize::Standard;
+	if (GConfig && GConfig->GetString(SnorkelerCourtConfigSection, SnorkelerCourtConfigKey, Saved, GGameUserSettingsIni)
+		&& UwhCourtSizeFromString(Saved, Parsed))
+	{
+		return Parsed;
+	}
+	return EUwhCourtSize::Standard;
+}
+
+void ASnorkelerGameMode::SaveCourtSizeChoice(EUwhCourtSize Size)
+{
+	if (!GConfig) { return; }
+	GConfig->SetString(SnorkelerCourtConfigSection, SnorkelerCourtConfigKey, UwhCourtSizeToken(Size), GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+FBox ASnorkelerGameMode::GetCourtBox() const
+{
+	return Box3ToFBox(CourtGeom.court);
+}
+
+FVector ASnorkelerGameMode::GetPenaltySpot(EUwhTeam DefendingTeam) const
+{
+	const UwhCourt::Vec3& S = (DefendingTeam == EUwhTeam::Black) ? CourtGeom.east_penalty_spot : CourtGeom.west_penalty_spot;
+	return FVector(S.x, S.y, S.z);
+}
+
+bool ASnorkelerGameMode::SetCourtSize(EUwhCourtSize NewSize, bool bSaveChoice, bool bForceImmediate)
+{
+	if (NewSize >= EUwhCourtSize::Count) { NewSize = EUwhCourtSize::Standard; }
+
+	// Never move the walls under a running match unless explicitly forced (sim harness / replay).
+	const bool bMatchRunning = bSetupChosen && !bAwaitingSetup;
+	if (!bForceImmediate && bMatchRunning)
+	{
+		PendingCourtSize = NewSize;
+		if (bSaveChoice)
+		{
+			SaveCourtSizeChoice(NewSize);
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("[Court] %s queued for next game (active court remains %s)"),
+			UwhCourtSizeToken(NewSize), UwhCourtSizeToken(ActiveCourtSize));
+		return false;
+	}
+
+	ApplyCourtSize(NewSize);
+	const bool bHonoured = (ActiveCourtSize == NewSize);
+	if (bSaveChoice)
+	{
+		SaveCourtSizeChoice(ActiveCourtSize);
+	}
+	return bHonoured;
+}
+
+void ASnorkelerGameMode::ApplyPendingCourtSizeIfNeeded()
+{
+	if (PendingCourtSize != ActiveCourtSize)
+	{
+		ApplyCourtSize(PendingCourtSize);
+	}
+}
+
+void ASnorkelerGameMode::Court(const FString& SizeName)
+{
+	EUwhCourtSize Parsed = EUwhCourtSize::Standard;
+	if (!UwhCourtSizeFromString(SizeName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("Court: unknown size '%s' (use 'standard' or 'club')"), *SizeName);
+		return;
+	}
+	const bool bAppliedNow = SetCourtSize(Parsed, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
+	UE_LOG(LogSnorkeler, Log, TEXT("Court set to %s (%s)."),
+		UwhCourtSizeToken(Parsed), bAppliedNow ? TEXT("applied now") : TEXT("takes effect next game"));
+}
+
+static TAutoConsoleVariable<int32> CVarCourtIgnoreActorNames(
+	TEXT("snorkeler.CourtIgnoreActorNames"),
+	0,
+	TEXT("1 = ignore UWH_* actor names/labels when discovering shipped court actors (forces the packaged-build material+box fallback)."),
+	ECVF_Default);
+
+int32 ASnorkelerGameMode::CollectShippedCourtActors(bool bUseNameLabels, TArray<AActor*>& OutActors) const
+{
+	OutActors.Reset();
+	UWorld* const World = GetWorld();
+	if (!World) { return 0; }
+
+	auto MatchesCourtMaterial = [](const UMaterialInterface* Mat) -> bool
+	{
+		if (!Mat) { return false; }
+		auto NameMatches = [](const FString& Name) -> bool
+		{
+			return Name.Contains(TEXT("M_CourtLine"))
+				|| Name.Contains(TEXT("M_Kerb"))
+				|| Name.Contains(TEXT("M_Goal"));
+		};
+		if (NameMatches(Mat->GetName())) { return true; }
+		if (const UMaterial* Base = Mat->GetMaterial())
+		{
+			if (NameMatches(Base->GetName())) { return true; }
+		}
+		return false;
+	};
+
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* const Actor = *It;
+		if (!IsValid(Actor) || Actor->Tags.Contains(FName(TEXT("RuntimeClubCourt")))) { continue; }
+
+		bool bIsShippedCourt = false;
+		if (Actor->IsA<AUwhGoalActor>())
+		{
+			bIsShippedCourt = true;
+		}
+		else if (const AStaticMeshActor* const MeshActor = Cast<AStaticMeshActor>(Actor))
+		{
+			if (bUseNameLabels)
+			{
+				if (Actor->GetName().StartsWith(TEXT("UWH_")))
+				{
+					bIsShippedCourt = true;
+				}
+#if WITH_EDITOR
+				if (!bIsShippedCourt && Actor->GetActorLabel().StartsWith(TEXT("UWH_")))
+				{
+					bIsShippedCourt = true;
+				}
+#endif
+			}
+			else
+			{
+				// Packaged-build fallback (actor labels are stripped outside the editor): identify
+				// court lines, kerbs (including bolted-section M_Kerb), and goal troughs (including
+				// satin-steel M_Goal) by their court materials/base materials inside the floor band.
+				const FVector Loc = Actor->GetActorLocation();
+				if (Loc.Z >= -310.0 && Loc.Z <= -240.0
+					&& Loc.X >= 1150.0 && Loc.X <= 3850.0
+					&& Loc.Y >= 450.0 && Loc.Y <= 2050.0)
+				{
+					if (const UStaticMeshComponent* const SMC = MeshActor->GetStaticMeshComponent())
+					{
+						if (MatchesCourtMaterial(SMC->GetMaterial(0)))
+						{
+							bIsShippedCourt = true;
+						}
+					}
+				}
+			}
+		}
+
+		if (bIsShippedCourt)
+		{
+			OutActors.Add(Actor);
+		}
+	}
+	return OutActors.Num();
+}
+
+bool ASnorkelerGameMode::VerifyPackagedCourtFallback(int32& OutByNameCount, int32& OutByFallbackCount, int32& OutDiffCount) const
+{
+	TArray<AActor*> ByName;
+	TArray<AActor*> ByFallback;
+	OutByNameCount = CollectShippedCourtActors(/*bUseNameLabels=*/true, ByName);
+	OutByFallbackCount = CollectShippedCourtActors(/*bUseNameLabels=*/false, ByFallback);
+
+	TSet<AActor*> NameSet(ByName);
+	TSet<AActor*> FallbackSet(ByFallback);
+	OutDiffCount = 0;
+	for (AActor* A : NameSet)
+	{
+		if (!FallbackSet.Contains(A))
+		{
+			++OutDiffCount;
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Court] fallback missed shipped actor: %s"), *A->GetName());
+		}
+	}
+	for (AActor* A : FallbackSet)
+	{
+		if (!NameSet.Contains(A))
+		{
+			++OutDiffCount;
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Court] fallback picked extra actor: %s"), *A->GetName());
+		}
+	}
+	return OutByNameCount > 0 && OutByNameCount == OutByFallbackCount && OutDiffCount == 0;
+}
+
+void ASnorkelerGameMode::CaptureShippedCourtActors()
+{
+	if (bShippedCourtCaptured) { return; }
+	UWorld* const World = GetWorld();
+	if (!World) { return; }
+	bShippedCourtCaptured = true;
+	ShippedCourtActors.Reset();
+	ShippedCourtActorCollides.Reset();
+
+	const bool bIgnoreNames = (CVarCourtIgnoreActorNames.GetValueOnGameThread() != 0);
+	TArray<AActor*> Found;
+	if (!bIgnoreNames)
+	{
+		CollectShippedCourtActors(/*bUseNameLabels=*/true, Found);
+	}
+	// In packaged builds (no editor labels, or when forced by snorkeler.CourtIgnoreActorNames=1),
+	// fall back to material + floor-band discovery.
+	if (bIgnoreNames || Found.Num() <= 2)
+	{
+		CollectShippedCourtActors(/*bUseNameLabels=*/false, Found);
+	}
+
+	for (AActor* const Actor : Found)
+	{
+		ShippedCourtActors.Add(Actor);
+		bool bCollides = Actor->GetActorEnableCollision();
+		if (const AStaticMeshActor* const MeshActor = Cast<AStaticMeshActor>(Actor))
+		{
+			if (const UStaticMeshComponent* const SMC = MeshActor->GetStaticMeshComponent())
+			{
+				bCollides = bCollides && (SMC->GetCollisionEnabled() != ECollisionEnabled::NoCollision);
+			}
+		}
+		ShippedCourtActorCollides.Add(bCollides);
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Court] captured %d shipped standard-court actors (mode=%s)"),
+		ShippedCourtActors.Num(), bIgnoreNames ? TEXT("packaged-fallback") : TEXT("labels"));
+}
+
+void ASnorkelerGameMode::EnsureClubCourtBuilt()
+{
+	if (RuntimeClubCourtActors.Num() > 0) { return; }
+	UWorld* const World = GetWorld();
+	if (!World) { return; }
+
+	const UwhCourt::CourtGeometry Club = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Club);
+	const double X0 = Club.court.min.x;
+	const double X1 = Club.court.max.x;
+	const double Y0 = Club.court.min.y;
+	const double Y1 = Club.court.max.y;
+	const double CX = Club.centre_spot.x;
+	const double CY = Club.centre_spot.y;
+	const double CourtL = Club.CourtLength();
+	const double CourtW = Club.CourtWidth();
+	const double FloorZ = Club.FloorZ();
+
+	UStaticMesh* const CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UStaticMesh* const CylMesh  = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UMaterialInterface* const LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_CourtLine.M_CourtLine"));
+	UMaterialInterface* const GoalMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_Goal.M_Goal"));
+	UMaterialInterface* const KerbMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Pool/Materials/M_Kerb.M_Kerb"));
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+
+	// 1. Visual floor markings (lines, 3 m solid goal arcs, 6 m dashed penalty arcs, 1 m corner
+	//    arcs, centre + penalty spots): instanced into one actor (2 draw calls total).
+	if (FApp::CanEverRender() && CubeMesh)
+	{
+		AActor* const LinesActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+		if (LinesActor)
+		{
+			LinesActor->Tags.Add(FName(TEXT("RuntimeClubCourt")));
+			USceneComponent* const Root = NewObject<USceneComponent>(LinesActor, TEXT("ClubLinesRoot"));
+			LinesActor->SetRootComponent(Root);
+			Root->RegisterComponent();
+
+			UInstancedStaticMeshComponent* const LineISM = NewObject<UInstancedStaticMeshComponent>(LinesActor, TEXT("ClubLineInstances"));
+			LineISM->SetStaticMesh(CubeMesh);
+			if (LineMat) { LineISM->SetMaterial(0, LineMat); }
+			LineISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			LineISM->SetCastShadow(false);
+			LineISM->SetupAttachment(Root);
+			LineISM->RegisterComponent();
+
+			UInstancedStaticMeshComponent* const SpotISM = NewObject<UInstancedStaticMeshComponent>(LinesActor, TEXT("ClubSpotInstances"));
+			SpotISM->SetStaticMesh(CylMesh ? CylMesh : CubeMesh);
+			if (LineMat) { SpotISM->SetMaterial(0, LineMat); }
+			SpotISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			SpotISM->SetCastShadow(false);
+			SpotISM->SetupAttachment(Root);
+			SpotISM->RegisterComponent();
+
+			constexpr double LineW = 5.0;
+			constexpr double LineT = 1.0;
+			const double LineZ = FloorZ + 0.5;
+			constexpr double SpotD = 30.0;
+
+			auto AddLine = [&](double LX, double LY, double Len, double YawDeg)
+			{
+				const FTransform TM(FRotator(0.0, YawDeg, 0.0), FVector(LX, LY, LineZ),
+					FVector(Len / 100.0, LineW / 100.0, LineT / 100.0));
+				LineISM->AddInstance(TM, true);
+			};
+			auto AddSpot = [&](double SX, double SY)
+			{
+				const FTransform TM(FRotator::ZeroRotator, FVector(SX, SY, LineZ),
+					FVector(SpotD / 100.0, SpotD / 100.0, LineT / 100.0));
+				SpotISM->AddInstance(TM, true);
+			};
+			auto AddArc = [&](double AX, double AY, double R, double A0Deg, double A1Deg, int32 Segs, bool bDashed)
+			{
+				const double Step = (A1Deg - A0Deg) / static_cast<double>(Segs);
+				const double Chord = 2.0 * R * FMath::Sin(FMath::DegreesToRadians(FMath::Abs(Step)) * 0.5) + LineW;
+				for (int32 i = 0; i < Segs; ++i)
+				{
+					if (bDashed && (i % 2)) { continue; }
+					const double ThDeg = A0Deg + Step * (static_cast<double>(i) + 0.5);
+					const double ThRad = FMath::DegreesToRadians(ThDeg);
+					AddLine(AX + R * FMath::Cos(ThRad), AY + R * FMath::Sin(ThRad), Chord, ThDeg + 90.0);
+				}
+			};
+
+			// Boundary, centre line, centre spot
+			AddLine(CX, Y0, CourtL, 0.0);
+			AddLine(CX, Y1, CourtL, 0.0);
+			AddLine(X0, CY, CourtW, 90.0);
+			AddLine(X1, CY, CourtW, 90.0);
+			AddLine(CX, CY, CourtW, 90.0);
+			AddSpot(CX, CY);
+
+			// CMAS Rule 1.1.7-1.1.8: fixed 3 m solid goal arc, 6 m dashed penalty arc, 3 m penalty spot
+			AddArc(X0, CY, Club.goal_arc_radius, -90.0, 90.0, 12, false);
+			AddArc(X0, CY, Club.penalty_arc_radius, -90.0, 90.0, 18, true);
+			AddSpot(Club.west_penalty_spot.x, Club.west_penalty_spot.y);
+
+			AddArc(X1, CY, Club.goal_arc_radius, 90.0, 270.0, 12, false);
+			AddArc(X1, CY, Club.penalty_arc_radius, 90.0, 270.0, 18, true);
+			AddSpot(Club.east_penalty_spot.x, Club.east_penalty_spot.y);
+
+			// CMAS Rule 1.1.10: fixed 1 m corner arcs
+			AddArc(X0, Y0, Club.corner_arc_radius, 0.0, 90.0, 4, false);
+			AddArc(X0, Y1, Club.corner_arc_radius, -90.0, 0.0, 4, false);
+			AddArc(X1, Y0, Club.corner_arc_radius, 90.0, 180.0, 4, false);
+			AddArc(X1, Y1, Club.corner_arc_radius, 180.0, 270.0, 4, false);
+
+			RuntimeClubCourtActors.Add(LinesActor);
+			RuntimeClubCourtActorCollides.Add(false);
+		}
+	}
+
+	// Helper for colliding instanced box pieces (goals & kerbs — built even under -nullrhi,
+	// batched into one UInstancedStaticMeshComponent per material so draw calls stay <= Standard).
+	auto MakeCollidingISM = [&](const TCHAR* Name, UMaterialInterface* Mat) -> UInstancedStaticMeshComponent*
+	{
+		if (!CubeMesh) { return nullptr; }
+		AActor* const Holder = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+		if (!Holder) { return nullptr; }
+		Holder->Tags.Add(FName(TEXT("RuntimeClubCourt")));
+		USceneComponent* const Root = NewObject<USceneComponent>(Holder, FName(*(FString(Name) + TEXT("Root"))));
+		Holder->SetRootComponent(Root);
+		Root->RegisterComponent();
+
+		UInstancedStaticMeshComponent* const ISM = NewObject<UInstancedStaticMeshComponent>(Holder, FName(Name));
+		ISM->SetupAttachment(Root);
+		ISM->SetMobility(EComponentMobility::Movable);
+		ISM->SetStaticMesh(CubeMesh);
+		if (Mat) { ISM->SetMaterial(0, Mat); }
+		ISM->SetCollisionProfileName(TEXT("BlockAll"));
+		ISM->RegisterComponent();
+		RuntimeClubCourtActors.Add(Holder);
+		RuntimeClubCourtActorCollides.Add(true);
+		return ISM;
+	};
+	UInstancedStaticMeshComponent* const GoalISM = MakeCollidingISM(TEXT("ClubGoalInstances"), GoalMat);
+	UMaterialInterface* const UsedKerbMat = KerbMat ? KerbMat : GoalMat;
+	UInstancedStaticMeshComponent* const KerbISM = MakeCollidingISM(TEXT("ClubKerbInstances"), UsedKerbMat);
+
+	auto AddBoxInstance = [](UInstancedStaticMeshComponent* ISM, const FVector& Loc, const FRotator& Rot, const FVector& SizeCm)
+	{
+		if (!ISM) { return; }
+		ISM->AddInstance(FTransform(Rot, Loc, SizeCm / 100.0), /*bWorldSpace=*/true);
+	};
+
+	// 2. Two 3 m goals (CMAS Rule 2.3 — fixed dimensions, identical to Scripts/build_level.py).
+	constexpr double GoalLen = 300.0;
+	constexpr double GoalH = 6.0;
+	constexpr double TroughD = 12.0;
+	constexpr double RampRun = 18.0;
+	constexpr double PlateT = 2.0;
+	const double RampAng = FMath::RadiansToDegrees(FMath::Atan2(GoalH, RampRun));
+	const double RampLen = FMath::Sqrt(GoalH * GoalH + RampRun * RampRun);
+	const double RampRad = FMath::DegreesToRadians(RampAng);
+
+	const struct { double GX; double S; } Ends[2] = { { X0, -1.0 }, { X1, 1.0 } };
+	for (const auto& E : Ends)
+	{
+		const double Yaw = (E.S > 0.0) ? 0.0 : 180.0;
+		const double NX = -E.S * FMath::Sin(RampRad);
+		const double NZ = FMath::Cos(RampRad);
+		AddBoxInstance(GoalISM,
+			FVector(E.GX + E.S * RampRun * 0.5 - NX * PlateT * 0.5, CY, FloorZ + GoalH * 0.5 - NZ * PlateT * 0.5),
+			FRotator(RampAng, Yaw, 0.0), FVector(RampLen, GoalLen, PlateT));
+		AddBoxInstance(GoalISM,
+			FVector(E.GX + E.S * (RampRun + PlateT * 0.5), CY, FloorZ + GoalH * 0.5),
+			FRotator::ZeroRotator, FVector(PlateT, GoalLen, GoalH));
+		AddBoxInstance(GoalISM,
+			FVector(E.GX + E.S * (RampRun + PlateT + TroughD * 0.5), CY, FloorZ + PlateT * 0.5),
+			FRotator::ZeroRotator, FVector(TroughD, GoalLen, PlateT));
+		AddBoxInstance(GoalISM,
+			FVector(E.GX + E.S * (RampRun + PlateT + TroughD + PlateT * 0.5), CY, FloorZ + GoalH * 0.5),
+			FRotator::ZeroRotator, FVector(PlateT, GoalLen, GoalH));
+		for (const double SY : { -1.0, 1.0 })
+		{
+			AddBoxInstance(GoalISM,
+				FVector(E.GX + E.S * (RampRun + PlateT + TroughD * 0.5), CY + SY * (GoalLen + PlateT) * 0.5, FloorZ + GoalH * 0.5),
+				FRotator::ZeroRotator, FVector(TroughD + PlateT * 2.0, PlateT, GoalH));
+		}
+	}
+
+	// 3. 40 cm kerb barrier round the club arena (inner faces X 1414..3586, Y 650..1850).
+	constexpr double KerbH = 40.0;
+	constexpr double KerbT = 8.0;
+	const double KX0 = Club.arena.min.x;
+	const double KX1 = Club.arena.max.x;
+	AddBoxInstance(KerbISM, FVector(0.5 * (KX0 + KX1), Y0 - KerbT * 0.5, FloorZ + KerbH * 0.5),
+		FRotator::ZeroRotator, FVector((KX1 - KX0) + KerbT * 2.0, KerbT, KerbH));
+	AddBoxInstance(KerbISM, FVector(0.5 * (KX0 + KX1), Y1 + KerbT * 0.5, FloorZ + KerbH * 0.5),
+		FRotator::ZeroRotator, FVector((KX1 - KX0) + KerbT * 2.0, KerbT, KerbH));
+	AddBoxInstance(KerbISM, FVector(KX0 - KerbT * 0.5, CY, FloorZ + KerbH * 0.5),
+		FRotator::ZeroRotator, FVector(KerbT, Y1 - Y0, KerbH));
+	AddBoxInstance(KerbISM, FVector(KX1 + KerbT * 0.5, CY, FloorZ + KerbH * 0.5),
+		FRotator::ZeroRotator, FVector(KerbT, Y1 - Y0, KerbH));
+
+	// 4. Club goal triggers (AUwhGoalActor) inside the club troughs.
+	const struct { double GX; double S; EUwhTeam Team; } TrigEnds[2] = {
+		{ X0, -1.0, EUwhTeam::White },
+		{ X1,  1.0, EUwhTeam::Black }
+	};
+	for (const auto& TE : TrigEnds)
+	{
+		const FVector TrigLoc(TE.GX + TE.S * Club.goal_trigger_inset, CY, FloorZ + Club.goal_trigger_extent.z);
+		const FTransform TrigTM(FRotator::ZeroRotator, TrigLoc);
+		AUwhGoalActor* const Goal = World->SpawnActorDeferred<AUwhGoalActor>(
+			AUwhGoalActor::StaticClass(), TrigTM, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (Goal)
+		{
+			Goal->SetFlags(RF_Transient);
+			Goal->Tags.Add(FName(TEXT("RuntimeClubCourt")));
+			Goal->DefendingTeam = TE.Team;
+			Goal->TriggerExtent = FVector(Club.goal_trigger_extent.x, Club.goal_trigger_extent.y, Club.goal_trigger_extent.z);
+			Goal->FinishSpawning(TrigTM);
+			RuntimeClubCourtActors.Add(Goal);
+			RuntimeClubCourtActorCollides.Add(true);
+		}
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Court] built runtime club court (21x12 m): %d actors"), RuntimeClubCourtActors.Num());
+}
+
+void ASnorkelerGameMode::SetCourtActorSetActive(bool bUseClub)
+{
+	auto ApplyActorActive = [](AActor* Actor, bool bActive, bool bShouldCollide)
+	{
+		if (!IsValid(Actor)) { return; }
+		Actor->SetActorHiddenInGame(!bActive);
+		if (AUwhGoalActor* const Goal = Cast<AUwhGoalActor>(Actor))
+		{
+			Goal->SetActorTickEnabled(bActive);
+			Goal->SetActorEnableCollision(bActive);
+			if (Goal->Trigger)
+			{
+				Goal->Trigger->SetCollisionEnabled(bActive ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+			}
+		}
+		else
+		{
+			Actor->SetActorEnableCollision(bActive && bShouldCollide);
+		}
+	};
+
+	if (bUseClub)
+	{
+		CaptureShippedCourtActors();
+		for (int32 i = 0; i < ShippedCourtActors.Num(); ++i)
+		{
+			ApplyActorActive(ShippedCourtActors[i].Get(), false, ShippedCourtActorCollides[i]);
+		}
+		EnsureClubCourtBuilt();
+		for (int32 i = 0; i < RuntimeClubCourtActors.Num(); ++i)
+		{
+			ApplyActorActive(RuntimeClubCourtActors[i].Get(), true, RuntimeClubCourtActorCollides[i]);
+		}
+	}
+	else
+	{
+		for (int32 i = 0; i < RuntimeClubCourtActors.Num(); ++i)
+		{
+			ApplyActorActive(RuntimeClubCourtActors[i].Get(), false, RuntimeClubCourtActorCollides[i]);
+		}
+		if (bShippedCourtCaptured)
+		{
+			for (int32 i = 0; i < ShippedCourtActors.Num(); ++i)
+			{
+				ApplyActorActive(ShippedCourtActors[i].Get(), true, ShippedCourtActorCollides[i]);
+			}
+		}
+	}
+}
+
+void ASnorkelerGameMode::RefreshSubBoxMarkerGeometry()
+{
+	if (SubBoxMarkers.Num() < 2) { return; }
+	const EUwhTeam Teams[2] = { EUwhTeam::White, EUwhTeam::Black };
+	for (int32 i = 0; i < 2; ++i)
+	{
+		if (ASnorkelerSubBox* const Box = Cast<ASnorkelerSubBox>(SubBoxMarkers[i].Get()))
+		{
+			Box->Configure(Teams[i], GetSubBox(Teams[i]), /*bCourtTowardMinY=*/bSubBoxesOnNorthSide);
+		}
+	}
+}
+
+void ASnorkelerGameMode::ApplyCourtSize(EUwhCourtSize Size)
+{
+	if (Size >= EUwhCourtSize::Count) { Size = EUwhCourtSize::Standard; }
+
+	// Safety guard: never switch to club unless the shipped standard-court actors (2 goal triggers
+	// plus court meshes) were actually discovered and can be hidden cleanly, so two courts can never
+	// render or collide on top of each other.
+	if (Size == EUwhCourtSize::Club)
+	{
+		CaptureShippedCourtActors();
+		int32 ShippedGoals = 0;
+		int32 ShippedMeshes = 0;
+		for (const TWeakObjectPtr<AActor>& WeakA : ShippedCourtActors)
+		{
+			if (const AActor* A = WeakA.Get())
+			{
+				if (A->IsA<AUwhGoalActor>()) { ++ShippedGoals; }
+				else if (A->IsA<AStaticMeshActor>()) { ++ShippedMeshes; }
+			}
+		}
+		if (ShippedGoals != 2 || ShippedMeshes < 16)
+		{
+			UE_LOG(LogSnorkeler, Error,
+				TEXT("[Court] refusing switch to club: captured %d shipped actors (%d goals, %d meshes; need 2 goals and >=16 court meshes); staying on standard to avoid overlapping courts."),
+				ShippedCourtActors.Num(), ShippedGoals, ShippedMeshes);
+			Size = EUwhCourtSize::Standard;
+		}
+#if WITH_EDITOR
+		else if (CVarCourtIgnoreActorNames.GetValueOnGameThread() == 0)
+		{
+			int32 ByName = 0, ByFallback = 0, Diffs = 0;
+			if (!VerifyPackagedCourtFallback(ByName, ByFallback, Diffs))
+			{
+				UE_LOG(LogSnorkeler, Error,
+					TEXT("[Court] refusing switch to club: packaged fallback mismatch (by_name=%d by_fallback=%d diffs=%d); staying on standard."),
+					ByName, ByFallback, Diffs);
+				Size = EUwhCourtSize::Standard;
+			}
+		}
+#endif
+	}
+
+	ActiveCourtSize = Size;
+	PendingCourtSize = Size;
+	CourtGeom = UwhCourt::MakeCourtGeometry(ToEngineFreeCourt(Size));
+
+	ArenaBounds = Box3ToFBox(CourtGeom.arena);
+	WestGoalX = static_cast<float>(CourtGeom.west_goal_x);
+	EastGoalX = static_cast<float>(CourtGeom.east_goal_x);
+	PuckResetXY = FVector2D(CourtGeom.centre_spot.x, CourtGeom.centre_spot.y);
+
+	SetCourtActorSetActive(Size == EUwhCourtSize::Club);
+	RefreshSubBoxMarkerGeometry();
+
+	// Keep live camera rig belt strip in sync with the active court.
+	if (ASnorkelerCameraRigPawn* const Rig = CameraRig.Get())
+	{
+		Rig->SetCourtXBounds(WestGoalX, EastGoalX);
+	}
+
+	// If sitting behind the setup menu, re-spot the human to the active court's end wall.
+	if (bAwaitingSetup)
+	{
+		ResetPlayerToOwnWall();
+		HoldHumanForKickoff();
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[Court] active=%s court=(%.0f..%.0f, %.0f..%.0f) arena=(%.0f..%.0f, %.0f..%.0f)"),
+		UwhCourtSizeToken(ActiveCourtSize),
+		CourtGeom.court.min.x, CourtGeom.court.max.x, CourtGeom.court.min.y, CourtGeom.court.max.y,
+		CourtGeom.arena.min.x, CourtGeom.arena.max.x, CourtGeom.arena.min.y, CourtGeom.arena.max.y);
 }
