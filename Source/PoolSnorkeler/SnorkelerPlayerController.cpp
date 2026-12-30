@@ -236,6 +236,7 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey9));
 	MenuBinding(InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuKey0));
 	MenuBinding(InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
+	MenuBinding(InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuBack));
 	MenuBinding(InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuMouseClick));
 	// Gamepad: without these a pad could open the menu (Start) but choose nothing in it, so a gamepad-only
 	// player could not even start a game. Each handler returns at once while the menu is closed, so A / B
@@ -1834,6 +1835,255 @@ void ASnorkelerPlayerController::OnCoachKeyReplay() { if (!MenuState.bOpen) { Co
 void ASnorkelerPlayerController::OnCoachKeySpeed()  { if (!MenuState.bOpen) { CoachCycleSpeed(); } }
 void ASnorkelerPlayerController::OnCoachKeyCamera() { if (!MenuState.bOpen) { CoachCycleCamera(); } }
 
+void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
+{
+#if UE_BUILD_SHIPPING
+	UE_LOG(LogSnorkeler, Warning, TEXT("[GraphicsMenuSmoke] not available in Shipping."));
+#else
+	const bool bQuitWhenDone = Options.Contains(TEXT("quit"));
+	const bool bStillsMode = Options.Contains(TEXT("stills"));
+	const bool bVerifyRestart = Options.Contains(TEXT("verify_restart"));
+	FString Prefix = TEXT("i27");
+	FParse::Value(*Options, TEXT("prefix="), Prefix);
+
+	struct FState
+	{
+		int32 Stage = 0;
+		int32 Failures = 0;
+		double StageTime = 0.0;
+		int32 LangIdx = 0;
+	};
+	TSharedRef<FState> State = MakeShared<FState>();
+	State->StageTime = FPlatformTime::Seconds();
+	TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, State, bQuitWhenDone, bStillsMode, bVerifyRestart, Prefix](float) -> bool
+	{
+		ASnorkelerPlayerController* PC = WeakThis.Get();
+		if (!PC) { return false; }
+		UWorld* World = PC->GetWorld();
+		const double Now = FPlatformTime::Seconds();
+		const double InStage = Now - State->StageTime;
+
+		auto Check = [State](bool bOk, const FString& What)
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] %s %s"), bOk ? TEXT("PASS") : TEXT("FAIL"), *What);
+			if (!bOk) { ++State->Failures; }
+		};
+		auto TouchAction = [PC](int32 Action) -> bool
+		{
+			for (const FSnorkelerMenuItem& Item : PC->MenuState.Items)
+			{
+				if (Item.Action == Action)
+				{
+					const FVector2D Pos = (Item.Style == ESnorkelerMenuItemStyle::Slider)
+						? FVector2D(FMath::Lerp(Item.SliderTrackLeft, Item.SliderTrackRight, 0.5f), Item.Centre.Y)
+						: Item.Centre;
+					const bool bHit = PC->HandleMenuPress(Pos, 0);
+					if (Item.Style == ESnorkelerMenuItemStyle::Slider) { PC->EndMenuSliderDrag(); }
+					return bHit;
+				}
+			}
+			return false;
+		};
+		auto Finish = [PC, State, bQuitWhenDone]() -> bool
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] DONE failures=%d"), State->Failures);
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		};
+
+		if (bVerifyRestart)
+		{
+			if (InStage < 0.5) { return true; }
+			const UwhGraphics::Preset Eff = USnorkelerGraphicsSettings::GetEffectivePreset(World);
+			const UwhGraphics::Settings Active = USnorkelerGraphicsSettings::GetActiveSettings(World);
+			const bool bPhone = UwhGraphics::IsPhone(USnorkelerGraphicsSettings::GetCurrentPlatform(World));
+			Check(Eff == UwhGraphics::Preset::Custom, FString::Printf(TEXT("restart_preset_custom (got %hs)"), UwhGraphics::PresetToken(Eff)));
+			Check(Active.Scenery == UwhGraphics::SceneryQuality::Minimal, TEXT("restart_scenery_minimal"));
+			if (!bPhone)
+			{
+				Check(Active.Water == UwhGraphics::WaterQuality::Simple, TEXT("restart_water_simple"));
+			}
+			return Finish();
+		}
+
+		if (bStillsMode)
+		{
+			static const ESnorkelerLanguage Langs[] = {
+				ESnorkelerLanguage::English,
+				ESnorkelerLanguage::German,
+				ESnorkelerLanguage::French,
+				ESnorkelerLanguage::Turkish,
+				ESnorkelerLanguage::Japanese,
+			};
+			static const TCHAR* Codes[] = { TEXT("en"), TEXT("de"), TEXT("fr"), TEXT("tr"), TEXT("ja") };
+			if (State->Stage == 0)
+			{
+				if (InStage < 0.8) { return true; }
+				PC->OpenGraphics();
+				State->Stage = 1;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 1)
+			{
+				// Wait >= 0.65s so the ~2 Hz live FPS readout populates.
+				if (InStage < 0.7) { return true; }
+				Check(!PC->GraphicsPerfReadout.IsEmpty(), FString::Printf(TEXT("live_fps_readout='%s'"), *PC->GraphicsPerfReadout));
+				// Verify every touch target height >= 44 pt.
+				const float PointPx = FMath::Max(0.01f, PC->MenuState.PointScale);
+				float MinPtH = 999.f;
+				for (const FSnorkelerMenuItem& Item : PC->MenuState.Items)
+				{
+					MinPtH = FMath::Min(MinPtH, static_cast<float>(Item.HalfSize.Y * 2.0) / PointPx);
+				}
+				Check(MinPtH >= 43.9f, FString::Printf(TEXT("min_touch_target_height_pt=%.1f"), MinPtH));
+				State->Stage = 2;
+				State->LangIdx = 0;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 2)
+			{
+				if (State->LangIdx >= UE_ARRAY_COUNT(Langs))
+				{
+					USnorkelerLocalization::SetLanguage(ESnorkelerLanguage::English);
+					return Finish();
+				}
+				USnorkelerLocalization::SetLanguage(Langs[State->LangIdx]);
+				PC->UpdateMenuState();
+				State->Stage = 3;
+				State->StageTime = Now;
+				return true;
+			}
+			if (State->Stage == 3)
+			{
+				if (InStage < 0.25) { return true; }
+				const FString ShotDir = FPaths::ScreenShotDir() / TEXT("Issue27");
+				IFileManager::Get().MakeDirectory(*ShotDir, true);
+				const FString ShotName = ShotDir / FString::Printf(TEXT("%s_%s.png"), *Prefix, Codes[State->LangIdx]);
+				FScreenshotRequest::RequestScreenshot(ShotName, true, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[GraphicsMenuSmoke] screenshot %s"), *ShotName);
+				++State->LangIdx;
+				State->Stage = 2;
+				State->StageTime = Now;
+				return true;
+			}
+			return Finish();
+		}
+
+		// Full interactive functional test (actions + touch hits + live values + ini + BACK).
+		if (State->Stage == 0)
+		{
+			if (InStage < 0.8) { return true; }
+			const bool bPhone = UwhGraphics::IsPhone(USnorkelerGraphicsSettings::GetCurrentPlatform(World));
+			PC->OpenSettings();
+			PC->UpdateMenuState();
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Settings, TEXT("open_settings"));
+			Check(TouchAction(SnorkelerMenuAction_OpenGraphics), TEXT("touch_graphics_chip"));
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Graphics, TEXT("page_is_graphics"));
+
+			// Verify platform-appropriate item visibility.
+			auto HasItem = [PC](int32 Act)
+			{
+				return PC->MenuState.Items.ContainsByPredicate([Act](const FSnorkelerMenuItem& I) { return I.Action == Act; });
+			};
+			Check(HasItem(SnorkelerMenuAction_GraphicsPresetUltra) == !bPhone, TEXT("ultra_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsWater) == !bPhone, TEXT("water_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsRenderScale) == !bPhone, TEXT("render_scale_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsLumen) == !bPhone, TEXT("lumen_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsVSync) == !bPhone, TEXT("vsync_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsWindowMode) == !bPhone, TEXT("window_mode_pc_only"));
+			Check(HasItem(SnorkelerMenuAction_GraphicsResolution) == !bPhone, TEXT("resolution_pc_only"));
+
+			// Test PC Auto -> Custom starts from live active values, NOT Ultra.
+			if (!bPhone)
+			{
+				PC->ChooseMenuItem(SnorkelerMenuAction_GraphicsPresetAuto);
+				const UwhGraphics::Settings BeforeAuto = USnorkelerGraphicsSettings::GetActiveSettings(World);
+				Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Auto, TEXT("pc_auto_active"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsScenery), TEXT("touch_scenery_from_auto"));
+				const UwhGraphics::Settings AfterToggle = USnorkelerGraphicsSettings::GetActiveSettings(World);
+				Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Custom, TEXT("auto_to_custom"));
+				Check(AfterToggle.Scenery != BeforeAuto.Scenery, TEXT("scenery_flipped"));
+				Check(AfterToggle.ShadowQuality == BeforeAuto.ShadowQuality,
+					FString::Printf(TEXT("auto_to_custom_kept_shadow (%d==%d)"), AfterToggle.ShadowQuality, BeforeAuto.ShadowQuality));
+				Check(AfterToggle.GlobalIlluminationQuality == BeforeAuto.GlobalIlluminationQuality,
+					FString::Printf(TEXT("auto_to_custom_kept_gi (%d==%d)"), AfterToggle.GlobalIlluminationQuality, BeforeAuto.GlobalIlluminationQuality));
+			}
+
+			// Exercise presets by menu action and touch hit.
+			PC->ChooseMenuItem(SnorkelerMenuAction_GraphicsPresetLow);
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Low, TEXT("action_low"));
+			Check(TouchAction(SnorkelerMenuAction_GraphicsPresetMedium), TEXT("touch_medium"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Medium, TEXT("preset_is_medium"));
+			Check(TouchAction(SnorkelerMenuAction_GraphicsPresetHigh), TEXT("touch_high"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::High, TEXT("preset_is_high"));
+			if (!bPhone)
+			{
+				Check(TouchAction(SnorkelerMenuAction_GraphicsPresetUltra), TEXT("touch_ultra"));
+				Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Ultra, TEXT("preset_is_ultra"));
+			}
+
+			// Exercise sliders and every toggle by touch hit position.
+			Check(TouchAction(SnorkelerMenuAction_GraphicsFrameRate), TEXT("touch_frame_rate_slider"));
+			const int32 ShadowBefore = USnorkelerGraphicsSettings::GetActiveSettings(World).ShadowQuality;
+			Check(TouchAction(SnorkelerMenuAction_GraphicsShadows), TEXT("touch_shadows"));
+			Check(USnorkelerGraphicsSettings::GetActiveSettings(World).ShadowQuality != ShadowBefore, TEXT("shadows_changed"));
+
+			const float DetailBefore = USnorkelerGraphicsSettings::GetActiveSettings(World).PawnDetailMultiplier;
+			Check(TouchAction(SnorkelerMenuAction_GraphicsPlayerDetail), TEXT("touch_player_detail"));
+			Check(!FMath::IsNearlyEqual(USnorkelerGraphicsSettings::GetActiveSettings(World).PawnDetailMultiplier, DetailBefore), TEXT("detail_changed"));
+
+			Check(TouchAction(SnorkelerMenuAction_GraphicsScenery), TEXT("touch_scenery"));
+			Check(USnorkelerGraphicsSettings::GetActiveSettings(World).Scenery == UwhGraphics::SceneryQuality::Minimal, TEXT("scenery_minimal"));
+
+			if (!bPhone)
+			{
+				Check(TouchAction(SnorkelerMenuAction_GraphicsRenderScale), TEXT("touch_render_scale_slider"));
+				Check(FMath::IsNearlyEqual(USnorkelerGraphicsSettings::GetActiveSettings(World).ScreenPercentage, 75.f, 1.f), TEXT("render_scale_75"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsWater), TEXT("touch_water"));
+				Check(USnorkelerGraphicsSettings::GetActiveSettings(World).Water == UwhGraphics::WaterQuality::Simple, TEXT("water_simple"));
+
+				const bool LumenBefore = USnorkelerGraphicsSettings::GetActiveSettings(World).GlobalIlluminationQuality > 0;
+				Check(TouchAction(SnorkelerMenuAction_GraphicsLumen), TEXT("touch_lumen"));
+				Check((USnorkelerGraphicsSettings::GetActiveSettings(World).GlobalIlluminationQuality > 0) != LumenBefore, TEXT("lumen_toggled"));
+
+				const int32 AaBefore = USnorkelerGraphicsSettings::GetActiveSettings(World).AntiAliasingQuality;
+				Check(TouchAction(SnorkelerMenuAction_GraphicsAntiAliasing), TEXT("touch_aa"));
+				Check(USnorkelerGraphicsSettings::GetActiveSettings(World).AntiAliasingQuality != AaBefore, TEXT("aa_changed"));
+
+				// Verify VSync, WindowMode, Resolution confirm/revert do NOT undo our active preset CVars.
+				const int32 PresetShadowNow = USnorkelerGraphicsSettings::GetActiveSettings(World).ShadowQuality;
+				const bool VSyncBefore = USnorkelerGraphicsSettings::GetVSyncEnabled();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsVSync), TEXT("touch_vsync"));
+				Check(USnorkelerGraphicsSettings::GetVSyncEnabled() != VSyncBefore, TEXT("vsync_toggled"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsWindowMode), TEXT("touch_window_mode"));
+
+				// Test resolution pending + revert.
+				const FIntPoint ResBefore = USnorkelerGraphicsSettings::GetScreenResolution();
+				Check(TouchAction(SnorkelerMenuAction_GraphicsResolution), TEXT("touch_resolution"));
+				Check(USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("res_confirm_pending"));
+				Check(TouchAction(SnorkelerMenuAction_GraphicsRevertResolution), TEXT("touch_revert_resolution"));
+				Check(!USnorkelerGraphicsSettings::IsResolutionConfirmPending(), TEXT("res_reverted_not_pending"));
+				Check(USnorkelerGraphicsSettings::GetScreenResolution() == ResBefore, TEXT("res_reverted_value"));
+
+				const IConsoleVariable* ShadowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
+				Check(ShadowCVar && ShadowCVar->GetInt() == PresetShadowNow, TEXT("gus_did_not_undo_preset_shadow"));
+			}
+
+			// Verify BACK returns to Settings and keeps the saved state.
+			Check(TouchAction(SnorkelerMenuAction_Back), TEXT("touch_back"));
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Settings, TEXT("back_returned_to_settings"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Custom, TEXT("back_kept_custom"));
+			return Finish();
+		}
+		return Finish();
+	}));
+#endif
+}
+
 void ASnorkelerPlayerController::CoachSmokeTest(const FString& Options)
 {
 #if UE_BUILD_SHIPPING
@@ -2089,6 +2339,7 @@ void ASnorkelerPlayerController::OpenMenu()
 void ASnorkelerPlayerController::CloseMenu()
 {
 	// The game mode keeps the menu up until a game has been chosen, whatever the player presses.
+	USnorkelerGraphicsSettings::RevertPendingResolution();
 	bMenuRequested = false;
 	UpdateMenuState();
 }
@@ -2105,6 +2356,18 @@ void ASnorkelerPlayerController::OpenSettings()
 	bMenuRequested = true;
 	UpdateMenuState();
 	MenuState.Page = ESnorkelerMenuPage::Settings;
+	UpdateMenuState();
+}
+
+void ASnorkelerPlayerController::OpenGraphics()
+{
+	bMenuRequested = true;
+	UpdateMenuState();
+	MenuState.Page = ESnorkelerMenuPage::Graphics;
+	GraphicsPerfLastTickSeconds = 0.0;
+	GraphicsPerfAccumSeconds = 0.0;
+	GraphicsPerfAccumFrames = 0;
+	GraphicsPerfReadout.Reset();
 	UpdateMenuState();
 }
 
@@ -2705,6 +2968,11 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		UpdateCoachLayout(SizeX, SizeY);
 		return;
 	}
+	if (MenuState.Page == ESnorkelerMenuPage::Graphics)
+	{
+		UpdateGraphicsLayout(SizeX, SizeY);
+		return;
+	}
 
 	const float PointPx = GetPointScale(SizeX, SizeY);
 	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
@@ -2878,20 +3146,49 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	// beside the VENUE heading.
 	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::HomeGameSettings), FString(), SizeX, SizeY);
 
-	// LANGUAGE: a Row chip (label, the language in use, a chevron) opening its own page. Same height and
-	// vertical centre as BACK (AddMenuHeader).
+	auto PresetLabelForChip = [](UwhGraphics::Preset P) -> const TCHAR*
+	{
+		switch (P)
+		{
+		case UwhGraphics::Preset::Low:    return SnkText(ESnorkelerText::GraphicsPresetLow);
+		case UwhGraphics::Preset::Medium: return SnkText(ESnorkelerText::GraphicsPresetMedium);
+		case UwhGraphics::Preset::High:   return SnkText(ESnorkelerText::GraphicsPresetHigh);
+		case UwhGraphics::Preset::Ultra:  return SnkText(ESnorkelerText::GraphicsPresetUltra);
+		case UwhGraphics::Preset::Custom: return SnkText(ESnorkelerText::GraphicsPresetCustom);
+		case UwhGraphics::Preset::Auto:
+		default:                          return SnkText(ESnorkelerText::GraphicsPresetAuto);
+		}
+	};
+
+	// LANGUAGE and GRAPHICS chips at the right-hand end of the header (same 44 pt height & vertical centre as BACK).
+	const float ChipHalfW = 78.f * PointPx;
+	const float ChipGap = 8.f * PointPx;
+	const float HeaderMidY = Safe.Top + 26.f * PointPx;
+	const float RightEdge = static_cast<float>(SizeX) - Safe.Right;
+
 	const ESnorkelerLanguage LanguageNow = USnorkelerLocalization::GetLanguage();
 	FSnorkelerMenuItem LanguageRow;
 	LanguageRow.Style = ESnorkelerMenuItemStyle::Row;
 	LanguageRow.Label = SnkText(ESnorkelerText::SettingsLanguage);
 	LanguageRow.Detail = USnorkelerLocalization::GetLanguageName(LanguageNow, LanguageNow);
 	LanguageRow.Action = SnorkelerMenuAction_OpenLanguage;
-	LanguageRow.HalfSize = FVector2D(95.f * PointPx, 22.f * PointPx);
-	LanguageRow.Centre = FVector2D(static_cast<float>(SizeX) - Safe.Right - 95.f * PointPx, Safe.Top + 26.f * PointPx);
+	LanguageRow.HalfSize = FVector2D(ChipHalfW, 22.f * PointPx);
+	LanguageRow.Centre = FVector2D(RightEdge - ChipHalfW, HeaderMidY);
+
+	const UwhGraphics::Preset GraphicsPresetNow = USnorkelerGraphicsSettings::GetEffectivePreset(GetWorld());
+	FSnorkelerMenuItem GraphicsRow;
+	GraphicsRow.Style = ESnorkelerMenuItemStyle::Row;
+	GraphicsRow.Label = SnkText(ESnorkelerText::SettingsGraphics);
+	GraphicsRow.Detail = PresetLabelForChip(GraphicsPresetNow);
+	GraphicsRow.Action = SnorkelerMenuAction_OpenGraphics;
+	GraphicsRow.HalfSize = FVector2D(ChipHalfW, 22.f * PointPx);
+	GraphicsRow.Centre = FVector2D(LanguageRow.Centre.X - ChipHalfW * 2.f - ChipGap, HeaderMidY);
+
+	MenuState.Items.Add(GraphicsRow);
 	MenuState.Items.Add(LanguageRow);
-	// The title stops short of the chip.
+	// The title stops short of the leftmost header chip.
 	MenuState.TitleMaxWidth = FMath::Max(40.f * PointPx,
-		static_cast<float>(LanguageRow.Centre.X - LanguageRow.HalfSize.X - MenuState.TitleAnchor.X) - 16.f * PointPx);
+		static_cast<float>(GraphicsRow.Centre.X - GraphicsRow.HalfSize.X - MenuState.TitleAnchor.X) - 16.f * PointPx);
 
 	const ASnorkelerVenue* VenueNow = GetVenueActor();
 	const EUwhVenue VenueInUse = VenueNow ? VenueNow->GetVenue() : ASnorkelerVenue::LoadSavedVenue();
@@ -3045,6 +3342,258 @@ void ASnorkelerPlayerController::UpdateLanguageLayout(int32 SizeX, int32 SizeY)
 		Item.Centre = FVector2D(AreaLeft + TileW * 0.5f + (Index % Columns) * (TileW + Gap),
 			CursorY + TileH * 0.5f + (Index / Columns) * (TileH + Gap));
 		MenuState.Items.Add(Item);
+	}
+}
+
+void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+
+	const UWorld* World = GetWorld();
+	const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+	const bool bPhone = UwhGraphics::IsPhone(Plat);
+	const UwhGraphics::Preset EffPreset = USnorkelerGraphicsSettings::GetEffectivePreset(World);
+	const UwhGraphics::Settings Active = USnorkelerGraphicsSettings::GetActiveSettings(World);
+
+	float CursorY = AddMenuHeader(SnkText(ESnorkelerText::SettingsGraphics), GraphicsPerfReadout, SizeX, SizeY) + 4.f * PointPx;
+
+	const float AreaLeft = Safe.Left;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
+	const float Gap = 10.f * PointPx;
+	const float HeadingH = 16.f * PointPx;
+
+	// --- Row 1: PRESETS (ChoiceTiles, with CURRENT pill; CUSTOM shown on heading when a toggle differs) ---
+	FSnorkelerMenuHeading PresetHeading;
+	PresetHeading.Text = SnkText(ESnorkelerText::GraphicsPresetHeading);
+	if (EffPreset == UwhGraphics::Preset::Custom)
+	{
+		PresetHeading.Detail = SnkText(ESnorkelerText::GraphicsPresetCustom);
+	}
+	else
+	{
+		PresetHeading.Detail = SnkText((bTouchControlsEnabled || bPhone) ? ESnorkelerText::MenuChangesApply : ESnorkelerText::GraphicsKeys);
+	}
+	PresetHeading.Anchor = FVector2D(AreaLeft, CursorY + 7.f * PointPx);
+	MenuState.Headings.Add(PresetHeading);
+	CursorY += HeadingH;
+
+	const bool bConfirmPending = !bPhone && USnorkelerGraphicsSettings::IsResolutionConfirmPending();
+	const float SliderH = 52.f * PointPx;
+	const float RowH = (bPhone ? 52.f : 48.f) * PointPx;
+	const float ConfirmH = bConfirmPending ? (44.f * PointPx + Gap) : 0.f;
+	const float RowsBelowPresets = bPhone
+		? (Gap + SliderH + Gap + RowH)
+		: (Gap + SliderH + Gap + RowH + Gap + RowH + ConfirmH);
+	const float PresetH = FMath::Clamp(AreaBottom - CursorY - RowsBelowPresets, 58.f * PointPx, bPhone ? 88.f * PointPx : 82.f * PointPx);
+
+	struct FPresetTile { UwhGraphics::Preset PresetVal; ESnorkelerText Label; int32 Action; };
+	TArray<FPresetTile, TInlineAllocator<5>> Presets;
+	Presets.Add({ UwhGraphics::Preset::Auto,   ESnorkelerText::GraphicsPresetAuto,   SnorkelerMenuAction_GraphicsPresetAuto });
+	Presets.Add({ UwhGraphics::Preset::Low,    ESnorkelerText::GraphicsPresetLow,    SnorkelerMenuAction_GraphicsPresetLow });
+	Presets.Add({ UwhGraphics::Preset::Medium, ESnorkelerText::GraphicsPresetMedium, SnorkelerMenuAction_GraphicsPresetMedium });
+	Presets.Add({ UwhGraphics::Preset::High,   ESnorkelerText::GraphicsPresetHigh,   SnorkelerMenuAction_GraphicsPresetHigh });
+	if (!bPhone)
+	{
+		Presets.Add({ UwhGraphics::Preset::Ultra, ESnorkelerText::GraphicsPresetUltra, SnorkelerMenuAction_GraphicsPresetUltra });
+	}
+
+	const float PresetW = (AreaWidth - Gap * (Presets.Num() - 1)) / Presets.Num();
+	for (int32 Index = 0; Index < Presets.Num(); ++Index)
+	{
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::ChoiceTile;
+		Item.Label = SnkText(Presets[Index].Label);
+		if (Presets[Index].PresetVal == UwhGraphics::Preset::Auto)
+		{
+			Item.Detail = SnkText(bPhone ? ESnorkelerText::GraphicsAutoPhoneDetail : ESnorkelerText::GraphicsAutoPcDetail);
+		}
+		Item.Action = Presets[Index].Action;
+		Item.bCurrent = (EffPreset == Presets[Index].PresetVal);
+		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
+		Item.HalfSize = FVector2D(PresetW * 0.5f, PresetH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + PresetW * 0.5f + Index * (PresetW + Gap), CursorY + PresetH * 0.5f);
+		MenuState.Items.Add(Item);
+	}
+	CursorY += PresetH + Gap;
+
+	// --- Row 2: SLIDERS (PC: RENDER SCALE + FRAME RATE; Phone: FRAME RATE only; #28 owns live phone resize) ---
+	const TArray<int32> Rates = USnorkelerGraphicsSettings::GetSupportedFrameRates(World);
+	int32 RateIdx = 0;
+	int32 BestRateDiff = MAX_int32;
+	for (int32 i = 0; i < Rates.Num(); ++i)
+	{
+		if (Rates[i] == Active.FrameCap) { RateIdx = i; BestRateDiff = 0; break; }
+		const int32 Diff = (Active.FrameCap == 0 || Rates[i] == 0) ? 10000 : FMath::Abs(Rates[i] - Active.FrameCap);
+		if (Diff < BestRateDiff) { BestRateDiff = Diff; RateIdx = i; }
+	}
+	const FString FpsValText = (Active.FrameCap <= 0)
+		? FString(SnkText(ESnorkelerText::GraphicsFrameRateDisplay))
+		: FString::Printf(TEXT("%d FPS"), Active.FrameCap);
+
+	auto MakeFrameRateSlider = [&](float LeftX, float Width)
+	{
+		FSnorkelerMenuItem FpsItem;
+		FpsItem.Style = ESnorkelerMenuItemStyle::Slider;
+		FpsItem.Label = SnkText(ESnorkelerText::GraphicsFrameRate);
+		FpsItem.SliderValueText = FpsValText;
+		FpsItem.Action = SnorkelerMenuAction_GraphicsFrameRate;
+		FpsItem.bCurrent = (EffPreset == UwhGraphics::Preset::Custom);
+		FpsItem.SliderValue = static_cast<float>(RateIdx);
+		FpsItem.SliderMin = 0.f;
+		FpsItem.SliderMax = static_cast<float>(FMath::Max(1, Rates.Num() - 1));
+		FpsItem.SliderAnchorValue = 0.f;
+		for (int32 Rate : Rates)
+		{
+			FpsItem.SliderMarkLabels.Add(Rate <= 0
+				? FString(TEXT("Max"))
+				: FString::Printf(TEXT("%d"), Rate));
+		}
+		FpsItem.HalfSize = FVector2D(Width * 0.5f, SliderH * 0.5f);
+		FpsItem.Centre = FVector2D(LeftX + Width * 0.5f, CursorY + SliderH * 0.5f);
+		const float LabelRoom = FMath::Min(156.f * PointPx, Width * 0.42f);
+		FpsItem.SliderTrackLeft = LeftX + LabelRoom;
+		FpsItem.SliderTrackRight = LeftX + Width - 20.f * PointPx;
+		MenuState.Items.Add(FpsItem);
+	};
+
+	if (bPhone)
+	{
+		MakeFrameRateSlider(AreaLeft, AreaWidth);
+	}
+	else
+	{
+		const float HalfW = (AreaWidth - Gap) * 0.5f;
+		FSnorkelerMenuItem ScaleItem;
+		ScaleItem.Style = ESnorkelerMenuItemStyle::Slider;
+		ScaleItem.Label = SnkText(ESnorkelerText::GraphicsRenderScale);
+		ScaleItem.SliderValueText = FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Active.ScreenPercentage));
+		ScaleItem.Action = SnorkelerMenuAction_GraphicsRenderScale;
+		ScaleItem.bCurrent = !FMath::IsNearlyEqual(Active.ScreenPercentage, 100.f, 0.5f);
+		ScaleItem.SliderValue = FMath::Clamp(Active.ScreenPercentage, 50.f, 100.f);
+		ScaleItem.SliderMin = 50.f;
+		ScaleItem.SliderMax = 100.f;
+		ScaleItem.SliderAnchorValue = 50.f;
+		ScaleItem.SliderMarkLabels = { TEXT("50%"), TEXT("75%"), TEXT("100%") };
+		ScaleItem.HalfSize = FVector2D(HalfW * 0.5f, SliderH * 0.5f);
+		ScaleItem.Centre = FVector2D(AreaLeft + HalfW * 0.5f, CursorY + SliderH * 0.5f);
+		const float LabelRoom = FMath::Min(156.f * PointPx, HalfW * 0.42f);
+		ScaleItem.SliderTrackLeft = AreaLeft + LabelRoom;
+		ScaleItem.SliderTrackRight = AreaLeft + HalfW - 20.f * PointPx;
+		MenuState.Items.Add(ScaleItem);
+
+		MakeFrameRateSlider(AreaLeft + HalfW + Gap, HalfW);
+	}
+	CursorY += SliderH + Gap;
+
+	// --- Row 3: Core toggles (Phone: SHADOWS, PLAYER DETAIL, SCENERY; PC adds WATER) ---
+	auto QualityLevelText = [](int32 Level) -> const TCHAR*
+	{
+		switch (Level)
+		{
+		case 0: return SnkText(ESnorkelerText::GraphicsOff);
+		case 1: return SnkText(ESnorkelerText::GraphicsValLow);
+		case 2: return SnkText(ESnorkelerText::GraphicsValHigh);
+		default: return SnkText(ESnorkelerText::GraphicsValUltra);
+		}
+	};
+	auto DetailLevelText = [](float Mult) -> const TCHAR*
+	{
+		if (Mult <= 0.625f) { return SnkText(ESnorkelerText::GraphicsValLow); }
+		if (Mult <= 0.875f) { return SnkText(ESnorkelerText::GraphicsValMedium); }
+		if (Mult <= 1.25f)  { return SnkText(ESnorkelerText::GraphicsValHigh); }
+		return SnkText(ESnorkelerText::GraphicsValUltra);
+	};
+
+	struct FToggleChip { FString Label; FString Value; int32 Action; };
+	TArray<FToggleChip, TInlineAllocator<5>> Row3;
+	Row3.Add({ SnkText(ESnorkelerText::GraphicsShadows), QualityLevelText(Active.ShadowQuality), SnorkelerMenuAction_GraphicsShadows });
+	if (!bPhone)
+	{
+		Row3.Add({ SnkText(ESnorkelerText::GraphicsWater),
+			SnkText(Active.Water == UwhGraphics::WaterQuality::Full ? ESnorkelerText::GraphicsFull : ESnorkelerText::GraphicsSimple),
+			SnorkelerMenuAction_GraphicsWater });
+	}
+	Row3.Add({ SnkText(ESnorkelerText::GraphicsPlayerDetail), DetailLevelText(Active.PawnDetailMultiplier), SnorkelerMenuAction_GraphicsPlayerDetail });
+	Row3.Add({ SnkText(ESnorkelerText::GraphicsScenery),
+		SnkText(Active.Scenery == UwhGraphics::SceneryQuality::Minimal ? ESnorkelerText::GraphicsMinimal : ESnorkelerText::GraphicsFull),
+		SnorkelerMenuAction_GraphicsScenery });
+
+	const float Row3W = (AreaWidth - Gap * (Row3.Num() - 1)) / Row3.Num();
+	for (int32 i = 0; i < Row3.Num(); ++i)
+	{
+		FSnorkelerMenuItem Item;
+		Item.Style = ESnorkelerMenuItemStyle::Row;
+		Item.Label = Row3[i].Label;
+		Item.Detail = Row3[i].Value;
+		Item.Action = Row3[i].Action;
+		Item.HalfSize = FVector2D(Row3W * 0.5f, RowH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + Row3W * 0.5f + i * (Row3W + Gap), CursorY + RowH * 0.5f);
+		MenuState.Items.Add(Item);
+	}
+	CursorY += RowH + Gap;
+
+	// --- Row 4 (PC only): LUMEN, ANTI-ALIASING, VSYNC, WINDOW MODE, RESOLUTION ---
+	if (!bPhone)
+	{
+		const bool bLumenOn = (Active.GlobalIlluminationQuality > 0 || Active.ReflectionQuality > 0);
+		const FString AaText = (Active.AntiAliasingQuality <= 0)
+			? FString(SnkText(ESnorkelerText::GraphicsOff))
+			: ((Active.AntiAliasingQuality == 1) ? FString(TEXT("FXAA")) : FString(TEXT("TSR")));
+		const bool bVSync = USnorkelerGraphicsSettings::GetVSyncEnabled();
+		const EWindowMode::Type WinMode = USnorkelerGraphicsSettings::GetWindowMode();
+		const TCHAR* WinModeText = SnkText(ESnorkelerText::GraphicsWindowed);
+		if (WinMode == EWindowMode::Fullscreen)              { WinModeText = SnkText(ESnorkelerText::GraphicsWindowFullscreen); }
+		else if (WinMode == EWindowMode::WindowedFullscreen) { WinModeText = SnkText(ESnorkelerText::GraphicsWindowBorderless); }
+		const FIntPoint CurRes = USnorkelerGraphicsSettings::GetScreenResolution();
+		const FString ResText = FString::Printf(TEXT("%dx%d"), CurRes.X, CurRes.Y);
+
+		TArray<FToggleChip, TInlineAllocator<5>> Row4;
+		Row4.Add({ SnkText(ESnorkelerText::GraphicsLumen), SnkText(bLumenOn ? ESnorkelerText::GraphicsOn : ESnorkelerText::GraphicsOff), SnorkelerMenuAction_GraphicsLumen });
+		Row4.Add({ SnkText(ESnorkelerText::GraphicsAntiAliasing), AaText, SnorkelerMenuAction_GraphicsAntiAliasing });
+		Row4.Add({ SnkText(ESnorkelerText::GraphicsVSync), SnkText(bVSync ? ESnorkelerText::GraphicsOn : ESnorkelerText::GraphicsOff), SnorkelerMenuAction_GraphicsVSync });
+		Row4.Add({ SnkText(ESnorkelerText::GraphicsWindowMode), WinModeText, SnorkelerMenuAction_GraphicsWindowMode });
+		Row4.Add({ SnkText(ESnorkelerText::GraphicsResolution), ResText, SnorkelerMenuAction_GraphicsResolution });
+
+		const float Row4W = (AreaWidth - Gap * (Row4.Num() - 1)) / Row4.Num();
+		for (int32 i = 0; i < Row4.Num(); ++i)
+		{
+			FSnorkelerMenuItem Item;
+			Item.Style = ESnorkelerMenuItemStyle::Row;
+			Item.Label = Row4[i].Label;
+			Item.Detail = Row4[i].Value;
+			Item.Action = Row4[i].Action;
+			Item.HalfSize = FVector2D(Row4W * 0.5f, RowH * 0.5f);
+			Item.Centre = FVector2D(AreaLeft + Row4W * 0.5f + i * (Row4W + Gap), CursorY + RowH * 0.5f);
+			MenuState.Items.Add(Item);
+		}
+		CursorY += RowH + Gap;
+
+		if (bConfirmPending)
+		{
+			const float BtnW = (AreaWidth - Gap) * 0.5f;
+			const float BtnH = 44.f * PointPx;
+			const int32 SecLeft = FMath::Max(1, FMath::CeilToInt(USnorkelerGraphicsSettings::GetResolutionConfirmRemainingSeconds()));
+
+			FSnorkelerMenuItem KeepBtn;
+			KeepBtn.Style = ESnorkelerMenuItemStyle::Primary;
+			KeepBtn.Label = SnkText(ESnorkelerText::GraphicsKeepResolution);
+			KeepBtn.Action = SnorkelerMenuAction_GraphicsConfirmResolution;
+			KeepBtn.HalfSize = FVector2D(BtnW * 0.5f, BtnH * 0.5f);
+			KeepBtn.Centre = FVector2D(AreaLeft + BtnW * 0.5f, CursorY + BtnH * 0.5f);
+			MenuState.Items.Add(KeepBtn);
+
+			FSnorkelerMenuItem RevertBtn;
+			RevertBtn.Style = ESnorkelerMenuItemStyle::Danger;
+			RevertBtn.bCurrent = true;
+			RevertBtn.Label = USnorkelerLocalization::Format(ESnorkelerText::GraphicsRevertResolution, { SecLeft });
+			RevertBtn.Action = SnorkelerMenuAction_GraphicsRevertResolution;
+			RevertBtn.HalfSize = FVector2D(BtnW * 0.5f, BtnH * 0.5f);
+			RevertBtn.Centre = FVector2D(AreaLeft + BtnW + Gap + BtnW * 0.5f, CursorY + BtnH * 0.5f);
+			MenuState.Items.Add(RevertBtn);
+		}
 	}
 }
 
@@ -3206,16 +3755,29 @@ bool ASnorkelerPlayerController::HandleMenuPress(const FVector2D& ScreenPos, int
 				EndGameArmedUntil = 0.0;
 				if (ScreenPos.X < Item.SliderTrackLeft - 16.f * MenuState.PointScale)
 				{
-					// The label and value left of the track: back to normal speed.
-					USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+					if (Item.Action == SnorkelerMenuAction_GraphicsRenderScale)
+					{
+						USnorkelerGraphicsSettings::SetRenderScale(GetWorld(), 100.f, true);
+					}
+					else if (Item.Action == SnorkelerMenuAction_GraphicsFrameRate)
+					{
+						const TArray<int32> Rates = USnorkelerGraphicsSettings::GetSupportedFrameRates(GetWorld());
+						const int32 Cur = USnorkelerGraphicsSettings::GetActiveSettings(GetWorld()).FrameCap;
+						int32 Idx = Rates.IndexOfByKey(Cur);
+						Idx = (Idx == INDEX_NONE) ? 0 : ((Idx + 1) % FMath::Max(1, Rates.Num()));
+						if (Rates.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetFrameCap(GetWorld(), Rates[Idx], true); }
+					}
+					else
+					{
+						USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+					}
 					UpdateMenuState();
 					return true;
 				}
-				// Mouse-as-touch in PIE reports a press as both a touch and a mouse click; a finger that already
-				// holds the slider keeps it.
 				if (PointerId != SnorkelerMenuMousePointer || MenuSliderPointer == INDEX_NONE)
 				{
 					MenuSliderPointer = PointerId;
+					MenuSliderAction = Item.Action;
 				}
 				DragMenuSlider(ScreenPos.X);
 				return true;
@@ -3232,13 +3794,35 @@ void ASnorkelerPlayerController::DragMenuSlider(double ScreenX)
 	for (const FSnorkelerMenuItem& Item : MenuState.Items)
 	{
 		if (Item.Style != ESnorkelerMenuItemStyle::Slider) { continue; }
-		const float Wanted = USnorkelerPlayerProfile::SanitizeGameSpeed(SnorkelerMenuSliderValueAt(Item, ScreenX));
-		if (!FMath::IsNearlyEqual(Wanted, USnorkelerPlayerProfile::GetGameSpeed(), 0.001f))
+		if (MenuSliderAction != INDEX_NONE && Item.Action != MenuSliderAction) { continue; }
+		const float Raw = SnorkelerMenuSliderValueAt(Item, ScreenX);
+		if (Item.Action == SnorkelerMenuAction_GraphicsRenderScale)
 		{
-			// Live but not flushed; EndMenuSliderDrag writes the file once. UpdateMenuState rebuilds Items, so
-			// nothing reads Item after it.
-			USnorkelerPlayerProfile::SetGameSpeed(this, Wanted, false);
-			UpdateMenuState();
+			const float Stepped = FMath::Clamp(FMath::RoundToFloat(Raw / 5.f) * 5.f, 50.f, 100.f);
+			if (!FMath::IsNearlyEqual(Stepped, USnorkelerGraphicsSettings::GetActiveSettings(GetWorld()).ScreenPercentage, 0.5f))
+			{
+				USnorkelerGraphicsSettings::SetRenderScale(GetWorld(), Stepped, false);
+				UpdateMenuState();
+			}
+		}
+		else if (Item.Action == SnorkelerMenuAction_GraphicsFrameRate)
+		{
+			const TArray<int32> Rates = USnorkelerGraphicsSettings::GetSupportedFrameRates(GetWorld());
+			const int32 Idx = FMath::Clamp(FMath::RoundToInt(Raw), 0, FMath::Max(0, Rates.Num() - 1));
+			if (Rates.IsValidIndex(Idx) && Rates[Idx] != USnorkelerGraphicsSettings::GetActiveSettings(GetWorld()).FrameCap)
+			{
+				USnorkelerGraphicsSettings::SetFrameCap(GetWorld(), Rates[Idx], false);
+				UpdateMenuState();
+			}
+		}
+		else
+		{
+			const float Wanted = USnorkelerPlayerProfile::SanitizeGameSpeed(Raw);
+			if (!FMath::IsNearlyEqual(Wanted, USnorkelerPlayerProfile::GetGameSpeed(), 0.001f))
+			{
+				USnorkelerPlayerProfile::SetGameSpeed(this, Wanted, false);
+				UpdateMenuState();
+			}
 		}
 		return;
 	}
@@ -3247,8 +3831,21 @@ void ASnorkelerPlayerController::DragMenuSlider(double ScreenX)
 void ASnorkelerPlayerController::EndMenuSliderDrag()
 {
 	if (MenuSliderPointer == INDEX_NONE) { return; }
+	const int32 FinishedAction = MenuSliderAction;
 	MenuSliderPointer = INDEX_NONE;
-	USnorkelerPlayerProfile::SetGameSpeed(this, USnorkelerPlayerProfile::GetGameSpeed(), true);
+	MenuSliderAction = INDEX_NONE;
+	if (FinishedAction == SnorkelerMenuAction_GraphicsRenderScale)
+	{
+		USnorkelerGraphicsSettings::SetRenderScale(GetWorld(), USnorkelerGraphicsSettings::GetActiveSettings(GetWorld()).ScreenPercentage, true);
+	}
+	else if (FinishedAction == SnorkelerMenuAction_GraphicsFrameRate)
+	{
+		USnorkelerGraphicsSettings::SetFrameCap(GetWorld(), USnorkelerGraphicsSettings::GetActiveSettings(GetWorld()).FrameCap, true);
+	}
+	else
+	{
+		USnorkelerPlayerProfile::SetGameSpeed(this, USnorkelerPlayerProfile::GetGameSpeed(), true);
+	}
 }
 
 void ASnorkelerPlayerController::StepGameSpeed(int32 Direction)
@@ -3287,23 +3884,135 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		return;
 	}
 	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
-		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_OpenCoach
-		|| Action == SnorkelerMenuAction_Back)
+		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_OpenGraphics
+		|| Action == SnorkelerMenuAction_OpenCoach || Action == SnorkelerMenuAction_Back)
 	{
 		CoachMenuError.Reset();
+		if (MenuState.Page == ESnorkelerMenuPage::Graphics && Action != SnorkelerMenuAction_OpenGraphics)
+		{
+			USnorkelerGraphicsSettings::RevertPendingResolution();
+		}
 		switch (Action)
 		{
 		case SnorkelerMenuAction_OpenSettings: MenuState.Page = ESnorkelerMenuPage::Settings; break;
 		case SnorkelerMenuAction_OpenPlayer:   MenuState.Page = ESnorkelerMenuPage::Player; break;
 		case SnorkelerMenuAction_OpenLanguage: MenuState.Page = ESnorkelerMenuPage::Language; break;
+		case SnorkelerMenuAction_OpenGraphics:
+			GraphicsPerfLastTickSeconds = 0.0;
+			GraphicsPerfAccumSeconds = 0.0;
+			GraphicsPerfAccumFrames = 0;
+			GraphicsPerfReadout.Reset();
+			MenuState.Page = ESnorkelerMenuPage::Graphics;
+			break;
 		case SnorkelerMenuAction_OpenCoach:
-			// Re-listed on every visit, so a play added to Content/Playbook while the game runs shows up.
 			ScanCoachPlays();
 			MenuState.Page = ESnorkelerMenuPage::Coach;
 			break;
 		default:
-			// BACK: LANGUAGE sits under GAME SETTINGS; every other page is one step from home.
-			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language) ? ESnorkelerMenuPage::Settings : ESnorkelerMenuPage::Main;
+			// BACK: LANGUAGE and GRAPHICS sit under GAME SETTINGS; every other page is one step from home.
+			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language || MenuState.Page == ESnorkelerMenuPage::Graphics)
+				? ESnorkelerMenuPage::Settings
+				: ESnorkelerMenuPage::Main;
+			break;
+		}
+		UpdateMenuState();
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_GraphicsPresetAuto && Action <= SnorkelerMenuAction_GraphicsRevertResolution)
+	{
+		UWorld* World = GetWorld();
+		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+		const bool bPhone = UwhGraphics::IsPhone(Plat);
+		const UwhGraphics::Settings Active = USnorkelerGraphicsSettings::GetActiveSettings(World);
+		switch (Action)
+		{
+		case SnorkelerMenuAction_GraphicsPresetAuto:   USnorkelerGraphicsSettings::SetPreset(World, UwhGraphics::Preset::Auto, true); break;
+		case SnorkelerMenuAction_GraphicsPresetLow:    USnorkelerGraphicsSettings::SetPreset(World, UwhGraphics::Preset::Low, true); break;
+		case SnorkelerMenuAction_GraphicsPresetMedium: USnorkelerGraphicsSettings::SetPreset(World, UwhGraphics::Preset::Medium, true); break;
+		case SnorkelerMenuAction_GraphicsPresetHigh:   USnorkelerGraphicsSettings::SetPreset(World, UwhGraphics::Preset::High, true); break;
+		case SnorkelerMenuAction_GraphicsPresetUltra:  USnorkelerGraphicsSettings::SetPreset(World, UwhGraphics::Preset::Ultra, true); break;
+		case SnorkelerMenuAction_GraphicsShadows:
+		{
+			const int32 MaxShadow = bPhone ? 2 : 3;
+			USnorkelerGraphicsSettings::SetShadowQuality(World, (Active.ShadowQuality + 1) % (MaxShadow + 1), true);
+			break;
+		}
+		case SnorkelerMenuAction_GraphicsWater:
+			if (!bPhone)
+			{
+				const UwhGraphics::WaterQuality NextW = (Active.Water == UwhGraphics::WaterQuality::Full)
+					? UwhGraphics::WaterQuality::Simple : UwhGraphics::WaterQuality::Full;
+				USnorkelerGraphicsSettings::SetWaterQuality(World, NextW, true);
+			}
+			break;
+		case SnorkelerMenuAction_GraphicsPlayerDetail:
+		{
+			static const float PcSteps[] = { 0.5f, 0.75f, 1.0f, 1.5f };
+			static const float PhoneSteps[] = { 0.5f, 0.75f, 1.0f };
+			const float* Steps = bPhone ? PhoneSteps : PcSteps;
+			const int32 Count = bPhone ? UE_ARRAY_COUNT(PhoneSteps) : UE_ARRAY_COUNT(PcSteps);
+			int32 Best = 0;
+			float BestDiff = 1e9f;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				const float D = FMath::Abs(Active.PawnDetailMultiplier - Steps[i]);
+				if (D < BestDiff) { BestDiff = D; Best = i; }
+			}
+			USnorkelerGraphicsSettings::SetPawnDetailMultiplier(World, Steps[(Best + 1) % Count], true);
+			break;
+		}
+		case SnorkelerMenuAction_GraphicsScenery:
+		{
+			const UwhGraphics::SceneryQuality NextS = (Active.Scenery == UwhGraphics::SceneryQuality::Minimal)
+				? UwhGraphics::SceneryQuality::Full : UwhGraphics::SceneryQuality::Minimal;
+			USnorkelerGraphicsSettings::SetSceneryQuality(World, NextS, true);
+			break;
+		}
+		case SnorkelerMenuAction_GraphicsLumen:
+			if (!bPhone)
+			{
+				const bool bLumenNow = (Active.GlobalIlluminationQuality > 0 || Active.ReflectionQuality > 0);
+				USnorkelerGraphicsSettings::SetLumenEnabled(World, !bLumenNow, true);
+			}
+			break;
+		case SnorkelerMenuAction_GraphicsAntiAliasing:
+			if (!bPhone)
+			{
+				const int32 NextAA = (Active.AntiAliasingQuality <= 0) ? 1 : ((Active.AntiAliasingQuality == 1) ? 2 : 0);
+				USnorkelerGraphicsSettings::SetAntiAliasingQuality(World, NextAA, true);
+			}
+			break;
+		case SnorkelerMenuAction_GraphicsVSync:
+			if (!bPhone) { USnorkelerGraphicsSettings::SetVSyncEnabled(!USnorkelerGraphicsSettings::GetVSyncEnabled()); }
+			break;
+		case SnorkelerMenuAction_GraphicsWindowMode:
+			if (!bPhone)
+			{
+				const EWindowMode::Type Cur = USnorkelerGraphicsSettings::GetWindowMode();
+				EWindowMode::Type Next = EWindowMode::WindowedFullscreen;
+				if (Cur == EWindowMode::Fullscreen)             { Next = EWindowMode::WindowedFullscreen; }
+				else if (Cur == EWindowMode::WindowedFullscreen) { Next = EWindowMode::Windowed; }
+				else                                             { Next = EWindowMode::Fullscreen; }
+				USnorkelerGraphicsSettings::SetWindowMode(Next);
+			}
+			break;
+		case SnorkelerMenuAction_GraphicsResolution:
+			if (!bPhone)
+			{
+				const TArray<FIntPoint> List = USnorkelerGraphicsSettings::GetSupportedResolutions();
+				const FIntPoint Cur = USnorkelerGraphicsSettings::GetScreenResolution();
+				int32 Idx = List.IndexOfByKey(Cur);
+				Idx = (Idx == INDEX_NONE) ? 0 : ((Idx + 1) % FMath::Max(1, List.Num()));
+				if (List.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetScreenResolutionPending(List[Idx], 10.f); }
+			}
+			break;
+		case SnorkelerMenuAction_GraphicsConfirmResolution:
+			USnorkelerGraphicsSettings::ConfirmPendingResolution();
+			break;
+		case SnorkelerMenuAction_GraphicsRevertResolution:
+			USnorkelerGraphicsSettings::RevertPendingResolution();
+			break;
+		default:
 			break;
 		}
 		UpdateMenuState();
@@ -3396,6 +4105,18 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 {
 	if (!MenuState.bOpen) { return; }
 
+	if (MenuState.Page == ESnorkelerMenuPage::Graphics)
+	{
+		if (Number == 0) { ChooseMenuItem(SnorkelerMenuAction_Back); return; }
+		const bool bPhone = UwhGraphics::IsPhone(USnorkelerGraphicsSettings::GetCurrentPlatform(GetWorld()));
+		const int32 MaxPresetKey = bPhone ? 4 : 5;
+		if (Number >= 1 && Number <= MaxPresetKey)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_GraphicsPresetAuto + Number - 1);
+		}
+		return;
+	}
+
 	if (MenuState.Page == ESnorkelerMenuPage::Language)
 	{
 		// LANGUAGE: 1-9 the first nine languages and 0 the tenth, in the order of the keyboard's top row. 0 is
@@ -3422,6 +4143,10 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 		else if (Number == 7)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_OpenLanguage);
+		}
+		else if (Number == 8)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_OpenGraphics);
 		}
 		else if (Number >= 1 && Number <= static_cast<int32>(EUwhVenue::Count))
 		{
@@ -3608,15 +4333,46 @@ void ASnorkelerPlayerController::MoveMenuFocus(const FVector2D& Direction)
 void ASnorkelerPlayerController::OnMenuPadUp()    { MoveMenuFocus(FVector2D(0.0, -1.0)); }
 void ASnorkelerPlayerController::OnMenuPadDown()  { MoveMenuFocus(FVector2D(0.0, 1.0)); }
 
+static void StepFocusedMenuSlider(ASnorkelerPlayerController* PC, int32 Action, int32 Dir)
+{
+	if (Action == SnorkelerMenuAction_GraphicsRenderScale)
+	{
+		const float Cur = USnorkelerGraphicsSettings::GetActiveSettings(PC->GetWorld()).ScreenPercentage;
+		const float Next = FMath::Clamp(FMath::RoundToFloat(Cur / 5.f) * 5.f + Dir * 5.f, 50.f, 100.f);
+		USnorkelerGraphicsSettings::SetRenderScale(PC->GetWorld(), Next, true);
+	}
+	else if (Action == SnorkelerMenuAction_GraphicsFrameRate)
+	{
+		const TArray<int32> Rates = USnorkelerGraphicsSettings::GetSupportedFrameRates(PC->GetWorld());
+		const int32 Cur = USnorkelerGraphicsSettings::GetActiveSettings(PC->GetWorld()).FrameCap;
+		int32 Idx = Rates.IndexOfByKey(Cur);
+		if (Idx == INDEX_NONE) { Idx = 0; }
+		Idx = FMath::Clamp(Idx + Dir, 0, FMath::Max(0, Rates.Num() - 1));
+		if (Rates.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetFrameCap(PC->GetWorld(), Rates[Idx], true); }
+	}
+}
+
 void ASnorkelerPlayerController::OnMenuPadLeft()
 {
-	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex)) { StepGameSpeed(-1); return; }
+	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex))
+	{
+		const int32 Act = MenuState.Items[MenuState.FocusIndex].Action;
+		if (Act == SnorkelerMenuAction_GameSpeed) { StepGameSpeed(-1); }
+		else { StepFocusedMenuSlider(this, Act, -1); UpdateMenuState(); }
+		return;
+	}
 	MoveMenuFocus(FVector2D(-1.0, 0.0));
 }
 
 void ASnorkelerPlayerController::OnMenuPadRight()
 {
-	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex)) { StepGameSpeed(1); return; }
+	if (MenuState.bOpen && bMenuFocusOnSlider && MenuState.Items.IsValidIndex(MenuState.FocusIndex))
+	{
+		const int32 Act = MenuState.Items[MenuState.FocusIndex].Action;
+		if (Act == SnorkelerMenuAction_GameSpeed) { StepGameSpeed(1); }
+		else { StepFocusedMenuSlider(this, Act, 1); UpdateMenuState(); }
+		return;
+	}
 	MoveMenuFocus(FVector2D(1.0, 0.0));
 }
 
@@ -3625,15 +4381,24 @@ void ASnorkelerPlayerController::OnMenuPadAccept()
 	if (!MenuState.bOpen) { return; }
 	if (!MenuState.Items.IsValidIndex(MenuState.FocusIndex))
 	{
-		// No ring showing yet: the first press shows it rather than choosing something unseen.
 		MoveMenuFocus(FVector2D(0.0, 1.0));
 		return;
 	}
 	const FSnorkelerMenuItem& Item = MenuState.Items[MenuState.FocusIndex];
 	if (Item.Style == ESnorkelerMenuItemStyle::Slider)
 	{
-		// Same as tapping the slider's label: back to normal speed.
-		USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+		if (Item.Action == SnorkelerMenuAction_GraphicsRenderScale)
+		{
+			USnorkelerGraphicsSettings::SetRenderScale(GetWorld(), 100.f, true);
+		}
+		else if (Item.Action == SnorkelerMenuAction_GraphicsFrameRate)
+		{
+			StepFocusedMenuSlider(this, Item.Action, 1);
+		}
+		else
+		{
+			USnorkelerPlayerProfile::SetGameSpeed(this, 1.f, true);
+		}
 		UpdateMenuState();
 		return;
 	}
@@ -3678,6 +4443,26 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 #endif
 	// The cvar is polled rather than watched so `snorkeler.TouchControls 1` takes effect live in PIE.
 	RefreshEnabled();
+	if (MenuState.bOpen && MenuState.Page == ESnorkelerMenuPage::Graphics)
+	{
+		const double NowSec = FPlatformTime::Seconds();
+		if (GraphicsPerfLastTickSeconds > 0.0)
+		{
+			const double WallDt = FMath::Clamp(NowSec - GraphicsPerfLastTickSeconds, 0.0001, 1.0);
+			GraphicsPerfAccumSeconds += WallDt;
+			++GraphicsPerfAccumFrames;
+			if (GraphicsPerfAccumSeconds >= 0.5 && GraphicsPerfAccumFrames > 0)
+			{
+				const double Fps = static_cast<double>(GraphicsPerfAccumFrames) / GraphicsPerfAccumSeconds;
+				const double Ms = (GraphicsPerfAccumSeconds / static_cast<double>(GraphicsPerfAccumFrames)) * 1000.0;
+				GraphicsPerfReadout = FString::Printf(TEXT("%.0f FPS  ·  %.1f ms"), Fps, Ms);
+				GraphicsPerfAccumSeconds = 0.0;
+				GraphicsPerfAccumFrames = 0;
+			}
+		}
+		GraphicsPerfLastTickSeconds = NowSec;
+		USnorkelerGraphicsSettings::TickResolutionConfirm();
+	}
 	UpdateMenuState();
 
 	// A mouse drag on the GAME SPEED slider: the LMB binding only reports the press, so the held button is polled.

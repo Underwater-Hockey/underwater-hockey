@@ -348,6 +348,54 @@ namespace UwhGraphics
 		return ClampInt(RawFps, 15, 240);
 	}
 
+	std::vector<int> SupportedFrameRatesForDisplay(Platform Plat, int DisplayMaxHz)
+	{
+		const int MaxHz = (DisplayMaxHz >= 30) ? DisplayMaxHz : 60;
+		std::vector<int> Rates;
+		Rates.push_back(30);
+		if (MaxHz >= 60)  { Rates.push_back(60); }
+		if (MaxHz >= 90)  { Rates.push_back(90); }
+		if (MaxHz >= 120) { Rates.push_back(120); }
+		if (!IsPhone(Plat))
+		{
+			// 0 = display rate / uncapped (PC Ultra default).
+			Rates.push_back(0);
+		}
+		return Rates;
+	}
+
+	SavedState SeedCustomFromActive(Platform Plat, const Settings& ActiveNow)
+	{
+		SavedState State;
+		State.SelectedPreset = Preset::Custom;
+		const int MaxGroup = IsPhone(Plat) ? 2 : 3;
+
+		if (IsPhone(Plat))
+		{
+			State.RenderScale = SanitizeRenderScale(Plat, ActiveNow.MobileContentScaleFactor);
+		}
+		else
+		{
+			State.RenderScale               = SanitizeRenderScale(Plat, ActiveNow.ScreenPercentage);
+			State.GlobalIlluminationQuality = ClampInt(ActiveNow.GlobalIlluminationQuality, 0, 3);
+			State.ReflectionQuality         = ClampInt(ActiveNow.ReflectionQuality, 0, 3);
+			State.VolumetricFog             = ActiveNow.VolumetricFog;
+			State.LightShaftSamples         = SanitizeLightShaftSamples(ActiveNow.LightShaftSamples);
+			State.CausticLightFunction      = ActiveNow.CausticLightFunction;
+		}
+
+		State.FrameCap             = SanitizeFrameCap(ActiveNow.FrameCap);
+		State.ShadowQuality        = ClampInt(ActiveNow.ShadowQuality, 0, MaxGroup);
+		State.PostProcessQuality   = ClampInt(ActiveNow.PostProcessQuality, 1, MaxGroup);
+		State.AntiAliasingQuality  = ClampInt(ActiveNow.AntiAliasingQuality, 0, MaxGroup);
+		State.Water                = ActiveNow.Water;
+		State.PawnDetailMultiplier = std::isfinite(ActiveNow.PawnDetailMultiplier)
+			? ClampFloat(ActiveNow.PawnDetailMultiplier, 0.25f, 2.0f)
+			: 1.0f;
+		State.Scenery              = ActiveNow.Scenery;
+		return State;
+	}
+
 	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar)
 	{
 		const Preset Base = BasePresetForSaved(Plat, Saved, DefaultQualityCvar);

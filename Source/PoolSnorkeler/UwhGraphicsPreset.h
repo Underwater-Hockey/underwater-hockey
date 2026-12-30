@@ -133,6 +133,16 @@ namespace UwhGraphics
 	/** Clamp/normalize a frame cap: 0 = display rate / uncapped, else clamped to [15, 240]. */
 	int SanitizeFrameCap(int RawFps);
 
+	/** Frame-rate cap options offered by the menu for a display whose max refresh rate is DisplayMaxHz.
+	    Only rates the display supports are returned (from 30 / 60 / 90 / 120, plus 0 = display rate on PC).
+	    Never defaults above 60. */
+	std::vector<int> SupportedFrameRatesForDisplay(Platform Plat, int DisplayMaxHz);
+
+	/** Build a Custom SavedState seeded from the actual Settings currently in use (e.g. when the player
+	    edits one toggle while PC Auto passthrough is active), so changing a single row does not jump
+	    every other toggle to Ultra. */
+	SavedState SeedCustomFromActive(Platform Plat, const Settings& ActiveNow);
+
 	/** Resolve the effective Settings for Plat given Saved and snorkeler.DefaultQuality. */
 	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar);
 

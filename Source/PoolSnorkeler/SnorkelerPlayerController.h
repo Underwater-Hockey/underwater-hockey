@@ -76,6 +76,8 @@ enum class ESnorkelerMenuPage : uint8
 	Language,
 	/** PLAYBOOK, from the COACH tile: one tile per play in Content/Playbook (docs/coach_mode.md "In the app"). */
 	Coach,
+	/** GRAPHICS, under GAME SETTINGS (docs/graphics_settings.md); BACK returns to GAME SETTINGS. */
+	Graphics,
 };
 
 /** FSnorkelerMenuItem::Action values. 0..4 are EUwhGameSetup values; everything else is listed here.
@@ -114,6 +116,26 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_OpenTerms = 371,
 	/** Home page: the COACH tile, which opens the PLAYBOOK page. */
 	SnorkelerMenuAction_OpenCoach = 105,
+	/** GRAPHICS page (docs/graphics_settings.md): free block 380..398. */
+	SnorkelerMenuAction_OpenGraphics = 380,
+	SnorkelerMenuAction_GraphicsPresetAuto = 381,
+	SnorkelerMenuAction_GraphicsPresetLow = 382,
+	SnorkelerMenuAction_GraphicsPresetMedium = 383,
+	SnorkelerMenuAction_GraphicsPresetHigh = 384,
+	SnorkelerMenuAction_GraphicsPresetUltra = 385,
+	SnorkelerMenuAction_GraphicsRenderScale = 386,
+	SnorkelerMenuAction_GraphicsFrameRate = 387,
+	SnorkelerMenuAction_GraphicsShadows = 388,
+	SnorkelerMenuAction_GraphicsWater = 389,
+	SnorkelerMenuAction_GraphicsPlayerDetail = 390,
+	SnorkelerMenuAction_GraphicsScenery = 391,
+	SnorkelerMenuAction_GraphicsLumen = 392,
+	SnorkelerMenuAction_GraphicsAntiAliasing = 393,
+	SnorkelerMenuAction_GraphicsVSync = 394,
+	SnorkelerMenuAction_GraphicsWindowMode = 395,
+	SnorkelerMenuAction_GraphicsResolution = 396,
+	SnorkelerMenuAction_GraphicsConfirmResolution = 397,
+	SnorkelerMenuAction_GraphicsRevertResolution = 398,
 	/** PLAYBOOK: SnorkelerMenuAction_PlayFirst + index into the scanned play list (400 .. 499). */
 	SnorkelerMenuAction_PlayFirst = 400,
 	SnorkelerMenuAction_PlayLast = 499,
@@ -186,6 +208,12 @@ struct FSnorkelerMenuItem
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderTrackRight = 0.f;
 	/** Slider: a value mark (and its label) every this much. */
 	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderMarkStep = 0.f;
+	/** Slider: value from which the accent fill starts (1.0 for GAME SPEED; SliderMin for graphics sliders). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") float SliderAnchorValue = 1.f;
+	/** Slider: formatted value text when non-empty (falls back to x%.2f for GAME SPEED). */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") FString SliderValueText;
+	/** Slider: explicit mark labels spaced evenly along the track when non-empty. */
+	UPROPERTY(BlueprintReadOnly, Category = "Menu") TArray<FString> SliderMarkLabels;
 };
 
 /** A section heading on a menu page ("VENUE"), left-aligned; Anchor is its left edge and vertical centre. */
@@ -460,6 +488,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Menu") void CloseMenu();
 	/** Opens the menu on its SETTINGS page (key 5 on the home page, or the SETTINGS tile). */
 	UFUNCTION(BlueprintCallable, Category = "Menu") void OpenSettings();
+	/** Opens the menu on its GRAPHICS page (GAME SETTINGS -> GRAPHICS chip or key 8). */
+	UFUNCTION(Exec, BlueprintCallable, Category = "Menu") void OpenGraphics();
 
 	/** Console: `Venue indoor` / `Venue outdoor` / `Venue beach`. Applies now and is remembered. */
 	UFUNCTION(Exec) void Venue(const FString& VenueName);
@@ -557,6 +587,8 @@ public:
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
 	    screenshot per stage. `CoachSmokeTest quit` exits when done. Used to check the flow on a desktop. */
 	UFUNCTION(Exec) void CoachSmokeTest(const FString& Options);
+	/** Scripted offscreen verification of the GRAPHICS page (actions, touch hits, ini, resolution confirm). */
+	UFUNCTION(Exec) void GraphicsMenuSmokeTest(const FString& Options = TEXT(""));
 
 	// ---- tunables -----------------------------------------------------------
 	// Sizes are in points (see GetPointScale), except LookSensitivity and FlickAimDeadZone, which keep
@@ -672,6 +704,8 @@ protected:
 	void UpdatePlayerLayout(int32 SizeX, int32 SizeY);
 	/** The LANGUAGE page: two rows of five language tiles; BACK at the top-left. */
 	void UpdateLanguageLayout(int32 SizeX, int32 SizeY);
+	/** The GRAPHICS page: presets, sliders, toggles, live fps/ms readout; BACK at the top-left. */
+	void UpdateGraphicsLayout(int32 SizeX, int32 SizeY);
 	/** The PLAYBOOK page: one tile per play (name + description), the loaded one marked PLAYING; BACK at the top-left. */
 	void UpdateCoachLayout(int32 SizeX, int32 SizeY);
 	/** Lists the .json files in Content/Playbook into CoachPlays (name and description read from each file). Cheap enough to
@@ -765,8 +799,15 @@ protected:
 	bool bPausedByMenu = false;
 	/** Real time (FPlatformTime::Seconds) until which END GAME is armed; a press before then ends the game. */
 	double EndGameArmedUntil = 0.0;
-	/** The finger (or SnorkelerMenuMousePointer) dragging the GAME SPEED slider; INDEX_NONE when none is. */
+	/** The finger (or SnorkelerMenuMousePointer) dragging a menu slider; INDEX_NONE when none is. */
 	int32 MenuSliderPointer = INDEX_NONE;
+	/** Action of the slider currently being dragged (GameSpeed / GraphicsRenderScale / GraphicsFrameRate). */
+	int32 MenuSliderAction = INDEX_NONE;
+	/** Live FPS / frame-time readout for the GRAPHICS page header (updated ~2 Hz ONLY while open). */
+	double GraphicsPerfLastTickSeconds = 0.0;
+	double GraphicsPerfAccumSeconds = 0.0;
+	int32 GraphicsPerfAccumFrames = 0;
+	FString GraphicsPerfReadout;
 	/** Real time of the last menu press by a finger and by the mouse. With mouse-as-touch on (forced touch
 	    controls in PIE, a Windows touchscreen) one click arrives as BOTH a touch and a LeftMouseButton
 	    press; the second of the pair is dropped (SnorkelerMenuDuplicatePressSeconds); before that a single click

@@ -103,3 +103,16 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 | ES3.1 (`1748×804`, PC preview) | Low | 30 | `33.304` | `33.640` | `624` | `1.342` |
 | ES3.1 (`1748×804`, PC preview) | Medium | 60 | `16.612` | `16.850` | `679` | `2.604` |
 | ES3.1 (`1748×804`, PC preview) | High | 60 | `16.623` | `16.808` | `762` | `1.927` |
+
+## GRAPHICS menu page (#27)
+
+- Opened from the **GRAPHICS** chip on **GAME SETTINGS**, following the **LANGUAGE** page pattern (safe-area `BACK` chip, `0` / `BackSpace` / `Esc` back, `1-5` preset keys on PC, action IDs in the `380+` block).
+- Single code path: every control calls `USnorkelerGraphicsSettings` setters (preset, render scale, frame cap, shadows, water, player detail, scenery, Lumen, anti-aliasing, VSync, window mode, resolution).
+- **Platform filtering**:
+  - **Phones / ES3.1**: shows `AUTO`, `LOW`, `MEDIUM`, `HIGH`, display-supported `FRAME RATE` stops (default never above `60`), `SHADOWS`, `PLAYER DETAIL`, and `SCENERY`. Omits `ULTRA`, `WATER` (`Full` and `Simple` are identical on phones for now), `RENDER SCALE` (live phone resize is untested and tracked under #28), `LUMEN`, `ANTI-ALIASING`, `VSYNC`, `WINDOW MODE`, and `RESOLUTION`.
+  - **PC**: shows all five presets (`AUTO`–`ULTRA`), `RENDER SCALE`, `FRAME RATE`, `SHADOWS`, `WATER`, `PLAYER DETAIL`, `SCENERY`, `LUMEN`, `ANTI-ALIASING`, `VSYNC`, `WINDOW MODE`, and `RESOLUTION`.
+  - `RERUN BENCHMARK` is omitted here (belongs to #29).
+- **PC `AUTO` → `CUSTOM`**: with `AUTO` active, rows display the live values currently in use. Changing any row seeds `CUSTOM` from those active values (`UwhGraphics::SeedCustomFromActive`) instead of jumping to `Ultra`.
+- **PC display settings & `sg.*` isolation**: `VSYNC`, `WINDOW MODE`, and `RESOLUTION` go through `UGameUserSettings` (project subclass `USnorkelerGameUserSettings` with `bEnableScalabilitySettings = false`, configured in `Config/DefaultEngine.ini`). That keeps `ApplySettings()` from undoing our `ECVF_SetByGameOverride` preset and keeps `SaveSettings()` / `UGameEngine::PreExit()` from writing our active preset back into `[ScalabilityGroups]` (`sg.*`). Resolution changes start a 15-second confirm/revert banner (`KEEP` / `REVERT`) and automatically revert if unconfirmed.
+- **Live FPS / frame-time readout**: top-right header readout updated at ~2 Hz (`0.5 s` interval) only while `MenuState.bOpen && MenuState.Page == ESnorkelerMenuPage::Graphics` (zero cost when closed).
+- **Localization**: all new labels and values live in `Source/PoolSnorkeler/SnorkelerLocalization.cpp` across all 10 languages.

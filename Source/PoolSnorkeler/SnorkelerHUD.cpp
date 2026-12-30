@@ -1437,18 +1437,23 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 
 	case ESnorkelerMenuItemStyle::Slider:
 	{
-		// GAME SPEED over the value ("x0.50 slow motion") on the left, then the track: filled in the accent
-		// between x1 and the value, a labelled mark every SliderMarkStep, the thumb on top.
+		// Label over the value on the left, then the track: filled in the accent between SliderAnchorValue
+		// and the value, labelled marks along the track, and the thumb on top.
 		DrawPlate(ItemLeft, ItemTop, ItemW, ItemH, Corner, UiTileColor);
 		const float Inset = Pt(14.f);
 		const float TrackLeft = Item.SliderTrackLeft - static_cast<float>(CanvasOrigin.X);
 		const float TrackRight = Item.SliderTrackRight - static_cast<float>(CanvasOrigin.X);
-		DrawUiText(Item.Label, ItemLeft + Inset, CentreY - Pt(10.f), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
-		const FVector2D ValueSize = DrawUiText(FString::Printf(TEXT("x%.2f"), Item.SliderValue), ItemLeft + Inset, CentreY + Pt(8.f), 17.f, true,
+		const float LabelMaxW = FMath::Max(Pt(40.f), TrackLeft - Pt(14.f) - (ItemLeft + Inset));
+		DrawUiText(FitUiText(Item.Label, 11.f, true, LabelMaxW), ItemLeft + Inset, CentreY - Pt(10.f), 11.f, true, UiSecondaryTextColor, 0.f, 0.5f);
+		const FString ValueStr = Item.SliderValueText.IsEmpty()
+			? FString::Printf(TEXT("x%.2f"), Item.SliderValue)
+			: Item.SliderValueText;
+		const float ValuePt = FitUiTextSize(ValueStr, 17.f, 13.f, true, LabelMaxW);
+		const FVector2D ValueSize = DrawUiText(FitUiText(ValueStr, ValuePt, true, LabelMaxW), ItemLeft + Inset, CentreY + Pt(8.f), ValuePt, true,
 			Item.bCurrent ? UiAccentColor : UiTextColor, 0.f, 0.5f);
 		const float WordLeft = ItemLeft + Inset + static_cast<float>(ValueSize.X) + Pt(6.f);
 		const float WordW = TrackLeft - Pt(22.f) - WordLeft;
-		if (WordW > Pt(20.f))
+		if (!Item.Detail.IsEmpty() && WordW > Pt(20.f))
 		{
 			DrawUiText(FitUiText(Item.Detail, 13.f, false, WordW), WordLeft, CentreY + Pt(9.f), 13.f, false, UiSecondaryTextColor, 0.f, 0.5f);
 		}
@@ -1464,14 +1469,32 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			const float TrackThickness = Pt(4.f);
 			DrawPlate(TrackLeft, TrackY - TrackThickness * 0.5f, TrackRight - TrackLeft, TrackThickness, TrackThickness * 0.5f,
 				SnorkelerHudFade(UiSecondaryTextColor, 0.35f));
-			const float NormalX = TrackX(1.f);
+			const float AnchorX = TrackX(Item.SliderAnchorValue);
 			const float ThumbX = TrackX(Item.SliderValue);
-			if (FMath::Abs(ThumbX - NormalX) > 1.f)
+			if (FMath::Abs(ThumbX - AnchorX) > 1.f)
 			{
-				DrawPlate(FMath::Min(ThumbX, NormalX), TrackY - TrackThickness * 0.5f, FMath::Abs(ThumbX - NormalX), TrackThickness,
+				DrawPlate(FMath::Min(ThumbX, AnchorX), TrackY - TrackThickness * 0.5f, FMath::Abs(ThumbX - AnchorX), TrackThickness,
 					TrackThickness * 0.5f, UiAccentColor);
 			}
-			if (Item.SliderMarkStep > 0.f)
+			if (Item.SliderMarkLabels.Num() >= 2)
+			{
+				const int32 LastIdx = Item.SliderMarkLabels.Num() - 1;
+				const float StepW = (TrackRight - TrackLeft) / static_cast<float>(LastIdx);
+				for (int32 Mark = 0; Mark <= LastIdx; ++Mark)
+				{
+					const float Frac = static_cast<float>(Mark) / static_cast<float>(LastIdx);
+					const float MarkX = FMath::Lerp(TrackLeft, TrackRight, Frac);
+					const float MarkVal = FMath::Lerp(Item.SliderMin, Item.SliderMax, Frac);
+					const bool bSelectedMark = FMath::IsNearlyEqual(MarkVal, Item.SliderValue, 0.01f);
+					const FLinearColor MarkColor = bSelectedMark ? UiTextColor : UiSecondaryTextColor;
+					DrawDisc(FVector2D(MarkX, TrackY), Pt(bSelectedMark ? 3.f : 2.f), MarkColor);
+					const float AlignX = (Mark == 0) ? 0.f : ((Mark == LastIdx) ? 1.f : 0.5f);
+					const float MarkMaxW = FMath::Max(Pt(28.f), StepW * 0.92f);
+					DrawUiText(FitUiText(Item.SliderMarkLabels[Mark], 11.f, bSelectedMark, MarkMaxW),
+						MarkX, CentreY + Pt(14.f), 11.f, bSelectedMark, MarkColor, AlignX, 0.5f);
+				}
+			}
+			else if (Item.SliderMarkStep > 0.f)
 			{
 				const int32 MarkCount = FMath::FloorToInt(Range / Item.SliderMarkStep + 0.001f);
 				for (int32 Mark = 0; Mark <= MarkCount; ++Mark)

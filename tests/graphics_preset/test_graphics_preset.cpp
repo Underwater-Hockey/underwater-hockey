@@ -234,6 +234,56 @@ namespace
 		EXPECT(!ResolvedPhone.VolumetricFog);
 		EXPECT(ResolvedPhone.GlobalIlluminationQuality == 0);
 	}
+	void TestPcAutoToCustomStartsFromActive()
+	{
+		Settings LivePc = PresetSettings(Platform::Desktop, Preset::Medium);
+		LivePc.ShadowQuality = 1;
+		LivePc.GlobalIlluminationQuality = 0;
+		LivePc.ReflectionQuality = 0;
+		LivePc.PostProcessQuality = 1;
+		LivePc.AntiAliasingQuality = 1;
+		LivePc.ScreenPercentage = 83.0f;
+		LivePc.FrameCap = 60;
+		LivePc.Scenery = SceneryQuality::Full;
+
+		SavedState Seeded = SeedCustomFromActive(Platform::Desktop, LivePc);
+		Seeded.Scenery = SceneryQuality::Minimal;
+
+		EXPECT(EffectivePreset(Platform::Desktop, Seeded, -1) == Preset::Custom);
+		Settings Resolved = Resolve(Platform::Desktop, Seeded, -1);
+		EXPECT(Resolved.ShadowQuality == 1);
+		EXPECT(Resolved.GlobalIlluminationQuality == 0);
+		EXPECT(Resolved.ReflectionQuality == 0);
+		EXPECT(Resolved.PostProcessQuality == 1);
+		EXPECT(Resolved.AntiAliasingQuality == 1);
+		EXPECT(Resolved.ScreenPercentage > 82.9f && Resolved.ScreenPercentage < 83.1f);
+		EXPECT(Resolved.FrameCap == 60);
+		EXPECT(Resolved.Scenery == SceneryQuality::Minimal);
+
+		auto Ini = SerializeToIni(Platform::Desktop, Seeded, -1);
+		EXPECT(Ini["Preset"] == "custom");
+		SavedState Reloaded = DeserializeFromIni(Platform::Desktop, Ini);
+		Settings ResolvedAgain = Resolve(Platform::Desktop, Reloaded, -1);
+		EXPECT(SettingsEqualForPlatform(Platform::Desktop, Resolved, ResolvedAgain));
+	}
+
+	void TestSupportedFrameRatesForDisplay()
+	{
+		auto Phone60 = SupportedFrameRatesForDisplay(Platform::IOS, 60);
+		EXPECT(Phone60.size() == 2 && Phone60[0] == 30 && Phone60[1] == 60);
+
+		auto Phone120 = SupportedFrameRatesForDisplay(Platform::IOS, 120);
+		EXPECT(Phone120.size() == 4 && Phone120[0] == 30 && Phone120[1] == 60 && Phone120[2] == 90 && Phone120[3] == 120);
+
+		auto Pc60 = SupportedFrameRatesForDisplay(Platform::Desktop, 60);
+		EXPECT(Pc60.size() == 3 && Pc60[0] == 30 && Pc60[1] == 60 && Pc60[2] == 0);
+
+		auto Pc144 = SupportedFrameRatesForDisplay(Platform::Desktop, 144);
+		EXPECT(Pc144.size() == 5 && Pc144[0] == 30 && Pc144[3] == 120 && Pc144[4] == 0);
+
+		auto PhoneFallback = SupportedFrameRatesForDisplay(Platform::Android, 0);
+		EXPECT(PhoneFallback.size() == 2 && PhoneFallback[0] == 30 && PhoneFallback[1] == 60);
+	}
 }
 
 int main()
@@ -243,6 +293,8 @@ int main()
 	TestAutoResolution();
 	TestCustomDetectionAndIniRoundTrip();
 	TestUnknownAndBrokenIniValues();
+	TestPcAutoToCustomStartsFromActive();
+	TestSupportedFrameRatesForDisplay();
 
 	std::printf("graphics_preset: %d checks, %d failures\n", GChecks, GFailures);
 	return GFailures == 0 ? 0 : 1;
