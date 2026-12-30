@@ -1615,6 +1615,21 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 		}
 	}
 
+	// Scale targets by the current smoothed WorldStatic guard before smoothing so State never winds up
+	// against a kerb while velocity and acceleration caps still bound every drawn channel.
+	TargetTorsoShiftWorld *= static_cast<double>(State.WorldGuardTorsoScale);
+	TargetTorsoPitchDeg   *= State.WorldGuardTorsoScale;
+	TargetTorsoYawDeg     *= State.WorldGuardTorsoScale;
+	TargetUprightFixDeg   *= State.WorldGuardTorsoScale;
+	TargetFreeRotVec      *= static_cast<double>(State.WorldGuardFreeArmScale);
+	TargetFreeElbow       *= State.WorldGuardFreeArmScale;
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		TargetLegRotVec[Side] *= static_cast<double>(State.WorldGuardLegScale[Side]);
+		TargetLegKnee[Side]   *= State.WorldGuardLegScale[Side];
+		TargetLegAnkle[Side]  *= State.WorldGuardLegScale[Side];
+	}
+
 	// ---- 4. Frame-rate-independent velocity + acceleration smoothing (<= 120 deg/s, <= 100 cm/s) ----
 	float Step = 0.f, Speed = 0.f;
 	auto TrackDeg = [&](const TCHAR* Name, float StepVal, float SpeedVal)
@@ -1810,29 +1825,6 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 			ShiftUsedCm = ApplyStateToPose(Swimmer->bReferee, BodyWorld, StickShB, StickElB, StickHaB, FreeShB, FreeElB, FreeHaB,
 				StickHandTarget, BaseWristTwistRad, MaxWristDeg, MaxElbowDeg, StickL1, StickL2, DrawState, BoneLocal, BoneBody);
 		}
-	}
-
-	// Feed guarded values back into persistent State and zero velocities on any clamped channel so
-	// State never accumulates unapplied shift against a kerb and release eases smoothly at capped speed.
-	auto SyncVec = [](FVector& St, FVector& Vel, const FVector& Dr)
-	{
-		if (FVector::DistSquared(St, Dr) > 1e-4) { St = Dr; Vel = FVector::ZeroVector; }
-	};
-	auto SyncFlt = [](float& St, float& Vel, float Dr)
-	{
-		if (FMath::Abs(St - Dr) > 1e-3f) { St = Dr; Vel = 0.f; }
-	};
-	SyncVec(State.TorsoShiftWorld, State.TorsoShiftVel, DrawState.TorsoShiftWorld);
-	SyncFlt(State.TorsoPitchDeg,   State.TorsoPitchVel, DrawState.TorsoPitchDeg);
-	SyncFlt(State.TorsoYawDeg,     State.TorsoYawVel,   DrawState.TorsoYawDeg);
-	SyncFlt(State.UprightFixDeg,   State.UprightFixVel, DrawState.UprightFixDeg);
-	SyncVec(State.FreeArmRotVecDeg, State.FreeArmRotVel, DrawState.FreeArmRotVecDeg);
-	SyncFlt(State.FreeElbowDeg,    State.FreeElbowVel,  DrawState.FreeElbowDeg);
-	for (int32 Side = 0; Side < 2; ++Side)
-	{
-		SyncVec(State.LegHipRotVecDeg[Side], State.LegHipRotVel[Side], DrawState.LegHipRotVecDeg[Side]);
-		SyncFlt(State.LegKneeDeg[Side],      State.LegKneeVel[Side],   DrawState.LegKneeDeg[Side]);
-		SyncFlt(State.LegAnkleDeg[Side],     State.LegAnkleVel[Side],  DrawState.LegAnkleDeg[Side]);
 	}
 
 	// Same-frame pre-layer vs post-layer WorldStatic penetration check (only when PackOverlapLog != 0)
