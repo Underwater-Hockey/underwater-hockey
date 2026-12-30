@@ -234,7 +234,7 @@ protected:
 	void TickSlide(float DeltaSeconds);
 	void TickFlight(float DeltaSeconds);
 	/** Swept blade-vs-puck interception with goal-first ordering inside one step. Returns true if intercepted. */
-	bool TrySweptIntercept(const FVector& P0, const FVector& P1, float HorizontalSpeed);
+	bool TrySweptIntercept(const FVector& P0, const FVector& P1, const struct FUwhPuckStepSpeed& StepSpeed);
 	/** Come to rest here and arm the pick-up cooldown. */
 	void EnterResting();
 	/** Blend the puck between lying flat and standing on its edge across MotionDir. */
@@ -290,6 +290,8 @@ protected:
 	float VisualSpinRateDegPerSec = 0.f;
 	float VisualCatchupTime = 100.f;
 	float VisualDriveDuration = 0.065f;
+	float KnockdownVisualZOffset = 0.f;
+	float KnockdownVisualAge = 100.f;
 	bool bHasVisualBladeTarget = false;
 	bool bVisualBladeTargetFromDrive = false;
 	FVector VisualBladeTargetWorld = FVector::ZeroVector;
