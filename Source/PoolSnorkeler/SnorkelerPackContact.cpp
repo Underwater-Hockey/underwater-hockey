@@ -1,5 +1,6 @@
 #include "SnorkelerPackContact.h"
 #include "SnorkelerCharacter.h"
+#include "SnorkelerWaterAudio.h"
 #include "SnorkelerMovementComponent.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
@@ -3384,7 +3385,11 @@ void FSnorkelerPackContact::ApplyDiveSurfacingPosture(
 			if (bLog) { ++GDiveStats.InterruptedDiveCount; }
 		}
 		State.DiveElapsed = -1.f;
-		State.SurfaceClearStrength = (State.SubmergedTime >= 1.0f)
+		const USnorkelerWaterAudioComponent* WaterAudio = Swimmer->FindComponentByClass<USnorkelerWaterAudioComponent>();
+		const float ClearMinSubmerged = WaterAudio
+			? WaterAudio->SnorkelClearMinSubmerged
+			: GetDefault<USnorkelerWaterAudioComponent>()->SnorkelClearMinSubmerged;
+		State.SurfaceClearStrength = (State.SubmergedTime >= ClearMinSubmerged)
 			? FMath::Clamp(0.55f + 0.45f * State.SubmergedTime / 4.f, 0.f, 1.f)
 			: 0.f;
 		State.SurfaceElapsed = (State.SubmergedTime >= 0.35f) ? 0.f : -1.f;
