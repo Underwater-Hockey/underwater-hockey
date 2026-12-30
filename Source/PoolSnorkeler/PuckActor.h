@@ -146,6 +146,31 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptKnockdownSpeed = 45.f;
 	static bool IsPuckInterceptEnabled();
 
+	// ---- wall rebounds & body deflections (UwhPuckRebound.h; gated by separate cvars) ----
+	/** Fraction of normal (into-wall) speed kept after wall reflection (0.25..0.40). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallNormalRestitution = 0.32f;
+	/** Fraction of tangential (along-wall) speed kept after wall reflection (0.70..0.85). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallTangentRetention = 0.78f;
+	/** Below this post-reflection speed (cm/s), the puck stops against the wall. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallMinReboundSpeed = 35.f;
+	/** Maximum post-wall horizontal bounce speed (cm/s) when a flying flick hits a wall. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float FlickWallMaxBounceSpeed = 140.f;
+	/** Gameplay body capsule radius (cm) for prone bottom swimmers (torso/thighs + puck). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyCapsuleRadius = 22.f;
+	/** Gameplay body capsule extent forward/backward from actor center along forward axis (cm). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyFrontExtent = 35.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyBackExtent = 55.f;
+	/** Max puck height above floor rest Z (cm) blocked by a prone bottom swimmer's body. */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyMaxHeight = 32.f;
+	/** Strong speed loss on body deflection (0.20..0.35). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyNormalRestitution = 0.25f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyTangentRetention = 0.35f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyMinDeflectSpeed = 20.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyPushOutClearance = 2.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyDeflectCooldown = 0.12f;
+	static bool IsPuckWallReboundEnabled();
+	static bool IsPuckBodyDeflectEnabled();
+
 	UFUNCTION(BlueprintCallable, Category = "Puck") void SetCarrier(ASnorkelerCharacter* NewCarrier);
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ClearCarrier();
 	/** Take the puck off whoever is holding it and give it to NewCarrier (a steal). Both sides of the
@@ -278,6 +303,7 @@ protected:
 	TWeakObjectPtr<ASnorkelerCharacter> LastLauncher;
 	double LastLaunchWorldTime = -1000.0;
 	double InterceptLockUntil = -1000.0;
+	double BodyDeflectLockUntil = -1000.0;
 	double StealProtectUntil = -1000.0;
 	/** Basin bounds. A loose puck has no carrier to ask, so they are cached while it is carried. */
 	FBox WaterBox = FBox(ForceInit);
