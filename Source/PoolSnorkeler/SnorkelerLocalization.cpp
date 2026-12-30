@@ -279,7 +279,7 @@ namespace
 		SNORKELER_TEXT_ROW(EditorAddBlack, "+ BLACK", "+ NOIR", "+ NEGRO", "+ SCHWARZ", "+ ZWART", "+ NERO", "+ PRETO", "+ SİYAH", "+ 黒", "+ 黑队"),
 		SNORKELER_TEXT_ROW(EditorTryIt, "TRY IT", "ESSAYER", "PROBAR", "TESTEN", "TESTEN", "PROVA", "TESTAR", "DENE", "試す", "试运行"),
 		SNORKELER_TEXT_ROW(EditorSave, "SAVE", "SAUVER", "GUARDAR", "SPEICHERN", "OPSLAAN", "SALVA", "SALVAR", "KAYDET", "保存", "保存"),
-		SNORKELER_TEXT_ROW(EditorExportSpec, "SPEC", "SPEC", "SPEC", "SPEC", "SPEC", "SPEC", "SPEC", "SPEC", "SPEC", "导出"),
+		SNORKELER_TEXT_ROW(EditorExportSpec, "EXPORT", "EXPORTER", "EXPORTAR", "EXPORT", "EXPORTEREN", "ESPORTA", "EXPORTAR", "DIŞA AKTAR", "書き出し", "导出"),
 		SNORKELER_TEXT_ROW(EditorRemove, "REMOVE", "RETIRER", "QUITAR", "ENTFERNEN", "WEG", "RIMUOVI", "REMOVER", "KALDIR", "削除", "移除"),
 		SNORKELER_TEXT_ROW(EditorDone, "DONE", "FINI", "LISTO", "FERTIG", "KLAAR", "FATTO", "PRONTO", "BİTTİ", "完了", "完成"),
 		SNORKELER_TEXT_ROW(EditorBottom, "BOTTOM", "FOND", "FONDO", "GRUND", "BODEM", "FONDO", "FUNDO", "DİP", "底", "池底"),
@@ -316,9 +316,16 @@ namespace
 		SNORKELER_TEXT_ROW(EditorSaveCopyTitle, "SAVE COPY", "SAUVER COPIE", "GUARDAR COPIA", "KOPIE SPEICHERN", "KOPIE OPSLAAN", "SALVA COPIA", "SALVAR CÓPIA", "KOPYA KAYDET", "コピーを保存", "保存副本"),
 		SNORKELER_TEXT_ROW(EditorSaveNameHint, "Type a name or keep the suggestion", "Tapez un nom ou gardez la suggestion", "Escribe un nombre o deja la sugerencia", "Namen eingeben oder Vorschlag behalten", "Typ een naam of behoud de suggestie", "Scrivi un nome o tieni il suggerimento", "Digite um nome ou mantenha a sugestão", "Bir ad yaz veya öneriyi bırak", "名前を入力するか候補をそのまま使用", "输入名称或保留建议名称"),
 		SNORKELER_TEXT_ROW(EditorSavedStatus, "Saved to Saved/Playbook", "Enregistré dans Saved/Playbook", "Guardado en Saved/Playbook", "Gespeichert in Saved/Playbook", "Opgeslagen in Saved/Playbook", "Salvato in Saved/Playbook", "Salvo em Saved/Playbook", "Saved/Playbook içine kaydedildi", "Saved/Playbook に保存しました", "已保存到 Saved/Playbook"),
-		SNORKELER_TEXT_ROW(EditorSpecExported, "Run spec exported", "Spec exportée", "Spec exportada", "Run-Spec exportiert", "Run-spec geëxporteerd", "Spec esportata", "Spec exportada", "Run-spec dışa aktarıldı", "実行スペックを出力しました", "已导出运行配置"),
+		SNORKELER_TEXT_ROW(EditorSpecExported, "Exported to {0}", "Exporté vers {0}", "Exportado a {0}", "Exportiert nach {0}", "Geëxporteerd naar {0}", "Esportato in {0}", "Exportado para {0}", "{0} konumuna aktarıldı", "{0} に書き出しました", "已导出到 {0}"),
 		SNORKELER_TEXT_ROW(EditorNeedSwimmers, "Add at least 1 swimmer per side", "Ajoutez au moins 1 nageur par équipe", "Añade al menos 1 jugador por equipo", "Mindestens 1 Spieler pro Team nötig", "Voeg minstens 1 zwemmer per team toe", "Aggiungi almeno 1 giocatore per squadra", "Adicione pelo menos 1 jogador por lado", "Her takıma en az 1 yüzücü ekle", "両チームに1人以上配置してください", "每队至少添加1名队员"),
 		SNORKELER_TEXT_ROW(EditorEmptyHint, "Tap + WHITE / + BLACK to place swimmers, drag to move", "Touchez + BLANC / + NOIR pour placer, glissez pour déplacer", "Toca + BLANCO / + NEGRO para colocar, arrastra para mover", "+ WEISS / + SCHWARZ tippen, ziehen zum Bewegen", "Tik + WIT / + ZWART om te plaatsen, sleep om te verplaatsen", "Tocca + BIANCO / + NERO per posizionare, trascina per spostare", "Toque + BRANCO / + PRETO para colocar, arraste para mover", "+ BEYAZ / + SİYAH ile ekle, sürükleyerek taşı", "+ 白 / + 黒 で選手を追加、ドラッグで移動", "点击 + 白队 / + 黑队 添加队员，拖动移动"),
+		SNORKELER_TEXT_ROW(EditorLoadError, "Could not load play: {0}", "Impossible de charger le jeu : {0}", "No se pudo cargar la jugada: {0}", "Spielzug konnte nicht geladen werden: {0}", "Spel kon niet worden geladen: {0}", "Impossibile caricare lo schema: {0}", "Não foi possível carregar a jogada: {0}", "Oyun yüklenemedi: {0}", "プレイを読み込めません: {0}", "无法加载战术: {0}"),
+		SNORKELER_TEXT_ROW(EditorSaveError, "Could not save play: {0}", "Impossible d'enregistrer : {0}", "No se pudo guardar: {0}", "Konnte nicht gespeichert werden: {0}", "Kon niet worden opgeslagen: {0}", "Impossibile salvare: {0}", "Não foi possível salvar: {0}", "Kaydedilemedi: {0}", "保存できませんでした: {0}", "无法保存: {0}"),
+		SNORKELER_TEXT_ROW(EditorOwnLimitReached, "Own-play limit reached ({0}). Delete one to save more.", "Limite atteinte ({0}). Supprimez-en un pour enregistrer.", "Límite alcanzado ({0}). Borra una para guardar más.", "Limit erreicht ({0}). Lösche einen Zug zum Speichern.", "Limiet bereikt ({0}). Verwijder er een om op te slaan.", "Limite raggiunto ({0}). Eliminane uno per salvare.", "Limite atingido ({0}). Exclua um para salvar mais.", "Sınıra ulaşıldı ({0}). Kaydetmek için birini sil.", "保存上限（{0}件）に達しました。1件削除してください。", "已达自建上限（{0}）。请先删除一个再保存。"),
+		SNORKELER_TEXT_ROW(EditorContinueDraft, "CONTINUE DRAFT", "REPRENDRE", "SEGUIR BORRADOR", "ENTWURF WEITER", "CONCEPT VERDER", "RIPRENDI BOZZA", "CONTINUAR", "TASLAĞA DEVAM", "下書きを再開", "继续草稿"),
+		SNORKELER_TEXT_ROW(MenuPagePrev, "PREV", "PRÉC.", "ANT.", "ZURÜCK", "VORIGE", "PREC.", "ANT.", "ÖNCEKİ", "前へ", "上一页"),
+		SNORKELER_TEXT_ROW(MenuPageNext, "NEXT", "SUIV.", "SIG.", "WEITER", "VOLGENDE", "SUCC.", "PRÓX.", "SONRAKİ", "次へ", "下一页"),
+		SNORKELER_TEXT_ROW(MenuPageOf, "PAGE {0} / {1}", "PAGE {0} / {1}", "PÁG. {0} / {1}", "SEITE {0} / {1}", "PAGINA {0} / {1}", "PAG. {0} / {1}", "PÁG. {0} / {1}", "SAYFA {0} / {1}", "ページ {0} / {1}", "第 {0} / {1} 页"),
 	};
 
 	#undef SNORKELER_TEXT_ROW

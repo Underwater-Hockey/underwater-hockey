@@ -344,6 +344,13 @@ enum class ESnorkelerText : uint16
 	EditorSpecExported,
 	EditorNeedSwimmers,
 	EditorEmptyHint,
+	EditorLoadError,
+	EditorSaveError,
+	EditorOwnLimitReached,
+	EditorContinueDraft,
+	MenuPagePrev,
+	MenuPageNext,
+	MenuPageOf,
 
 	Count,
 };

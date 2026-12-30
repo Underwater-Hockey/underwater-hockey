@@ -71,7 +71,8 @@ namespace
 	};
 
 	const FBox GEditorCourtBox(FVector(1250.0, 500.0, -300.0), FVector(3750.0, 2000.0, -10.0));
-	const TCHAR* GTouchKeys = TEXT("QWERTYUIOPASDFGHJKLZXCVBNM0123456789-");
+	// Standard 4-row touch keyboard: digits+dash (11), QWERTYUIOP (10), ASDFGHJKL (9), ZXCVBNM (7).
+	const TCHAR* GTouchKeys = TEXT("1234567890-QWERTYUIOPASDFGHJKLZXCVBNM");
 
 	FString StdToF(const std::string& S)
 	{
@@ -126,6 +127,30 @@ FString FUwhScenarioEditorUI::GetRunSpecDir()
 FString FUwhScenarioEditorUI::GetShippedPlaybookDir()
 {
 	return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Playbook"));
+}
+
+int32 FUwhScenarioEditorUI::CountOwnPlayFiles()
+{
+	const FString OwnDir = GetOwnPlaybookDir();
+	TArray<FString> Found;
+	IFileManager::Get().FindFiles(Found, *FPaths::Combine(OwnDir, TEXT("*.json")), true, false);
+	int32 Count = 0;
+	for (const FString& Filename : Found)
+	{
+		if (!UwhScenario::IsSafePlayFilename(FToStd(Filename))) { continue; }
+		const FString FullPath = FPaths::Combine(OwnDir, Filename);
+		const int64 Size = IFileManager::Get().FileSize(*FullPath);
+		if (Size <= 0 || static_cast<size_t>(Size) > UwhScenario::kMaxPlayFileBytes) { continue; }
+		FString Json;
+		if (!FFileHelper::LoadFileToString(Json, *FullPath)) { continue; }
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()) { continue; }
+		const TArray<TSharedPtr<FJsonValue>>* Phases = nullptr;
+		if (!Root->TryGetArrayField(TEXT("phases"), Phases) || !Phases) { continue; }
+		++Count;
+	}
+	return Count;
 }
 
 bool FUwhScenarioEditorUI::WriteFileAtomicInDir(const FString& Dir, const FString& SafeFilename, const FString& Content,
@@ -218,6 +243,86 @@ FBox FUwhScenarioEditorUI::GetCourtBox(ASnorkelerPlayerController* PC) const
 	return GEditorCourtBox;
 }
 
+void FUwhScenarioEditorUI::UpdateEditorCameraFit(ASnorkelerPlayerController* PC,
+	float ViewportFullX, float ViewportFullY, float PointPx,
+	float SafeLeft, float SafeTop, float SafeRight, float SafeBottom)
+{
+	if (!PC || ViewportFullX <= 1.f || ViewportFullY <= 1.f) { return; }
+	ACoachCameraPawn* Cam = PC->GetCoachCamera();
+	if (!Cam) { return; }
+
+	const bool bBlackAtk = Editor.GetState().attacking_black;
+	// Lay the 25 m court horizontally across wide screens so both goal lines sit inside the free
+	// area between the top and bottom bars. Yaw -90 puts +X (White's attack) left-to-right and -Y up;
+	// Yaw +90 puts -X (Black's attack) left-to-right and +Y up.
+	const float EditorYaw = bBlackAtk ? 90.f : -90.f;
+	Cam->SetCoachTeam(bBlackAtk ? EUwhTeam::Black : EUwhTeam::White);
+	Cam->SetFollowPuck(false);
+	Cam->SetOverheadYawOverride(true, EditorYaw);
+	Cam->SetInputBlocked(true);
+
+	const float BtnH = 44.f * PointPx;
+	const float Gap = 6.f * PointPx;
+	const float FreeLeft = SafeLeft + 10.f * PointPx;
+	const float FreeRight = ViewportFullX - SafeRight - 10.f * PointPx;
+	const float FreeTop = SafeTop + 6.f * PointPx + BtnH + 10.f * PointPx;
+	// Always reserve room for the two-row swimmer panel so selecting a swimmer never shifts the court
+	// or hides a swimmer marker / label near the bottom wall.
+	const float FreeBottom = ViewportFullY - SafeBottom - 6.f * PointPx - (BtnH * 2.f + Gap) - 10.f * PointPx;
+	LastFreeCourtRect = FBox2D(FVector2D(FreeLeft, FreeTop), FVector2D(FreeRight, FreeBottom));
+
+	const float FreeW = FMath::Max(120.f, FreeRight - FreeLeft);
+	const float FreeH = FMath::Max(120.f, FreeBottom - FreeTop);
+	const float EffW = FMath::Max(80.f, FreeW - 60.f * PointPx);
+	const float EffH = FMath::Max(80.f, FreeH - 64.f * PointPx);
+
+	const FBox Court = GetCourtBox(PC);
+	const double CourtLenX = FMath::Max(100.0, Court.Max.X - Court.Min.X);
+	const double CourtWidY = FMath::Max(100.0, Court.Max.Y - Court.Min.Y);
+	const FVector CourtCenter(
+		0.5 * (Court.Min.X + Court.Max.X),
+		0.5 * (Court.Min.Y + Court.Max.Y),
+		UwhScenario::kFloorZ);
+
+	const float HalfHFovRad = FMath::DegreesToRadians(FMath::Clamp(Cam->OverheadFOV, 40.f, 120.f) * 0.5f);
+	const float TanHalfH = FMath::Tan(HalfHFovRad);
+	const float TanHalfV = TanHalfH * (ViewportFullY / ViewportFullX);
+
+	const double DistW = (CourtLenX * 0.5) / FMath::Max(0.05, static_cast<double>(TanHalfH) * (EffW / ViewportFullX));
+	const double DistH = (CourtWidY * 0.5) / FMath::Max(0.05, static_cast<double>(TanHalfV) * (EffH / ViewportFullY));
+	const double DistFromFloor = FMath::Max(DistW, DistH);
+	// Water surface is Z = 0, court floor is Z = kFloorZ (-300).
+	const float HeightAboveWater = static_cast<float>(DistFromFloor + UwhScenario::kFloorZ);
+	Cam->SetOverheadHeight(HeightAboveWater);
+
+	// Shift FocusPoint so the court center projects to the center of the free area (not viewport center),
+	// accounting for asymmetric top/bottom bars and phone notch insets.
+	const double FreeMidX = 0.5 * (FreeLeft + FreeRight);
+	const double FreeMidY = 0.5 * (FreeTop + FreeBottom);
+	const double NdcX = (FreeMidX - ViewportFullX * 0.5) / (ViewportFullX * 0.5);
+	const double NdcY = (ViewportFullY * 0.5 - FreeMidY) / (ViewportFullY * 0.5);
+
+	const FRotationMatrix Basis(FRotator(-90.f, EditorYaw, 0.f));
+	const FVector CamRight = Basis.GetUnitAxis(EAxis::Y);
+	const FVector CamUp = Basis.GetUnitAxis(EAxis::Z);
+	const FVector Focus = CourtCenter
+		- CamRight * (NdcX * DistFromFloor * TanHalfH)
+		- CamUp * (NdcY * DistFromFloor * TanHalfV);
+
+	Cam->SetFocusPoint(Focus);
+	Cam->SnapOverheadPose();
+}
+
+void FUwhScenarioEditorUI::RestoreCoachCameraFromEditor(ASnorkelerPlayerController* PC)
+{
+	if (!PC) { return; }
+	if (ACoachCameraPawn* Cam = PC->GetCoachCamera())
+	{
+		Cam->SetOverheadYawOverride(false, 0.f);
+		Cam->SetInputBlocked(false);
+	}
+}
+
 void FUwhScenarioEditorUI::SetupOverheadEditorCamera(ASnorkelerPlayerController* PC)
 {
 	if (!PC) { return; }
@@ -236,10 +341,15 @@ void FUwhScenarioEditorUI::SetupOverheadEditorCamera(ASnorkelerPlayerController*
 	if (ACoachCameraPawn* Cam = PC->GetCoachCamera())
 	{
 		Cam->SetTickableWhenPaused(true);
-		Cam->SetCoachTeam(Editor.GetState().attacking_black ? EUwhTeam::Black : EUwhTeam::White);
-		Cam->SetFollowPuck(false);
-		Cam->SetFocusPoint(FVector(2500.0, 1250.0, -300.0));
-		Cam->SetOverheadHeight(1450.f);
+	}
+	int32 FullX = 0, FullY = 0;
+	PC->GetViewportSize(FullX, FullY);
+	if (FullX > 0 && FullY > 0)
+	{
+		const float PointPx = ASnorkelerPlayerController::GetPointScale(FullX, FullY);
+		const FSnorkelerSafeArea Safe = ASnorkelerPlayerController::GetUiSafeArea(FullX, FullY);
+		UpdateEditorCameraFit(PC, static_cast<float>(FullX), static_cast<float>(FullY),
+			PointPx, Safe.Left, Safe.Top, Safe.Right, Safe.Bottom);
 	}
 	PC->bShowMouseCursor = true;
 }
@@ -248,10 +358,12 @@ void FUwhScenarioEditorUI::OpenNew(ASnorkelerPlayerController* PC)
 {
 	Editor.NewBlank(false, "3-3");
 	bOpen = true;
+	bHasDraft = true;
 	bSaveDialogOpen = false;
 	bUnsavedDialogOpen = false;
 	bPickingGoToTarget = false;
 	DragTargetId = 0;
+	DragPointerId = INDEX_NONE;
 	StatusMessage.Reset();
 	SetupOverheadEditorCamera(PC);
 }
@@ -263,26 +375,30 @@ bool FUwhScenarioEditorUI::OpenExisting(ASnorkelerPlayerController* PC, const FS
 	const int64 FileSize = IFileManager::Get().FileSize(*FullPath);
 	if (FileSize <= 0 || static_cast<size_t>(FileSize) > UwhScenario::kMaxPlayFileBytes)
 	{
-		OutError = TEXT("play file is missing or exceeds size limit");
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError,
+			{ FString(TEXT("play file is missing or exceeds size limit")) });
 		return false;
 	}
 	FString Json;
 	if (!FFileHelper::LoadFileToString(Json, *FullPath))
 	{
-		OutError = TEXT("could not read play file");
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError,
+			{ FString(TEXT("could not read play file")) });
 		return false;
 	}
 	std::string Err;
 	if (!Editor.LoadFromJson(FToStd(Json), Err, bIsShipped, FToStd(Filename)))
 	{
-		OutError = StdToF(Err);
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError, { StdToF(Err) });
 		return false;
 	}
 	bOpen = true;
+	bHasDraft = true;
 	bSaveDialogOpen = false;
 	bUnsavedDialogOpen = false;
 	bPickingGoToTarget = false;
 	DragTargetId = 0;
+	DragPointerId = INDEX_NONE;
 	StatusMessage.Reset();
 	SetupOverheadEditorCamera(PC);
 	return true;
@@ -291,21 +407,25 @@ bool FUwhScenarioEditorUI::OpenExisting(ASnorkelerPlayerController* PC, const FS
 void FUwhScenarioEditorUI::ResumeFromTryIt(ASnorkelerPlayerController* PC)
 {
 	bOpen = true;
+	bHasDraft = true;
 	bSaveDialogOpen = false;
 	bUnsavedDialogOpen = false;
 	bPickingGoToTarget = false;
 	DragTargetId = 0;
+	DragPointerId = INDEX_NONE;
 	SetupOverheadEditorCamera(PC);
 }
 
 void FUwhScenarioEditorUI::Close(ASnorkelerPlayerController* PC)
 {
+	CancelDrag();
 	bOpen = false;
+	bHasDraft = false;
 	bSaveDialogOpen = false;
 	bUnsavedDialogOpen = false;
 	bPickingGoToTarget = false;
-	DragTargetId = 0;
 	Buttons.Reset();
+	RestoreCoachCameraFromEditor(PC);
 	if (PC)
 	{
 		PC->LeaveCoachMode();
@@ -376,6 +496,7 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 	if (!bIsSameOwnFile && IFileManager::Get().FileExists(*FPaths::Combine(OwnDir, StdToF(SafeFile))))
 	{
 		const std::string BaseSlug = Slug;
+		bool bFoundFree = false;
 		for (int32 Suffix = 2; Suffix <= 999; ++Suffix)
 		{
 			const std::string Cand = UwhScenario::SanitizePlayFilename(BaseSlug + "-" + std::to_string(Suffix));
@@ -383,9 +504,24 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 			{
 				SafeFile = Cand;
 				Slug = SafeFile.substr(0, SafeFile.size() - 5);
+				bFoundFree = true;
 				break;
 			}
 		}
+		if (!bFoundFree)
+		{
+			OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { FString(TEXT("too many plays with the same name")) });
+			return false;
+		}
+	}
+
+	// Enforce own-play limit when creating a new file (updating an existing own file is allowed).
+	const bool bTargetExists = IFileManager::Get().FileExists(*FPaths::Combine(OwnDir, StdToF(SafeFile)));
+	if (!bTargetExists && CountOwnPlayFiles() >= UwhScenario::kMaxOwnPlays)
+	{
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorOwnLimitReached,
+			{ FStringFormatArg(UwhScenario::kMaxOwnPlays) });
+		return false;
 	}
 
 	const std::string PrevName = Editor.GetState().name;
@@ -395,7 +531,7 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 	if (!Editor.SaveToJson(JsonStd, ErrStd))
 	{
 		Editor.SetName(PrevName);
-		OutError = StdToF(ErrStd);
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { StdToF(ErrStd) });
 		return false;
 	}
 	const FString JsonF = StdToF(JsonStd);
@@ -406,16 +542,20 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 	if (!FUwhPlayLoader::Load(JsonF, CheckedPlay, LoadErrors))
 	{
 		Editor.SetName(PrevName);
-		OutError = LoadErrors.Num() > 0 ? LoadErrors[0] : TEXT("validation failed");
+		const FString Detail = LoadErrors.Num() > 0 ? LoadErrors[0] : TEXT("validation failed");
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { Detail });
 		return false;
 	}
 
-	if (!WriteOwnFileAtomic(StdToF(SafeFile), JsonF, OutSavedPath, OutError))
+	FString WriteErr;
+	if (!WriteOwnFileAtomic(StdToF(SafeFile), JsonF, OutSavedPath, WriteErr))
 	{
 		Editor.SetName(PrevName);
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { WriteErr });
 		return false;
 	}
 	Editor.MarkSaved(SafeFile);
+	bHasDraft = false;
 	bSaveDialogOpen = false;
 	SetStatusMessage(SnkText(ESnorkelerText::EditorSavedStatus), false);
 	return true;
@@ -429,7 +569,7 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	std::string JsonStd, ErrStd;
 	if (!Editor.SaveToJson(JsonStd, ErrStd))
 	{
-		OutError = StdToF(ErrStd);
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { StdToF(ErrStd) });
 		SetStatusMessage(SnkText(ESnorkelerText::EditorNeedSwimmers), true);
 		return false;
 	}
@@ -438,7 +578,8 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	TArray<FString> Errors;
 	if (!FUwhPlayLoader::Load(JsonF, Play, Errors))
 	{
-		OutError = Errors.Num() > 0 ? Errors[0] : TEXT("play validation failed");
+		const FString Detail = Errors.Num() > 0 ? Errors[0] : TEXT("play validation failed");
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { Detail });
 		SetStatusMessage(OutError, true);
 		return false;
 	}
@@ -452,7 +593,7 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Team, Court, nullptr, RunName);
 	if (!Spec.IsValid())
 	{
-		OutError = TEXT("BuildRunSpec failed");
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { FString(TEXT("BuildRunSpec failed")) });
 		SetStatusMessage(OutError, true);
 		return false;
 	}
@@ -463,12 +604,16 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	FJsonSerializer::Serialize(Spec.ToSharedRef(), Writer);
 
 	const std::string SpecFile = UwhScenario::SanitizePlayFilename(Stem + "-spec");
-	if (!WriteFileAtomicInDir(GetRunSpecDir(), StdToF(SpecFile), SpecJson, OutSpecPath, OutError))
+	const FString SpecFilenameF = StdToF(SpecFile);
+	FString WriteErr;
+	if (!WriteFileAtomicInDir(GetRunSpecDir(), SpecFilenameF, SpecJson, OutSpecPath, WriteErr))
 	{
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { WriteErr });
 		SetStatusMessage(OutError, true);
 		return false;
 	}
-	SetStatusMessage(SnkText(ESnorkelerText::EditorSpecExported), false);
+	const FString RelPath = FString::Printf(TEXT("Saved/Playbook/specs/%s"), *SpecFilenameF);
+	SetStatusMessage(USnorkelerLocalization::Format(ESnorkelerText::EditorSpecExported, { RelPath }), false);
 	return true;
 }
 
@@ -490,22 +635,25 @@ bool FUwhScenarioEditorUI::TryIt(ASnorkelerPlayerController* PC, FString& OutErr
 	std::string JsonStd, ErrStd;
 	if (!Editor.SaveToJson(JsonStd, ErrStd))
 	{
-		OutError = StdToF(ErrStd);
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError, { StdToF(ErrStd) });
 		SetStatusMessage(OutError, true);
 		return false;
 	}
 	const EUwhTeam Team = Editor.GetState().attacking_black ? EUwhTeam::Black : EUwhTeam::White;
 	const FString JsonF = StdToF(JsonStd);
 
-	// Close editor overlay and launch via the existing coach-mode runtime.
+	// Close editor overlay (keeping bHasDraft intact!) and restore normal coach camera controls.
+	CancelDrag();
 	bOpen = false;
 	bSaveDialogOpen = false;
 	bUnsavedDialogOpen = false;
 	bPickingGoToTarget = false;
-	DragTargetId = 0;
+	RestoreCoachCameraFromEditor(PC);
 
-	if (!PC->StartCoachPlayFromJson(Team, JsonF, true, OutError))
+	FString RunErr;
+	if (!PC->StartCoachPlayFromJson(Team, JsonF, true, RunErr))
 	{
+		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorLoadError, { RunErr });
 		bOpen = true;
 		SetupOverheadEditorCamera(PC);
 		SetStatusMessage(OutError, true);
@@ -545,12 +693,46 @@ bool FUwhScenarioEditorUI::CourtUVToScreen(ASnorkelerPlayerController* PC, doubl
 	return PC->ProjectWorldLocationToScreen(World, OutScreen, false);
 }
 
-bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVector2D ScreenPos, bool bFromTouch)
+bool FUwhScenarioEditorUI::GetButtonCenter(int32 ButtonId, FVector2D& OutViewportPos) const
+{
+	for (const FUwhEditorButton& Btn : Buttons)
+	{
+		if (Btn.Id == ButtonId && !Btn.bDisabled && Btn.Rect.bIsValid)
+		{
+			OutViewportPos = Btn.Rect.GetCenter();
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FUwhScenarioEditorUI::ProjectCourtUV(ASnorkelerPlayerController* PC, double U, double V, FVector2D& OutViewportPos) const
+{
+	return CourtUVToScreen(PC, U, V, OutViewportPos);
+}
+
+void FUwhScenarioEditorUI::CancelDrag()
+{
+	if (DragTargetId != 0)
+	{
+		Editor.EndDrag(true);
+		DragTargetId = 0;
+	}
+	DragPointerId = INDEX_NONE;
+}
+
+bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVector2D ScreenPos, bool bFromTouch, int32 PointerId)
 {
 	if (!bOpen || !PC) { return false; }
 	bLastInputWasTouch = bFromTouch;
 
-	// 1. Check buttons first (dialogs block court input).
+	// One finger owns an active drag: ignore any second finger while dragging.
+	if (DragTargetId != 0)
+	{
+		return true;
+	}
+
+	// 1. Check buttons first (dialogs block court input). All button rects are in full-viewport pixels.
 	for (int32 i = Buttons.Num() - 1; i >= 0; --i)
 	{
 		const FUwhEditorButton& Btn = Buttons[i];
@@ -565,7 +747,7 @@ bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVe
 		return true;
 	}
 
-	// 2. If picking a GO TO target point, tap anywhere on the court sets it!
+	// 2. If picking a GO TO target point, tap anywhere on the court sets it.
 	if (bPickingGoToTarget)
 	{
 		double U = 0.5, V = 0.5;
@@ -577,7 +759,7 @@ bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVe
 		return true;
 	}
 
-	// 3. Hit-test swimmers and puck on the court.
+	// 3. Hit-test swimmers and puck on the court (both ScreenPos and CourtUVToScreen are full-viewport pixels).
 	const float PickRadius = FMath::Max(28.f * LastPointPx, 24.f);
 	float BestDist = PickRadius;
 	int32 BestId = 0;
@@ -599,8 +781,9 @@ bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVe
 
 	// Check puck (slightly smaller priority if directly on top of carrier).
 	{
+		const double PuckDrawU = (St.carrier_id > 0) ? FMath::Clamp(St.puck_u + 0.022, 0.02, 0.98) : St.puck_u;
 		FVector2D PuckPos;
-		if (CourtUVToScreen(PC, St.puck_u, St.puck_v, PuckPos))
+		if (CourtUVToScreen(PC, PuckDrawU, St.puck_v, PuckPos))
 		{
 			const float D = FVector2D::Distance(PuckPos, ScreenPos);
 			if (D <= BestDist && (BestId == 0 || D < BestDist * 0.7f))
@@ -615,6 +798,7 @@ bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVe
 	{
 		Editor.Select(BestId);
 		DragTargetId = BestId;
+		DragPointerId = PointerId;
 		Editor.BeginDrag();
 		return true;
 	}
@@ -624,9 +808,10 @@ bool FUwhScenarioEditorUI::HandlePointerDown(ASnorkelerPlayerController* PC, FVe
 	return true;
 }
 
-bool FUwhScenarioEditorUI::HandlePointerMove(ASnorkelerPlayerController* PC, FVector2D ScreenPos)
+bool FUwhScenarioEditorUI::HandlePointerMove(ASnorkelerPlayerController* PC, FVector2D ScreenPos, int32 PointerId)
 {
-	if (!bOpen || !PC || DragTargetId == 0) { return false; }
+	if (!bOpen || !PC) { return false; }
+	if (DragTargetId == 0 || PointerId != DragPointerId) { return false; }
 	double U = 0.5, V = 0.5;
 	if (!ScreenToCourtUV(PC, ScreenPos, U, V)) { return true; }
 
@@ -641,15 +826,16 @@ bool FUwhScenarioEditorUI::HandlePointerMove(ASnorkelerPlayerController* PC, FVe
 	return true;
 }
 
-bool FUwhScenarioEditorUI::HandlePointerUp(ASnorkelerPlayerController* PC, FVector2D ScreenPos)
+bool FUwhScenarioEditorUI::HandlePointerUp(ASnorkelerPlayerController* PC, FVector2D ScreenPos, int32 PointerId)
 {
 	(void)PC;
 	(void)ScreenPos;
 	if (!bOpen) { return false; }
-	if (DragTargetId != 0)
+	if (DragTargetId != 0 && PointerId == DragPointerId)
 	{
 		Editor.EndDrag(true);
 		DragTargetId = 0;
+		DragPointerId = INDEX_NONE;
 		return true;
 	}
 	return false;
@@ -658,9 +844,10 @@ bool FUwhScenarioEditorUI::HandlePointerUp(ASnorkelerPlayerController* PC, FVect
 bool FUwhScenarioEditorUI::HandleKey(ASnorkelerPlayerController* PC, FKey Key, EInputEvent Event)
 {
 	if (!bOpen || !PC) { return false; }
-	if (Event != IE_Pressed && Event != IE_Repeat) { return false; }
+	// Consume every keyboard, gamepad, and wheel event while the editor is open so nothing outside reacts.
+	if (Event != IE_Pressed && Event != IE_Repeat) { return true; }
 
-	if (Key == EKeys::Escape)
+	if (Key == EKeys::Escape || Key == EKeys::Gamepad_Special_Right || Key == EKeys::Gamepad_FaceButton_Right)
 	{
 		if (bSaveDialogOpen) { bSaveDialogOpen = false; }
 		else if (bUnsavedDialogOpen) { bUnsavedDialogOpen = false; }
@@ -674,7 +861,10 @@ bool FUwhScenarioEditorUI::HandleKey(ASnorkelerPlayerController* PC, FKey Key, E
 		if (Key == EKeys::Enter)
 		{
 			FString Path, Err;
-			SaveCurrentWithName(SaveNameInput, Path, Err);
+			if (!SaveCurrentWithName(SaveNameInput, Path, Err))
+			{
+				SetStatusMessage(Err, true);
+			}
 			return true;
 		}
 		if (Key == EKeys::BackSpace)
@@ -725,6 +915,15 @@ bool FUwhScenarioEditorUI::HandleKey(ASnorkelerPlayerController* PC, FKey Key, E
 		return true;
 	}
 
+	// Outside save dialog: M acts like BACK (same as Escape / Start).
+	if (Key == EKeys::M)
+	{
+		if (bUnsavedDialogOpen) { bUnsavedDialogOpen = false; }
+		else if (bPickingGoToTarget) { bPickingGoToTarget = false; }
+		else { RequestLeave(PC); }
+		return true;
+	}
+
 	// Non-dialog shortcuts.
 	if (Key == EKeys::Z && (PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl)))
 	{
@@ -739,7 +938,7 @@ bool FUwhScenarioEditorUI::HandleKey(ASnorkelerPlayerController* PC, FKey Key, E
 			return true;
 		}
 	}
-	return false;
+	return true;
 }
 
 void FUwhScenarioEditorUI::ExecuteButton(ASnorkelerPlayerController* PC, int32 ButtonId)
@@ -927,7 +1126,12 @@ void FUwhScenarioEditorUI::ExecuteButton(ASnorkelerPlayerController* PC, int32 B
 	}
 }
 
-void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float SizeX, float SizeY,
+bool FUwhScenarioEditorUI::ShouldShowTouchKeyboard(ASnorkelerPlayerController* PC) const
+{
+	return bLastInputWasTouch || (PC && PC->GetTouchState().bEnabled);
+}
+
+void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float ViewportFullX, float ViewportFullY,
 	float PointPx, float SafeLeft, float SafeTop, float SafeRight, float SafeBottom)
 {
 	Buttons.Reset();
@@ -955,7 +1159,7 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 	};
 
 	const float AreaLeft = SafeLeft + 6.f * PointPx;
-	const float AreaRight = SizeX - SafeRight - 6.f * PointPx;
+	const float AreaRight = ViewportFullX - SafeRight - 6.f * PointPx;
 	const float AreaW = FMath::Max(200.f * PointPx, AreaRight - AreaLeft);
 	const float BtnH = 44.f * PointPx;
 	const float Gap = 6.f * PointPx;
@@ -966,8 +1170,8 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 	{
 		const float CardW = FMath::Min(AreaW, 380.f * PointPx);
 		const float CardH = 132.f * PointPx;
-		const float CardX = (SizeX - CardW) * 0.5f;
-		const float CardY = (SizeY - CardH) * 0.5f;
+		const float CardX = AreaLeft + (AreaW - CardW) * 0.5f;
+		const float CardY = SafeTop + ((ViewportFullY - SafeTop - SafeBottom) - CardH) * 0.5f;
 		const float BW = (CardW - 3.f * 12.f * PointPx) * 0.5f;
 		const float BY = CardY + CardH - BtnH - 12.f * PointPx;
 		AddBtn(Btn_UnsavedLeave, CardX + 12.f * PointPx, BY, BW, BtnH,
@@ -979,13 +1183,19 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 
 	if (bSaveDialogOpen)
 	{
-		const bool bShowTouchKeys = bLastInputWasTouch || (PC && PC->GetTouchState().bEnabled);
-		const float CardW = FMath::Min(AreaW, bShowTouchKeys ? 580.f * PointPx : 420.f * PointPx);
-		const float CardH = bShowTouchKeys ? 310.f * PointPx : 190.f * PointPx;
-		const float CardX = (SizeX - CardW) * 0.5f;
-		const float CardY = FMath::Clamp((SizeY - CardH) * 0.5f, SafeTop + 6.f * PointPx, SizeY - SafeBottom - CardH - 6.f * PointPx);
+		const bool bShowTouchKeys = ShouldShowTouchKeyboard(PC);
+		const float Pad = 10.f * PointPx;
+		const float KeyGap = 3.f * PointPx;
+		const float KeyH = 44.f * PointPx;
+		const float CardW = FMath::Min(AreaW, bShowTouchKeys ? 600.f * PointPx : 420.f * PointPx);
+		const float KeysBlockH = bShowTouchKeys ? (4.f * KeyH + 3.f * KeyGap + 8.f * PointPx) : 0.f;
+		const float CardH = bShowTouchKeys ? (98.f * PointPx + KeysBlockH + BtnH + Pad * 2.f) : 190.f * PointPx;
+		const float CardX = AreaLeft + (AreaW - CardW) * 0.5f;
+		const float CardY = FMath::Clamp(
+			SafeTop + ((ViewportFullY - SafeTop - SafeBottom) - CardH) * 0.5f,
+			SafeTop + 4.f * PointPx,
+			FMath::Max(SafeTop + 4.f * PointPx, ViewportFullY - SafeBottom - CardH - 4.f * PointPx));
 
-		const float Pad = 12.f * PointPx;
 		const float ActionY = CardY + CardH - BtnH - Pad;
 		const float ActionW = (CardW - Pad * 5.f) / 4.f;
 		AddBtn(Btn_SaveCancel, CardX + Pad, ActionY, ActionW, BtnH, SnkText(ESnorkelerText::EditorCancel));
@@ -996,23 +1206,25 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 
 		if (bShowTouchKeys)
 		{
-			// 3 compact rows of 44 pt touch keys for phone name typing (never below 44 pt).
-			const int32 RowStarts[3] = { 0, 13, 26 };
-			const int32 RowLens[3] = { 13, 13, 11 };
-			const float KeyTop = CardY + 102.f * PointPx;
-			const float KeyGap = 3.f * PointPx;
-			const float KeyH = 44.f * PointPx;
-			for (int32 r = 0; r < 3; ++r)
+			// Standard 4-row keyboard: digits + dash (11), QWERTYUIOP (10), ASDFGHJKL (9), ZXCVBNM (7).
+			const int32 RowStarts[4] = { 0, 11, 21, 30 };
+			const int32 RowLens[4] = { 11, 10, 9, 7 };
+			const float KeyTop = CardY + 98.f * PointPx;
+			const float InnerW = CardW - Pad * 2.f;
+			const float BaseKeyW = (InnerW - KeyGap * 10.f) / 11.f;
+			for (int32 r = 0; r < 4; ++r)
 			{
 				const int32 Count = RowLens[r];
-				const float KW = (CardW - Pad * 2.f - KeyGap * (Count - 1)) / Count;
+				const float KW = (r == 0) ? BaseKeyW : FMath::Min(BaseKeyW * 1.12f, (InnerW - KeyGap * (Count - 1)) / Count);
+				const float RowW = Count * KW + (Count - 1) * KeyGap;
+				const float RowStartX = CardX + Pad + (InnerW - RowW) * 0.5f;
 				const float KY = KeyTop + r * (KeyH + KeyGap);
 				for (int32 c = 0; c < Count; ++c)
 				{
 					const int32 Idx = RowStarts[r] + c;
 					FString K;
 					K.AppendChar(GTouchKeys[Idx]);
-					AddBtn(Btn_SaveKeyFirst + Idx, CardX + Pad + c * (KW + KeyGap), KY, KW, KeyH, K,
+					AddBtn(Btn_SaveKeyFirst + Idx, RowStartX + c * (KW + KeyGap), KY, KW, KeyH, K,
 						FLinearColor(0.08f, 0.16f, 0.24f, 0.94f));
 				}
 			}
@@ -1050,7 +1262,7 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 
 	// ---- Bottom panel: Selected Swimmer OR Scenario Settings ----------------
 	const UwhScenario::Swimmer* Sel = Editor.FindSwimmer(St.selected_id);
-	const float BotY = SizeY - SafeBottom - BtnH - 6.f * PointPx;
+	const float BotY = ViewportFullY - SafeBottom - BtnH - 6.f * PointPx;
 
 	if (Sel)
 	{
@@ -1140,10 +1352,11 @@ void FUwhScenarioEditorUI::RebuildButtons(ASnorkelerPlayerController* PC, float 
 
 void FUwhScenarioEditorUI::DrawButton(UCanvas* Canvas, UFont* Font, const FUwhEditorButton& Btn, float PointPx) const
 {
-	const float X = Btn.Rect.Min.X;
-	const float Y = Btn.Rect.Min.Y;
-	const float W = Btn.Rect.Max.X - X;
-	const float H = Btn.Rect.Max.Y - Y;
+	// Btn.Rect is in full-viewport pixels; subtract LastCanvasOrigin to paint on the safe-zone-shifted Canvas.
+	const float X = static_cast<float>(Btn.Rect.Min.X - LastCanvasOrigin.X);
+	const float Y = static_cast<float>(Btn.Rect.Min.Y - LastCanvasOrigin.Y);
+	const float W = static_cast<float>(Btn.Rect.Max.X - Btn.Rect.Min.X);
+	const float H = static_cast<float>(Btn.Rect.Max.Y - Btn.Rect.Min.Y);
 
 	// Fill + crisp 1.5 px border.
 	FCanvasTileItem FillItem(FVector2D(X, Y), FVector2D(W, H), Btn.Fill);
@@ -1204,7 +1417,6 @@ void FUwhScenarioEditorUI::DrawDashedLine(UCanvas* Canvas, FVector2D A, FVector2
 void FUwhScenarioEditorUI::DrawCircle(UCanvas* Canvas, FVector2D Center, float Radius,
 	FLinearColor Fill, FLinearColor Border, float BorderThick, bool bDashedBorder) const
 {
-	// Approximate filled disc with horizontal scanline tiles (cheap, zero extra textures).
 	const int32 Steps = FMath::Clamp(FMath::RoundToInt(Radius), 8, 40);
 	for (int32 i = -Steps; i <= Steps; ++i)
 	{
@@ -1235,38 +1447,70 @@ void FUwhScenarioEditorUI::DrawCircle(UCanvas* Canvas, FVector2D Center, float R
 void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCanvas* Canvas, UFont* Font, float PointPx) const
 {
 	const UwhScenario::State& St = Editor.GetState();
+	auto ToCanvas = [this](const FVector2D& ViewportPos) -> FVector2D
+	{
+		return ViewportPos - LastCanvasOrigin;
+	};
 
-	// 1. Court outline & attacking direction chevron.
+	// 1. Court outline, both goals (u=0 own goal, u=1 target goal), and attacking direction chevron.
 	FVector2D C00, C10, C11, C01;
 	if (CourtUVToScreen(PC, 0.0, 0.0, C00) && CourtUVToScreen(PC, 1.0, 0.0, C10) &&
 		CourtUVToScreen(PC, 1.0, 1.0, C11) && CourtUVToScreen(PC, 0.0, 1.0, C01))
 	{
-		const FLinearColor CourtBorder(0.55f, 0.88f, 1.f, 0.60f);
+		const FVector2D P00 = ToCanvas(C00), P10 = ToCanvas(C10), P11 = ToCanvas(C11), P01 = ToCanvas(C01);
+		const FLinearColor CourtBorder(0.55f, 0.88f, 1.f, 0.72f);
 		const float T = FMath::Max(1.5f, 2.f * PointPx);
 		for (const TPair<FVector2D, FVector2D>& Edge : {
-			TPair<FVector2D, FVector2D>(C00, C10),
-			TPair<FVector2D, FVector2D>(C10, C11),
-			TPair<FVector2D, FVector2D>(C11, C01),
-			TPair<FVector2D, FVector2D>(C01, C00) })
+			TPair<FVector2D, FVector2D>(P00, P10),
+			TPair<FVector2D, FVector2D>(P10, P11),
+			TPair<FVector2D, FVector2D>(P11, P01),
+			TPair<FVector2D, FVector2D>(P01, P00) })
 		{
 			FCanvasLineItem L(Edge.Key, Edge.Value);
 			L.SetColor(CourtBorder);
 			L.LineThickness = T;
 			Canvas->DrawItem(L);
 		}
+
+		// Highlight both goal troughs (3 m wide centered on each goal line, v in [0.40, 0.60]).
+		auto DrawGoalMarker = [&](double GoalU, double InwardDir, FLinearColor GoalCol)
+		{
+			FVector2D GA, GB, GC, GD;
+			if (CourtUVToScreen(PC, GoalU, 0.40, GA) && CourtUVToScreen(PC, GoalU, 0.60, GB) &&
+				CourtUVToScreen(PC, GoalU + InwardDir * 0.025, 0.60, GC) && CourtUVToScreen(PC, GoalU + InwardDir * 0.025, 0.40, GD))
+			{
+				const FVector2D A = ToCanvas(GA), B = ToCanvas(GB), C = ToCanvas(GC), D = ToCanvas(GD);
+				const float GT = FMath::Max(2.f, 3.f * PointPx);
+				for (const TPair<FVector2D, FVector2D>& E : {
+					TPair<FVector2D, FVector2D>(A, B),
+					TPair<FVector2D, FVector2D>(B, C),
+					TPair<FVector2D, FVector2D>(C, D),
+					TPair<FVector2D, FVector2D>(D, A) })
+				{
+					FCanvasLineItem GL(E.Key, E.Value);
+					GL.SetColor(GoalCol);
+					GL.LineThickness = GT;
+					Canvas->DrawItem(GL);
+				}
+			}
+		};
+		DrawGoalMarker(0.0, +1.0, FLinearColor(0.55f, 0.85f, 1.f, 0.92f));  // own goal
+		DrawGoalMarker(1.0, -1.0, FLinearColor(1.0f, 0.80f, 0.22f, 0.96f)); // target goal
+
 		// Attack arrow along centre line.
 		FVector2D Mid0, Mid1;
 		if (CourtUVToScreen(PC, 0.42, 0.50, Mid0) && CourtUVToScreen(PC, 0.58, 0.50, Mid1))
 		{
-			const FLinearColor ArrowCol(0.35f, 0.92f, 0.65f, 0.55f);
-			FCanvasLineItem Shaft(Mid0, Mid1);
+			const FVector2D A = ToCanvas(Mid0), B = ToCanvas(Mid1);
+			const FLinearColor ArrowCol(0.35f, 0.92f, 0.65f, 0.60f);
+			FCanvasLineItem Shaft(A, B);
 			Shaft.SetColor(ArrowCol);
 			Shaft.LineThickness = 2.5f * PointPx;
 			Canvas->DrawItem(Shaft);
-			const FVector2D Dir = (Mid1 - Mid0).GetSafeNormal();
+			const FVector2D Dir = (B - A).GetSafeNormal();
 			const FVector2D Perp(-Dir.Y, Dir.X);
-			FCanvasLineItem H1(Mid1, Mid1 - Dir * 10.f * PointPx + Perp * 7.f * PointPx);
-			FCanvasLineItem H2(Mid1, Mid1 - Dir * 10.f * PointPx - Perp * 7.f * PointPx);
+			FCanvasLineItem H1(B, B - Dir * 10.f * PointPx + Perp * 7.f * PointPx);
+			FCanvasLineItem H2(B, B - Dir * 10.f * PointPx - Perp * 7.f * PointPx);
 			H1.SetColor(ArrowCol); H1.LineThickness = 2.5f * PointPx;
 			H2.SetColor(ArrowCol); H2.LineThickness = 2.5f * PointPx;
 			Canvas->DrawItem(H1);
@@ -1278,26 +1522,26 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 	for (const UwhScenario::Swimmer& Sw : St.swimmers)
 	{
 		if (Sw.is_opponent) { continue; }
-		FVector2D From;
-		if (!CourtUVToScreen(PC, Sw.u, Sw.v, From)) { continue; }
+		FVector2D FromVP;
+		if (!CourtUVToScreen(PC, Sw.u, Sw.v, FromVP)) { continue; }
 
-		FVector2D To = FVector2D::ZeroVector;
+		FVector2D ToVP = FVector2D::ZeroVector;
 		bool bHasArrow = false;
 		FLinearColor ArrowCol(0.95f, 0.82f, 0.25f, 0.90f);
 
 		if (Sw.job == UwhScenario::SwimmerJob::GoTo)
 		{
-			bHasArrow = CourtUVToScreen(PC, Sw.target_u, Sw.target_v, To);
+			bHasArrow = CourtUVToScreen(PC, Sw.target_u, Sw.target_v, ToVP);
 			ArrowCol = FLinearColor(0.35f, 0.95f, 0.55f, 0.92f);
 		}
 		else if (Sw.job == UwhScenario::SwimmerJob::CarryToGoal)
 		{
-			bHasArrow = CourtUVToScreen(PC, 0.96, 0.50, To);
+			bHasArrow = CourtUVToScreen(PC, 0.96, 0.50, ToVP);
 			ArrowCol = FLinearColor(1.0f, 0.68f, 0.22f, 0.92f);
 		}
 		else if (Sw.job == UwhScenario::SwimmerJob::ChasePuck)
 		{
-			bHasArrow = CourtUVToScreen(PC, St.puck_u, St.puck_v, To);
+			bHasArrow = CourtUVToScreen(PC, St.puck_u, St.puck_v, ToVP);
 			ArrowCol = FLinearColor(0.98f, 0.45f, 0.70f, 0.88f);
 		}
 		else if (Sw.job == UwhScenario::SwimmerJob::PassTo && !Sw.pass_target.empty())
@@ -1306,7 +1550,7 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 			{
 				if (!Mate.is_opponent && Mate.pos == Sw.pass_target)
 				{
-					bHasArrow = CourtUVToScreen(PC, Mate.u, Mate.v, To);
+					bHasArrow = CourtUVToScreen(PC, Mate.u, Mate.v, ToVP);
 					ArrowCol = FLinearColor(0.42f, 0.86f, 1.0f, 0.92f);
 					break;
 				}
@@ -1315,6 +1559,8 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 
 		if (bHasArrow)
 		{
+			const FVector2D From = ToCanvas(FromVP);
+			const FVector2D To = ToCanvas(ToVP);
 			DrawDashedLine(Canvas, From, To, ArrowCol, 2.2f * PointPx, 9.f * PointPx, 5.f * PointPx);
 			DrawCircle(Canvas, To, 5.f * PointPx, ArrowCol, FLinearColor::White, 1.f);
 		}
@@ -1324,8 +1570,9 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 	const float SwRadius = FMath::Max(16.f * PointPx, 14.f);
 	for (const UwhScenario::Swimmer& Sw : St.swimmers)
 	{
-		FVector2D Pos;
-		if (!CourtUVToScreen(PC, Sw.u, Sw.v, Pos)) { continue; }
+		FVector2D PosVP;
+		if (!CourtUVToScreen(PC, Sw.u, Sw.v, PosVP)) { continue; }
+		const FVector2D Pos = ToCanvas(PosVP);
 
 		const bool bIsBlackTeam = (Sw.is_opponent != St.attacking_black);
 		const bool bSelected = (St.selected_id == Sw.id);
@@ -1344,7 +1591,6 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 			DrawCircle(Canvas, Pos, SwRadius + 5.f * PointPx, FLinearColor(1.f, 0.82f, 0.18f, 0.22f),
 				FLinearColor(1.f, 0.82f, 0.18f, 0.95f), 2.5f * PointPx);
 		}
-		// Solid border = bottom, dashed border = surface.
 		DrawCircle(Canvas, Pos, SwRadius, Fill, Border, (bSelected ? 3.f : 2.f) * PointPx, !Sw.down);
 
 		const FString PosStr = StdToF(Sw.pos);
@@ -1355,7 +1601,7 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 		Txt.Scale = FVector2D(Scale, Scale);
 		Canvas->DrawItem(Txt);
 
-		// Small depth/job tag beneath marker.
+		// Depth/job tag: place ABOVE marker if beneath would cross the bottom panel free edge.
 		FString SubTag = Sw.down ? TEXT("") : SnkText(ESnorkelerText::EditorSurface);
 		if (!Sw.is_opponent && Sw.job != UwhScenario::SwimmerJob::Normal)
 		{
@@ -1367,11 +1613,16 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 			const float SScale = 0.52f * PointPx;
 			float STW = 0.f, STH = 0.f;
 			Canvas->TextSize(Font, SubTag, STW, STH, SScale, SScale);
-			FCanvasTileItem TagBg(FVector2D(Pos.X - STW * 0.5f - 3.f * PointPx, Pos.Y + SwRadius + 2.f * PointPx),
-				FVector2D(STW + 6.f * PointPx, STH + 2.f * PointPx), FLinearColor(0.02f, 0.05f, 0.09f, 0.78f));
+			const bool bPlaceAbove = LastFreeCourtRect.bIsValid
+				&& (PosVP.Y + SwRadius + STH + 6.f * PointPx > LastFreeCourtRect.Max.Y);
+			const float TagY = bPlaceAbove
+				? (Pos.Y - SwRadius - STH - 5.f * PointPx)
+				: (Pos.Y + SwRadius + 2.f * PointPx);
+			FCanvasTileItem TagBg(FVector2D(Pos.X - STW * 0.5f - 3.f * PointPx, TagY),
+				FVector2D(STW + 6.f * PointPx, STH + 2.f * PointPx), FLinearColor(0.02f, 0.05f, 0.09f, 0.82f));
 			TagBg.BlendMode = SE_BLEND_Translucent;
 			Canvas->DrawItem(TagBg);
-			FCanvasTextItem TagTxt(FVector2D(Pos.X - STW * 0.5f, Pos.Y + SwRadius + 3.f * PointPx),
+			FCanvasTextItem TagTxt(FVector2D(Pos.X - STW * 0.5f, TagY + 1.f * PointPx),
 				FText::FromString(SubTag), Font, FLinearColor(0.88f, 0.96f, 1.f, 0.95f));
 			TagTxt.Scale = FVector2D(SScale, SScale);
 			Canvas->DrawItem(TagTxt);
@@ -1381,9 +1632,10 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 	// 4. Draw puck marker (slightly ahead of carrier nose so position label stays crisp).
 	{
 		const double DrawPuckU = (St.carrier_id > 0) ? FMath::Clamp(St.puck_u + 0.022, 0.02, 0.98) : St.puck_u;
-		FVector2D PuckPos;
-		if (CourtUVToScreen(PC, DrawPuckU, St.puck_v, PuckPos))
+		FVector2D PuckVP;
+		if (CourtUVToScreen(PC, DrawPuckU, St.puck_v, PuckVP))
 		{
+			const FVector2D PuckPos = ToCanvas(PuckVP);
 			const bool bPuckSel = (St.selected_id == -2);
 			const float PR = FMath::Max(9.f * PointPx, 8.f);
 			DrawCircle(Canvas, PuckPos, PR,
@@ -1394,20 +1646,33 @@ void FUwhScenarioEditorUI::DrawCourtOverlay(ASnorkelerPlayerController* PC, UCan
 	}
 }
 
-void FUwhScenarioEditorUI::DrawSaveDialog(UCanvas* Canvas, UFont* Font, float SizeX, float SizeY,
+void FUwhScenarioEditorUI::DrawSaveDialog(ASnorkelerPlayerController* PC, UCanvas* Canvas, UFont* Font,
+	float ViewportFullX, float ViewportFullY,
 	float PointPx, float SafeLeft, float SafeTop, float SafeRight, float SafeBottom)
 {
-	// Dim backdrop.
-	FCanvasTileItem Dim(FVector2D(0.f, 0.f), FVector2D(SizeX, SizeY), FLinearColor(0.01f, 0.03f, 0.06f, 0.68f));
+	// Dim full viewport including safe-zone margins.
+	FCanvasTileItem Dim(FVector2D(-LastCanvasOrigin.X - 4.f, -LastCanvasOrigin.Y - 4.f),
+		FVector2D(ViewportFullX + 8.f, ViewportFullY + 8.f), FLinearColor(0.01f, 0.03f, 0.06f, 0.68f));
 	Dim.BlendMode = SE_BLEND_Translucent;
 	Canvas->DrawItem(Dim);
 
-	const float AreaW = FMath::Max(200.f * PointPx, SizeX - SafeLeft - SafeRight - 12.f * PointPx);
-	const bool bShowTouchKeys = bLastInputWasTouch;
-	const float CardW = FMath::Min(AreaW, bShowTouchKeys ? 580.f * PointPx : 420.f * PointPx);
-	const float CardH = bShowTouchKeys ? 310.f * PointPx : 190.f * PointPx;
-	const float CardX = (SizeX - CardW) * 0.5f;
-	const float CardY = FMath::Clamp((SizeY - CardH) * 0.5f, SafeTop + 6.f * PointPx, SizeY - SafeBottom - CardH - 6.f * PointPx);
+	const float AreaLeft = SafeLeft + 6.f * PointPx;
+	const float AreaRight = ViewportFullX - SafeRight - 6.f * PointPx;
+	const float AreaW = FMath::Max(200.f * PointPx, AreaRight - AreaLeft);
+	const bool bShowTouchKeys = ShouldShowTouchKeyboard(PC);
+	const float Pad = 10.f * PointPx;
+	const float KeyGap = 3.f * PointPx;
+	const float KeyH = 44.f * PointPx;
+	const float BtnH = 44.f * PointPx;
+	const float CardW = FMath::Min(AreaW, bShowTouchKeys ? 600.f * PointPx : 420.f * PointPx);
+	const float KeysBlockH = bShowTouchKeys ? (4.f * KeyH + 3.f * KeyGap + 8.f * PointPx) : 0.f;
+	const float CardH = bShowTouchKeys ? (98.f * PointPx + KeysBlockH + BtnH + Pad * 2.f) : 190.f * PointPx;
+	const float CardX = AreaLeft + (AreaW - CardW) * 0.5f - static_cast<float>(LastCanvasOrigin.X);
+	const float CardY = FMath::Clamp(
+		SafeTop + ((ViewportFullY - SafeTop - SafeBottom) - CardH) * 0.5f,
+		SafeTop + 4.f * PointPx,
+		FMath::Max(SafeTop + 4.f * PointPx, ViewportFullY - SafeBottom - CardH - 4.f * PointPx))
+		- static_cast<float>(LastCanvasOrigin.Y);
 
 	FCanvasTileItem Card(FVector2D(CardX, CardY), FVector2D(CardW, CardH), FLinearColor(0.04f, 0.10f, 0.16f, 0.97f));
 	Card.BlendMode = SE_BLEND_Translucent;
@@ -1416,45 +1681,46 @@ void FUwhScenarioEditorUI::DrawSaveDialog(UCanvas* Canvas, UFont* Font, float Si
 	const FString Title = Editor.IsShipped()
 		? SnkText(ESnorkelerText::EditorSaveCopyTitle)
 		: SnkText(ESnorkelerText::EditorSaveTitle);
-	const float TScale = 0.92f * PointPx;
-	FCanvasTextItem TitleItem(FVector2D(CardX + 14.f * PointPx, CardY + 10.f * PointPx),
+	const float TScale = 0.88f * PointPx;
+	FCanvasTextItem TitleItem(FVector2D(CardX + 12.f * PointPx, CardY + 8.f * PointPx),
 		FText::FromString(Title), Font, FLinearColor(0.96f, 0.99f, 1.f, 1.f));
 	TitleItem.Scale = FVector2D(TScale, TScale);
 	Canvas->DrawItem(TitleItem);
 
-	const float HScale = 0.62f * PointPx;
-	FCanvasTextItem HintItem(FVector2D(CardX + 14.f * PointPx, CardY + 34.f * PointPx),
+	const float HScale = 0.60f * PointPx;
+	FCanvasTextItem HintItem(FVector2D(CardX + 12.f * PointPx, CardY + 32.f * PointPx),
 		FText::FromString(SnkText(ESnorkelerText::EditorSaveNameHint)), Font, FLinearColor(0.72f, 0.84f, 0.94f, 0.95f));
 	HintItem.Scale = FVector2D(HScale, HScale);
 	Canvas->DrawItem(HintItem);
 
 	// Input box.
-	const float BoxX = CardX + 14.f * PointPx;
-	const float BoxY = CardY + 56.f * PointPx;
-	const float BoxW = CardW - 28.f * PointPx;
+	const float BoxX = CardX + 12.f * PointPx;
+	const float BoxY = CardY + 52.f * PointPx;
+	const float BoxW = CardW - 24.f * PointPx;
 	const float BoxH = 38.f * PointPx;
 	FCanvasTileItem BoxBg(FVector2D(BoxX, BoxY), FVector2D(BoxW, BoxH), FLinearColor(0.02f, 0.05f, 0.09f, 0.98f));
 	BoxBg.BlendMode = SE_BLEND_Translucent;
 	Canvas->DrawItem(BoxBg);
 
 	const FString Shown = SaveNameInput + TEXT("_");
-	const float IScale = 0.85f * PointPx;
+	const float IScale = 0.82f * PointPx;
 	FCanvasTextItem InputTxt(FVector2D(BoxX + 8.f * PointPx, BoxY + 8.f * PointPx),
 		FText::FromString(Shown), Font, FLinearColor(1.f, 0.95f, 0.65f, 1.f));
 	InputTxt.Scale = FVector2D(IScale, IScale);
 	Canvas->DrawItem(InputTxt);
 }
 
-void FUwhScenarioEditorUI::DrawUnsavedDialog(UCanvas* Canvas, UFont* Font, float SizeX, float SizeY, float PointPx)
+void FUwhScenarioEditorUI::DrawUnsavedDialog(UCanvas* Canvas, UFont* Font, float ViewportFullX, float ViewportFullY, float PointPx)
 {
-	FCanvasTileItem Dim(FVector2D(0.f, 0.f), FVector2D(SizeX, SizeY), FLinearColor(0.01f, 0.03f, 0.06f, 0.68f));
+	FCanvasTileItem Dim(FVector2D(-LastCanvasOrigin.X - 4.f, -LastCanvasOrigin.Y - 4.f),
+		FVector2D(ViewportFullX + 8.f, ViewportFullY + 8.f), FLinearColor(0.01f, 0.03f, 0.06f, 0.68f));
 	Dim.BlendMode = SE_BLEND_Translucent;
 	Canvas->DrawItem(Dim);
 
-	const float CardW = FMath::Min(SizeX - 40.f * PointPx, 380.f * PointPx);
+	const float CardW = FMath::Min(ViewportFullX - 40.f * PointPx, 380.f * PointPx);
 	const float CardH = 132.f * PointPx;
-	const float CardX = (SizeX - CardW) * 0.5f;
-	const float CardY = (SizeY - CardH) * 0.5f;
+	const float CardX = (ViewportFullX - CardW) * 0.5f - static_cast<float>(LastCanvasOrigin.X);
+	const float CardY = (ViewportFullY - CardH) * 0.5f - static_cast<float>(LastCanvasOrigin.Y);
 
 	FCanvasTileItem Card(FVector2D(CardX, CardY), FVector2D(CardW, CardH), FLinearColor(0.04f, 0.10f, 0.16f, 0.97f));
 	Card.BlendMode = SE_BLEND_Translucent;
@@ -1474,32 +1740,37 @@ void FUwhScenarioEditorUI::DrawUnsavedDialog(UCanvas* Canvas, UFont* Font, float
 }
 
 void FUwhScenarioEditorUI::Draw(ASnorkelerPlayerController* PC, UCanvas* Canvas, UFont* Font,
+	FVector2D CanvasOrigin, float ViewportFullX, float ViewportFullY,
 	float PointPx, float SafeLeft, float SafeTop, float SafeRight, float SafeBottom)
 {
 	if (!bOpen || !PC || !Canvas || !Font) { return; }
 
-	const float SizeX = Canvas->ClipX;
-	const float SizeY = Canvas->ClipY;
+	LastCanvasOrigin = CanvasOrigin;
 	bLastInputWasTouch = bLastInputWasTouch || PC->GetTouchState().bEnabled;
 
-	// 1. Rebuild hit-tested buttons for current viewport & safe area.
-	RebuildButtons(PC, SizeX, SizeY, PointPx, SafeLeft, SafeTop, SafeRight, SafeBottom);
+	// 1. Keep the overhead camera framed inside the free area between top & bottom bars.
+	UpdateEditorCameraFit(PC, ViewportFullX, ViewportFullY, PointPx, SafeLeft, SafeTop, SafeRight, SafeBottom);
 
-	// 2. Draw court overlay (boundaries, attack direction, job arrows, swimmers, puck).
+	// 2. Rebuild hit-tested buttons in full-viewport pixels for current viewport & safe area.
+	RebuildButtons(PC, ViewportFullX, ViewportFullY, PointPx, SafeLeft, SafeTop, SafeRight, SafeBottom);
+
+	// 3. Draw court overlay (boundaries, goals, attack direction, job arrows, swimmers, puck).
 	DrawCourtOverlay(PC, Canvas, Font, PointPx);
 
-	// 3. Informational banners below top bar (later phases kept / empty hint / pick target / status).
-	float BannerY = SafeTop + 54.f * PointPx;
+	// 4. Informational banners below top bar (later phases kept / empty hint / pick target / status).
+	const float AreaLeft = SafeLeft + 6.f * PointPx;
+	const float AreaW = FMath::Max(200.f * PointPx, (ViewportFullX - SafeRight - 6.f * PointPx) - AreaLeft);
+	float BannerY = SafeTop + 54.f * PointPx - static_cast<float>(LastCanvasOrigin.Y);
 	auto DrawBanner = [&](const FString& Text, FLinearColor Bg, FLinearColor Fg)
 	{
 		float Scale = 0.66f * PointPx;
 		float TW = 0.f, TH = 0.f;
 		Canvas->TextSize(Font, Text, TW, TH, Scale, Scale);
-		const float MaxW = SizeX - SafeLeft - SafeRight - 28.f * PointPx;
+		const float MaxW = AreaW - 20.f * PointPx;
 		if (TW > MaxW && TW > 1.f) { Scale *= MaxW / TW; TW = MaxW; TH *= MaxW / TW; }
 		const float BW = TW + 16.f * PointPx;
 		const float BH = TH + 8.f * PointPx;
-		const float BX = (SizeX - BW) * 0.5f;
+		const float BX = AreaLeft + (AreaW - BW) * 0.5f - static_cast<float>(LastCanvasOrigin.X);
 		FCanvasTileItem Pill(FVector2D(BX, BannerY), FVector2D(BW, BH), Bg);
 		Pill.BlendMode = SE_BLEND_Translucent;
 		Canvas->DrawItem(Pill);
@@ -1532,17 +1803,17 @@ void FUwhScenarioEditorUI::Draw(ASnorkelerPlayerController* PC, UCanvas* Canvas,
 			FLinearColor::White);
 	}
 
-	// 4. Dialog backdrops (if any) before drawing buttons on top.
+	// 5. Dialog backdrops (if any) before drawing buttons on top.
 	if (bSaveDialogOpen)
 	{
-		DrawSaveDialog(Canvas, Font, SizeX, SizeY, PointPx, SafeLeft, SafeTop, SafeRight, SafeBottom);
+		DrawSaveDialog(PC, Canvas, Font, ViewportFullX, ViewportFullY, PointPx, SafeLeft, SafeTop, SafeRight, SafeBottom);
 	}
 	else if (bUnsavedDialogOpen)
 	{
-		DrawUnsavedDialog(Canvas, Font, SizeX, SizeY, PointPx);
+		DrawUnsavedDialog(Canvas, Font, ViewportFullX, ViewportFullY, PointPx);
 	}
 
-	// 5. Draw all interactive buttons.
+	// 6. Draw all interactive buttons.
 	for (const FUwhEditorButton& Btn : Buttons)
 	{
 		DrawButton(Canvas, Font, Btn, PointPx);

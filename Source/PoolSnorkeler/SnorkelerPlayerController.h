@@ -152,11 +152,16 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_ReplayDeleteFirst = 600,
 	SnorkelerMenuAction_ReplayDeleteLast = 689,
 	/** SCENARIO EDITOR (docs/coach_mode.md): free block 700..899. */
+	SnorkelerMenuAction_ContinueDraft = 699,
 	SnorkelerMenuAction_NewScenario = 700,
 	SnorkelerMenuAction_CoachEditFirst = 701,
 	SnorkelerMenuAction_CoachEditLast = 799,
 	SnorkelerMenuAction_CoachDeleteFirst = 800,
 	SnorkelerMenuAction_CoachDeleteLast = 899,
+	SnorkelerMenuAction_CoachPagePrev = 900,
+	SnorkelerMenuAction_CoachPageNext = 901,
+	SnorkelerMenuAction_ReplayPagePrev = 902,
+	SnorkelerMenuAction_ReplayPageNext = 903,
 };
 
 /** How ASnorkelerHUD draws a menu item. */
@@ -923,6 +928,10 @@ protected:
 	bool bCoachFrozen = false;
 	FUwhScenarioEditorUI ScenarioEditor;
 	bool bCoachPlayFromEditor = false;
+	EUwhTeam ActiveCoachPlayTeam = EUwhTeam::White;
+	int32 OwnPlayCount = 0;
+	int32 CoachMenuPage = 0;
+	int32 ReplaysMenuPage = 0;
 	int32 CoachDeleteArmedIndex = INDEX_NONE;
 	double CoachDeleteArmedUntil = 0.0;
 };

@@ -41,6 +41,7 @@ namespace UwhScenario
 	inline constexpr int kMaxSeconds = 120;
 	inline constexpr size_t kMaxUndoDepth = 40;
 	inline constexpr size_t kMaxPlayFileBytes = 512u * 1024u;
+	inline constexpr int kMaxOwnPlays = 30;
 	inline constexpr int kMaxJsonDepth = 32;
 	inline constexpr size_t kMaxBaseFilenameLen = 64;
 	inline constexpr size_t kMaxPlayNameLen = 64;

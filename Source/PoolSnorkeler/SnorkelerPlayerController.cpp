@@ -374,7 +374,10 @@ FSnorkelerSafeArea ASnorkelerPlayerController::GetSafeAreaPadding(int32 Viewport
 		// from Java after the window is laid out, which can be after the first HUD frame, and a zero
 		// cached then was kept for good. So it is re-read twice a second. iOS landscape insets are
 		// symmetric, and desktop monitors report none, so both keep the one-off read.
-		bool bRequery = (ViewportX != CachedViewportX || ViewportY != CachedViewportY);
+		static float CachedDebugTitleRatio = -1.f;
+		const float DebugTitleRatioNow = FDisplayMetrics::GetDebugTitleSafeZoneRatio();
+		bool bRequery = (ViewportX != CachedViewportX || ViewportY != CachedViewportY
+			|| !FMath::IsNearlyEqual(DebugTitleRatioNow, CachedDebugTitleRatio, 0.0001f));
 #if PLATFORM_ANDROID
 		const double NowSeconds = FPlatformTime::Seconds();
 		bRequery = bRequery || LastQuerySeconds < 0.0 || (NowSeconds - LastQuerySeconds) > SnorkelerSafeAreaRequerySeconds;
@@ -387,6 +390,7 @@ FSnorkelerSafeArea ASnorkelerPlayerController::GetSafeAreaPadding(int32 Viewport
 			const FSnorkelerSafeArea PreviousPad = CachedPlatformPad;
 			CachedViewportX = ViewportX;
 			CachedViewportY = ViewportY;
+			CachedDebugTitleRatio = DebugTitleRatioNow;
 			CachedPlatformPad = FSnorkelerSafeArea();
 
 			FDisplayMetrics Metrics;
@@ -703,7 +707,7 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 {
 	if (ScenarioEditor.IsOpen())
 	{
-		ScenarioEditor.HandlePointerDown(this, TouchToViewport(Location), true);
+		ScenarioEditor.HandlePointerDown(this, TouchToViewport(Location), true, static_cast<int32>(FingerIndex));
 		return;
 	}
 	// The setup menu takes every press while it is open; nothing reaches the controls underneath.
@@ -874,12 +878,12 @@ void ASnorkelerPlayerController::OnTouchMoved(ETouchIndex::Type FingerIndex, FVe
 {
 	if (ScenarioEditor.IsOpen())
 	{
-		ScenarioEditor.HandlePointerMove(this, TouchToViewport(Location));
+		ScenarioEditor.HandlePointerMove(this, TouchToViewport(Location), static_cast<int32>(FingerIndex));
 		return;
 	}
 	if (bDraggingReplayTimeline && !MenuState.bOpen)
 	{
-		TryHandleReplayTimelineInput(FVector2D(Location.X, Location.Y), false);
+		TryHandleReplayTimelineInput(TouchToViewport(Location), false);
 		return;
 	}
 	if (MenuState.bOpen && MenuSliderPointer == static_cast<int32>(FingerIndex))
@@ -918,7 +922,7 @@ void ASnorkelerPlayerController::OnTouchEnd(ETouchIndex::Type FingerIndex, FVect
 {
 	if (ScenarioEditor.IsOpen())
 	{
-		ScenarioEditor.HandlePointerUp(this, TouchToViewport(Location));
+		ScenarioEditor.HandlePointerUp(this, TouchToViewport(Location), static_cast<int32>(FingerIndex));
 		return;
 	}
 	const int32 Index = static_cast<int32>(FingerIndex);
@@ -948,6 +952,7 @@ void ASnorkelerPlayerController::OnTouchEnd(ETouchIndex::Type FingerIndex, FVect
 
 void ASnorkelerPlayerController::ReleaseAllTouches()
 {
+	ScenarioEditor.CancelDrag();
 	Touches.Reset();
 	TouchState.bStickActive = false;
 	TouchState.bLookActive = false;
@@ -1618,6 +1623,7 @@ namespace
 void ASnorkelerPlayerController::ScanCoachPlays()
 {
 	CoachPlays.Reset();
+	OwnPlayCount = 0;
 	CoachDeleteArmedIndex = INDEX_NONE;
 	CoachDeleteArmedUntil = 0.0;
 
@@ -1669,6 +1675,7 @@ void ASnorkelerPlayerController::ScanCoachPlays()
 				Root->TryGetStringField(TEXT("description"), Entry.Description);
 			}
 			if (Entry.Title.IsEmpty()) { Entry.Title = SnorkelerCoachTitle(Entry.File); }
+			if (bIsOwn) { ++OwnPlayCount; }
 			CoachPlays.Add(MoveTemp(Entry));
 		}
 	};
@@ -1717,8 +1724,8 @@ bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
 		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
 		if (FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid())
 		{
-			FString Atk;
-			if (Root->TryGetStringField(TEXT("attacking_team"), Atk) && Atk.Equals(TEXT("black"), ESearchCase::IgnoreCase))
+			FString TeamField;
+			if (Root->TryGetStringField(TEXT("team"), TeamField) && TeamField.Equals(TEXT("black"), ESearchCase::IgnoreCase))
 			{
 				PlayTeam = EUwhTeam::Black;
 			}
@@ -1747,6 +1754,7 @@ bool ASnorkelerPlayerController::StartCoachPlayFromJson(EUwhTeam Team, const FSt
 		return false;
 	}
 
+	// A running world: nothing frozen by the last play, no pause left by the menu.
 	if (bCoachFrozen)
 	{
 		bCoachFrozen = false;
@@ -1754,14 +1762,22 @@ bool ASnorkelerPlayerController::StartCoachPlayFromJson(EUwhTeam Team, const FSt
 	}
 	SetMenuPause(false);
 
+	// Load first, so a broken file fails before the current game is torn down.
 	Book->UnloadAll();
 	if (!Book->LoadPlay(Team, Json, OutError))
 	{
+		// Every failure after the load has unloaded the play, which may have left the world at its play speed:
+		// hand the dilation back to GAME SPEED (a no-op while a play is still loaded).
 		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 		return false;
 	}
 
+	// An empty pool (no line-up, no referees) that the play's own setup then fills. StartSetup also hands a
+	// camera rig back and resets the match; a swimmer already parked by an earlier play stays parked.
 	GM->StartSetup(EUwhGameSetup::Coach);
+
+	// The demo profile (no steering noise, the play's seed) so REPLAY is a replay, but on the frame clock the
+	// rest of the game uses: a fixed 1/60 step would run a 120 Hz iPhone at double speed.
 	Book->bDemoUsesFixedStep = false;
 	Book->SetDemoMode(true);
 	if (!Book->Restart(OutError))
@@ -1770,6 +1786,9 @@ bool ASnorkelerPlayerController::StartCoachPlayFromJson(EUwhTeam Team, const FSt
 		USnorkelerPlayerProfile::ApplyGameSpeed(this);
 		return false;
 	}
+	// A play starts at x1 on the coach row, so the world must run at x1 too. UnloadAll and Restart only touch
+	// the dilation when the play speed was off x1, so without this a player whose GAME SPEED is x0.50 watched
+	// every play in slow motion while the SPEED button read x1 (and its first press "to x0.5" changed nothing).
 	Book->SetPlaySpeed(1.f);
 
 	SetCoachCamera(ECoachCameraMode::Overhead);
@@ -1780,10 +1799,12 @@ bool ASnorkelerPlayerController::StartCoachPlayFromJson(EUwhTeam Team, const FSt
 		OutError = TEXT("the coach camera could not be possessed");
 		return false;
 	}
+	// PAUSE freezes the world; the camera must still pan and zoom over the frozen picture.
 	CoachCamera->SetTickableWhenPaused(true);
 	CoachCamera->SetCoachTeam(Team);
 	CoachCamera->SetFollowPuck(true);
 
+	ActiveCoachPlayTeam = Team;
 	bCoachPlayFromEditor = bFromEditor;
 	ActiveCoachPlayFile = bFromEditor ? TEXT("__editor__") : ActiveCoachPlayFile;
 	CoachMenuError.Reset();
@@ -1822,8 +1843,13 @@ void ASnorkelerPlayerController::ReturnToScenarioEditor()
 
 bool ASnorkelerPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
-	if (ScenarioEditor.IsOpen() && ScenarioEditor.HandleKey(this, Params.Key, Params.Event))
+	if (ScenarioEditor.IsOpen())
 	{
+		if (Params.Key == EKeys::LeftMouseButton || Params.Key == EKeys::MouseX || Params.Key == EKeys::MouseY || Params.Key.IsTouch())
+		{
+			return Super::InputKey(Params);
+		}
+		ScenarioEditor.HandleKey(this, Params.Key, Params.Event);
 		return true;
 	}
 	return Super::InputKey(Params);
@@ -1931,10 +1957,10 @@ void ASnorkelerPlayerController::CoachPlayPause()
 		return;
 	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
-	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
+	if (!Book || !Book->HasPlay(ActiveCoachPlayTeam)) { return; }
 
 	// Over (or never started): PLAY is a replay.
-	if (!Book->IsStarted() || !Book->IsActive(SnorkelerCoachTeam))
+	if (!Book->IsStarted() || !Book->IsActive(ActiveCoachPlayTeam))
 	{
 		CoachReplay();
 		return;
@@ -1965,7 +1991,7 @@ void ASnorkelerPlayerController::CoachNext()
 		return;
 	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
-	if (!Book || !Book->HasPlay(SnorkelerCoachTeam) || !Book->IsStarted()) { return; }
+	if (!Book || !Book->HasPlay(ActiveCoachPlayTeam) || !Book->IsStarted()) { return; }
 	// The step is taken on the next advance, and nothing advances in a frozen world.
 	if (bCoachFrozen)
 	{
@@ -1986,7 +2012,7 @@ void ASnorkelerPlayerController::CoachReplay()
 		return;
 	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
-	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
+	if (!Book || !Book->HasPlay(ActiveCoachPlayTeam)) { return; }
 	if (bCoachFrozen)
 	{
 		bCoachFrozen = false;
@@ -3859,6 +3885,8 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 		double ExpectedPuckV = 0.5;
 		bool bExpectedBlack = false;
 		FString SavedPlayPath;
+		FString SavedBlackPath;
+		int32 PreInsetWhiteCount = 0;
 		ESnorkelerLanguage OrigLang = ESnorkelerLanguage::English;
 		FTSTicker::FDelegateHandle Handle;
 
@@ -3906,12 +3934,49 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 
 		UWorld* World = PC->GetWorld();
 		FUwhScenarioEditorUI& Ed = PC->GetScenarioEditor();
+		const bool bTouchMode = PC->GetTouchState().bEnabled;
+
+		auto PressBtn = [&](int32 BtnId) -> bool
+		{
+			FVector2D Center;
+			if (!Ed.GetButtonCenter(BtnId, Center)) { return false; }
+			Ed.HandlePointerDown(PC, Center, bTouchMode, 0);
+			Ed.HandlePointerUp(PC, Center, 0);
+			return true;
+		};
+
+		auto DragCourt = [&](double FromU, double FromV, double ToU, double ToV) -> bool
+		{
+			FVector2D A, B;
+			if (!Ed.ProjectCourtUV(PC, FromU, FromV, A) || !Ed.ProjectCourtUV(PC, ToU, ToV, B)) { return false; }
+			Ed.HandlePointerDown(PC, A, bTouchMode, 0);
+			Ed.HandlePointerMove(PC, B, 0);
+			Ed.HandlePointerUp(PC, B, 0);
+			return true;
+		};
+
+		auto CheckCourtFits = [&](const FString& Label)
+		{
+			const FBox2D Free = Ed.GetFreeCourtRect();
+			bool bAllInside = Free.bIsValid;
+			const double Pts[6][2] = { {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {0.0, 0.5}, {1.0, 0.5} };
+			for (int32 i = 0; i < 6; ++i)
+			{
+				FVector2D P;
+				if (!Ed.ProjectCourtUV(PC, Pts[i][0], Pts[i][1], P) || !Free.IsInside(P))
+				{
+					bAllInside = false;
+					UE_LOG(LogSnorkeler, Warning, TEXT("[ScenarioSmoke] court pt (%.1f,%.1f) -> (%.1f,%.1f) outside free (%.1f,%.1f)-(%.1f,%.1f)"),
+						Pts[i][0], Pts[i][1], P.X, P.Y, Free.Min.X, Free.Min.Y, Free.Max.X, Free.Max.Y);
+				}
+			}
+			S->Check(bAllInside, Label);
+		};
 
 		switch (S->Step)
 		{
 		case 0:
 		{
-			// Open blank scenario editor -> empty court still.
 			Ed.OpenNew(PC);
 			S->Check(Ed.IsOpen(), TEXT("editor opened blank"));
 			S->Check(Ed.Model().GetState().swimmers.empty(), TEXT("blank editor has 0 swimmers"));
@@ -3924,76 +3989,128 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			S->Shot(TEXT("empty_court"));
 			S->Check(Ed.GetLastMinButtonHeightPt() >= 44.f - 0.1f,
 				FString::Printf(TEXT("editor min button height %.1f pt >= 44 pt"), Ed.GetLastMinButtonHeightPt()));
+			CheckCourtFits(TEXT("whole court + both goals fit inside free area (blank)"));
 			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
 		case 2:
 		{
-			// Build a 3 v 2 scenario, exercise drag + undo + jobs.
-			auto& M = Ed.Model();
-			const int32 W1 = M.AddSwimmer(false, 0.35, 0.50);
-			const int32 W2 = M.AddSwimmer(false, 0.42, 0.25);
-			const int32 W3 = M.AddSwimmer(false, 0.42, 0.78);
-			const int32 B1 = M.AddSwimmer(true, 0.62, 0.42);
-			const int32 B2 = M.AddSwimmer(true, 0.66, 0.62);
-			S->Check(W1 > 0 && W2 > 0 && W3 > 0 && B1 > 0 && B2 > 0, TEXT("added 3 v 2 swimmers"));
+			// Build 3 v 2 through REAL top-bar buttons (HandlePointerDown/Up at button centers).
+			const bool bAdded = PressBtn(UwhEditorBtn::AddWhite) && PressBtn(UwhEditorBtn::AddWhite)
+				&& PressBtn(UwhEditorBtn::AddWhite) && PressBtn(UwhEditorBtn::AddBlack)
+				&& PressBtn(UwhEditorBtn::AddBlack);
+			S->Check(bAdded && Ed.Model().CountTeam(false) == 3 && Ed.Model().CountTeam(true) == 2,
+				TEXT("added 3 v 2 via real AddWhite/AddBlack button presses"));
 
-			M.SetCarrier(W1);
-			M.SetSwimmerDown(W2, false); // surface
-			M.SetSwimmerJob(W1, UwhScenario::SwimmerJob::CarryToGoal);
-			M.SetSwimmerJob(W2, UwhScenario::SwimmerJob::GoTo);
-			M.SetSwimmerJobTarget(W2, 0.78, 0.22);
-			M.SetSwimmerJob(W3, UwhScenario::SwimmerJob::PassTo);
-			M.SetOpponentsMode("passive");
-			M.SetBreathMode("generous");
-			M.SetReferees(2);
-			M.SetSeconds(25);
+			// Drag one White swimmer near own goal (u=0.06, v=0.50) and one Black swimmer near target goal (u=0.94, v=0.50).
+			const auto StBefore = Ed.Model().GetState();
+			const UwhScenario::Swimmer SwW0 = StBefore.swimmers[0];
+			const UwhScenario::Swimmer SwB0 = StBefore.swimmers[3];
+			S->Check(DragCourt(SwW0.u, SwW0.v, 0.06, 0.50), TEXT("dragged White swimmer to own goal via HandlePointerDown/Move/Up"));
+			S->Check(DragCourt(SwB0.u, SwB0.v, 0.94, 0.50), TEXT("dragged Black swimmer to target goal via HandlePointerDown/Move/Up"));
+			const UwhScenario::Swimmer* W0Now = Ed.Model().FindSwimmer(SwW0.id);
+			const UwhScenario::Swimmer* B0Now = Ed.Model().FindSwimmer(SwB0.id);
+			S->Check(W0Now && W0Now->u < 0.12 && B0Now && B0Now->u > 0.88,
+				FString::Printf(TEXT("goal swimmers placed near both goals (W u=%.2f, B u=%.2f)"),
+					W0Now ? W0Now->u : -1.0, B0Now ? B0Now->u : -1.0));
 
-			// Drag W3 slightly and test Undo + redo-style move.
-			const double OrigU = M.FindSwimmer(W3)->u;
-			M.BeginDrag();
-			M.MoveSwimmerPreview(W3, 0.48, 0.76);
-			M.EndDrag(true);
-			S->Check(FMath::Abs(M.FindSwimmer(W3)->u - 0.48) < 1e-3, TEXT("drag moved swimmer"));
-			S->Check(M.Undo(), TEXT("undo reverted drag"));
-			S->Check(FMath::Abs(M.FindSwimmer(W3)->u - OrigU) < 1e-3, TEXT("swimmer returned to pre-drag u"));
+			// Second-finger test: finger 0 grabs W1, finger 1 tries to steal/move/lift, verify finger 0 keeps ownership!
+			const UwhScenario::Swimmer SwW1 = Ed.Model().GetState().swimmers[1];
+			FVector2D W1Screen, BogusScreen, TargetScreen;
+			Ed.ProjectCourtUV(PC, SwW1.u, SwW1.v, W1Screen);
+			Ed.ProjectCourtUV(PC, 0.80, 0.85, BogusScreen);
+			Ed.ProjectCourtUV(PC, 0.28, 0.25, TargetScreen);
+			Ed.HandlePointerDown(PC, W1Screen, true, 0);
+			Ed.HandlePointerDown(PC, BogusScreen, true, 1);
+			Ed.HandlePointerMove(PC, BogusScreen, 1);
+			Ed.HandlePointerUp(PC, BogusScreen, 1);
+			const UwhScenario::Swimmer* W1Mid = Ed.Model().FindSwimmer(SwW1.id);
+			S->Check(Ed.IsDragging() && W1Mid && FMath::Abs(W1Mid->u - SwW1.u) < 0.03,
+				TEXT("second finger ignored during active drag (ownership preserved)"));
+			Ed.HandlePointerMove(PC, TargetScreen, 0);
+			Ed.HandlePointerUp(PC, TargetScreen, 0);
+			const UwhScenario::Swimmer* W1After = Ed.Model().FindSwimmer(SwW1.id);
+			S->Check(!Ed.IsDragging() && W1After && FMath::Abs(W1After->u - 0.28) < 0.05,
+				TEXT("owning finger 0 moved and released swimmer cleanly"));
 
-			// Leave W2 mid-drag for the 3v2 drag still (no panel covering bottom).
-			M.Select(-1);
-			M.BeginDrag();
-			M.MoveSwimmerPreview(W2, 0.46, 0.24);
-			M.EndDrag(true);
-			S->WaitFrames = 3;
+			// Wait 1 frame so HUD Draw() rebuilds the top bar with UNDO enabled before pressing UNDO.
+			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
 		case 3:
 		{
-			S->Shot(TEXT("drag_3v2"));
-			S->WaitFrames = 2;
+			// Real UNDO button press + re-drag.
+			const UwhScenario::Swimmer SwW1 = Ed.Model().GetState().swimmers[1];
+			const double PreUndoU = SwW1.u;
+			S->Check(PressBtn(UwhEditorBtn::Undo), TEXT("pressed UNDO button at screen position"));
+			const UwhScenario::Swimmer* W1Undone = Ed.Model().FindSwimmer(SwW1.id);
+			S->Check(W1Undone && FMath::Abs(W1Undone->u - PreUndoU) > 0.02, TEXT("UNDO reverted pointer drag"));
+			DragCourt(W1Undone->u, W1Undone->v, 0.36, 0.25);
+
+			// Key blocking test: C/F/P/1/Tab must NOT open menu or change camera; M opens unsaved dialog (acts like BACK).
+			FInputKeyEventArgs KeyArgs;
+			KeyArgs.Event = IE_Pressed;
+			for (const FKey& K : { EKeys::C, EKeys::F, EKeys::P, EKeys::One, EKeys::Tab, EKeys::MouseWheelAxis })
+			{
+				KeyArgs.Key = K;
+				PC->InputKey(KeyArgs);
+			}
+			S->Check(!PC->MenuState.bOpen && Ed.IsOpen(), TEXT("editor consumed C/F/P/1/Tab/Wheel without opening menu"));
+			KeyArgs.Key = EKeys::M;
+			PC->InputKey(KeyArgs);
+			S->Check(!PC->MenuState.bOpen && Ed.IsUnsavedDialogOpen(), TEXT("M acted like BACK (opened unsaved confirm, not menu)"));
+			KeyArgs.Key = EKeys::Escape;
+			PC->InputKey(KeyArgs);
+			S->Check(!Ed.IsUnsavedDialogOpen() && Ed.IsOpen(), TEXT("Escape dismissed unsaved confirm"));
+
+			// Deselect swimmer for clean 3v2 + goals still.
+			FVector2D EmptyPt;
+			Ed.ProjectCourtUV(PC, 0.50, 0.10, EmptyPt);
+			Ed.HandlePointerDown(PC, EmptyPt, bTouchMode, 0);
+			Ed.HandlePointerUp(PC, EmptyPt, 0);
+			S->WaitFrames = 3;
 			++S->Step;
 			return true;
 		}
 		case 4:
 		{
-			// Select first attacking swimmer to show the Swimmer Panel + Job chips.
-			if (!Ed.Model().GetState().swimmers.empty())
-			{
-				Ed.Model().Select(Ed.Model().GetState().swimmers[0].id);
-			}
-			S->WaitFrames = 3;
+			S->Shot(TEXT("drag_3v2_goals"));
+			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
 		case 5:
+		{
+			// Select White swimmer near own goal by clicking its projected screen position -> opens 2-row swimmer panel.
+			const UwhScenario::Swimmer SwW0 = Ed.Model().GetState().swimmers[0];
+			FVector2D W0Pt;
+			Ed.ProjectCourtUV(PC, SwW0.u, SwW0.v, W0Pt);
+			Ed.HandlePointerDown(PC, W0Pt, bTouchMode, 0);
+			Ed.HandlePointerUp(PC, W0Pt, 0);
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 6:
+		{
+			// Assign puck + CarryToGoal via real swimmer panel buttons.
+			S->Check(PressBtn(UwhEditorBtn::SwimmerPuck) && PressBtn(UwhEditorBtn::JobCarry),
+				TEXT("assigned puck & CARRY job via real swimmer panel buttons"));
+			CheckCourtFits(TEXT("whole court + both goals still fit with 2-row swimmer panel open"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+		case 7:
 		{
 			S->Shot(TEXT("swimmer_panel"));
 			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
-		case 6:
+		case 8:
 		{
 			if (S->bStills && S->StillPrefix == TEXT("pc_"))
 			{
@@ -4003,7 +4120,7 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			++S->Step;
 			return true;
 		}
-		case 7:
+		case 9:
 		{
 			if (S->bStills && S->StillPrefix == TEXT("pc_"))
 			{
@@ -4013,7 +4130,7 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			++S->Step;
 			return true;
 		}
-		case 8:
+		case 10:
 		{
 			if (S->bStills && S->StillPrefix == TEXT("pc_"))
 			{
@@ -4023,7 +4140,7 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			++S->Step;
 			return true;
 		}
-		case 9:
+		case 11:
 		{
 			if (S->bStills && S->StillPrefix == TEXT("pc_"))
 			{
@@ -4033,91 +4150,125 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			++S->Step;
 			return true;
 		}
-		case 10:
-		{
-			USnorkelerLocalization::SetLanguage(S->OrigLang);
-			Ed.Model().Select(-1);
-			Ed.OpenSaveDialog();
-			Ed.SetTypingNameForTest(TEXT("smoke-editor-test"));
-			S->Check(Ed.IsSaveDialogOpen(), TEXT("save dialog opened"));
-			S->WaitFrames = 3;
-			++S->Step;
-			return true;
-		}
-		case 11:
-		{
-			S->Shot(TEXT("save_dialog"));
-			S->WaitFrames = 2;
-			++S->Step;
-			return true;
-		}
 		case 12:
 		{
-			// Save scenario + export run spec via BuildRunSpec.
-			FString SavedPath, Err;
-			const bool bSaved = Ed.SaveCurrentWithName(TEXT("smoke-editor-test"), SavedPath, Err);
-			S->Check(bSaved, FString::Printf(TEXT("saved scenario (%s)"), bSaved ? *SavedPath : *Err));
-			if (bSaved)
-			{
-				S->SavedPlayPath = SavedPath;
-				S->CreatedFiles.Add(FPaths::GetCleanFilename(SavedPath));
-			}
-
-			FString SpecPath, SpecErr;
-			const bool bSpec = Ed.ExportCurrentRunSpec(PC, SpecPath, SpecErr);
-			S->Check(bSpec, FString::Printf(TEXT("exported run spec via BuildRunSpec (%s)"), bSpec ? *SpecPath : *SpecErr));
-			if (bSpec)
-			{
-				S->CreatedSpecFiles.Add(FPaths::GetCleanFilename(SpecPath));
-			}
-
-			// Snapshot expected layout, then reload from disk to verify round-trip.
-			const auto& St = Ed.Model().GetState();
-			S->ExpectedSwimmers.Reset();
-			for (const auto& Sw : St.swimmers) { S->ExpectedSwimmers.Add(Sw); }
-			S->ExpectedPuckU = St.puck_u;
-			S->ExpectedPuckV = St.puck_v;
-			S->bExpectedBlack = St.attacking_black;
-
-			FString ReloadErr;
-			const bool bReloaded = Ed.OpenExisting(PC, SavedPath, false, TEXT("smoke-editor-test.json"), ReloadErr);
-			S->Check(bReloaded, FString::Printf(TEXT("reloaded saved scenario (%s)"), *ReloadErr));
-			S->Check(static_cast<int32>(Ed.Model().GetState().swimmers.size()) == S->ExpectedSwimmers.Num(),
-				FString::Printf(TEXT("reloaded swimmer count %d == %d"),
-					static_cast<int32>(Ed.Model().GetState().swimmers.size()), S->ExpectedSwimmers.Num()));
-
-			// Open PLAYBOOK list to verify OWN play appears and capture PLAYBOOK still.
-			Ed.Close(PC);
+			USnorkelerLocalization::SetLanguage(S->OrigLang);
+			// Open save dialog via real SAVE button press.
+			S->Check(PressBtn(UwhEditorBtn::Save) && Ed.IsSaveDialogOpen(), TEXT("opened save dialog via real SAVE button"));
+			Ed.SetTypingNameForTest(TEXT("smoke-editor-test"));
 			S->WaitFrames = 3;
 			++S->Step;
 			return true;
 		}
 		case 13:
 		{
-			S->Shot(TEXT("playbook_list"));
-			bool bFoundOwn = false;
-			for (const FSnorkelerCoachPlayEntry& E : PC->CoachPlays)
-			{
-				if (E.bIsOwn && E.File.Equals(TEXT("smoke-editor-test"), ESearchCase::IgnoreCase))
-				{
-					bFoundOwn = true;
-					break;
-				}
-			}
-			S->Check(bFoundOwn, TEXT("saved own play appears in PLAYBOOK marked as OWN"));
+			S->Shot(TEXT("save_dialog"));
 			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
 		case 14:
 		{
-			// Re-open the saved play in the editor, then press TRY IT!
-			FString Err;
-			Ed.OpenExisting(PC, S->SavedPlayPath, false, TEXT("smoke-editor-test.json"), Err);
-			const bool bTry = Ed.TryIt(PC, Err);
-			S->Check(bTry, FString::Printf(TEXT("TRY IT launched coach mode (%s)"), *Err));
+			// Confirm save via real SAVE confirm button, and export run spec via real EXPORT button.
+			S->Check(PressBtn(UwhEditorBtn::SaveConfirm) && !Ed.IsSaveDialogOpen(),
+				TEXT("saved scenario via real SaveConfirm button"));
+			S->SavedPlayPath = FPaths::Combine(FUwhScenarioEditorUI::GetOwnPlaybookDir(), TEXT("smoke-editor-test.json"));
+			if (IFileManager::Get().FileExists(*S->SavedPlayPath))
+			{
+				S->CreatedFiles.Add(TEXT("smoke-editor-test.json"));
+			}
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 15:
+		{
+			S->Check(PressBtn(UwhEditorBtn::ExportSpec), TEXT("pressed real EXPORT button"));
+			const FString ExpSpec = FPaths::Combine(FUwhScenarioEditorUI::GetRunSpecDir(), TEXT("smoke-editor-test-spec.json"));
+			S->Check(IFileManager::Get().FileExists(*ExpSpec), TEXT("EXPORT created Saved/Playbook/specs/smoke-editor-test-spec.json"));
+			if (IFileManager::Get().FileExists(*ExpSpec))
+			{
+				S->CreatedSpecFiles.Add(TEXT("smoke-editor-test-spec.json"));
+			}
 
-			// Measure start positions immediately at t=0 (before physics steps) vs editor layout (in cm)!
+			// Simulated 124 px left safe-zone inset test (#3)!
+			int32 FullX = 1280, FullY = 720;
+			PC->GetViewportSize(FullX, FullY);
+			const float DebugRatio = FMath::Clamp(1.f - (2.f * 124.f) / FMath::Max(400.f, static_cast<float>(FullX)), 0.70f, 0.99f);
+			PC->ConsoleCommand(FString::Printf(TEXT("r.DebugSafeZone.TitleRatio %.4f"), DebugRatio));
+			S->PreInsetWhiteCount = Ed.Model().CountTeam(false);
+			S->WaitFrames = 4;
+			++S->Step;
+			return true;
+		}
+		case 16:
+		{
+			S->Shot(TEXT("phone_inset"));
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 17:
+		{
+			FVector2D AddWCenter;
+			const bool bGotBtn = Ed.GetButtonCenter(UwhEditorBtn::AddWhite, AddWCenter);
+			S->Check(bGotBtn && AddWCenter.X > 124.f,
+				FString::Printf(TEXT("under 124px inset AddWhite center X=%.1f > 124"), AddWCenter.X));
+			S->Check(PressBtn(UwhEditorBtn::AddWhite) && Ed.Model().CountTeam(false) == S->PreInsetWhiteCount + 1,
+				TEXT("pressed real AddWhite viewport position under 124px inset"));
+			S->Check(PressBtn(UwhEditorBtn::Undo) && Ed.Model().CountTeam(false) == S->PreInsetWhiteCount,
+				TEXT("pressed real UNDO viewport position under 124px inset"));
+			PC->ConsoleCommand(TEXT("r.DebugSafeZone.TitleRatio 1.0"));
+			// Deselect swimmer so scenario settings row (ATTACK) is visible.
+			FVector2D EmptyPt;
+			Ed.ProjectCourtUV(PC, 0.50, 0.10, EmptyPt);
+			Ed.HandlePointerDown(PC, EmptyPt, bTouchMode, 0);
+			Ed.HandlePointerUp(PC, EmptyPt, 0);
+			S->WaitFrames = 4;
+			++S->Step;
+			return true;
+		}
+		case 18:
+		{
+			// Toggle Black attacking via real ATTACK button!
+			S->Check(PressBtn(UwhEditorBtn::AttackTeam) && Ed.Model().GetState().attacking_black,
+				TEXT("toggled Black attacking via real ATTACK button"));
+			FString BlackPath, BlackErr;
+			const bool bSavedBlk = Ed.SaveCurrentWithName(TEXT("smoke-black-play"), BlackPath, BlackErr);
+			S->Check(bSavedBlk, FString::Printf(TEXT("saved Black-attacking play (%s)"), bSavedBlk ? *BlackPath : *BlackErr));
+			if (bSavedBlk)
+			{
+				S->SavedBlackPath = BlackPath;
+				S->CreatedFiles.Add(FPaths::GetCleanFilename(BlackPath));
+				FString BlkJson;
+				FFileHelper::LoadFileToString(BlkJson, *BlackPath);
+				S->Check(BlkJson.Contains(TEXT("\"team\": \"black\"")) && !BlkJson.Contains(TEXT("attacking_team")),
+					TEXT("saved Black play uses existing 'team' field and has no invented 'attacking_team'"));
+			}
+			// Snapshot expected layout for 5 cm by-name comparison.
+			const auto& St = Ed.Model().GetState();
+			S->ExpectedSwimmers.Reset();
+			for (const auto& Sw : St.swimmers) { S->ExpectedSwimmers.Add(Sw); }
+			S->ExpectedPuckU = St.puck_u;
+			S->ExpectedPuckV = St.puck_v;
+			S->bExpectedBlack = St.attacking_black;
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+		case 19:
+		{
+			S->Shot(TEXT("black_editor"));
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 20:
+		{
+			// Launch TRY IT via real TRY IT button!
+			S->Check(PressBtn(UwhEditorBtn::TryIt) && !Ed.IsOpen(), TEXT("launched Black-attacking TRY IT via real TRY IT button"));
+
+			// By-name 5 cm world comparison (#8)!
 			const EUwhTeam AtkTeam = S->bExpectedBlack ? EUwhTeam::Black : EUwhTeam::White;
 			const FBox Court(FVector(1250.0, 500.0, -300.0), FVector(3750.0, 2000.0, -10.0));
 			const FUwhPlayFrame Frame = FUwhPlayFrame::For(AtkTeam, Court);
@@ -4128,18 +4279,29 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			{
 				const FVector ExpWorld = Frame.ToWorld(Sw.u, Sw.v, UwhScenario::kFloorZ);
 				const EUwhTeam SwTeam = (Sw.is_opponent != S->bExpectedBlack) ? EUwhTeam::Black : EUwhTeam::White;
-				double BestDist = 1e9;
+				const FString ExpPosName(UTF8_TO_TCHAR(Sw.pos.c_str()));
+				double FoundErr = -1.0;
 				for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 				{
 					ASnorkelerCharacter* Ch = *It;
 					if (!Ch || Ch->bSpectator || Ch->bReferee || Ch->GetTeam() != SwTeam) { continue; }
-					const double D2D = FVector::Dist2D(Ch->GetActorLocation(), ExpWorld);
-					if (D2D < BestDist) { BestDist = D2D; }
+					const ASnorkelerAIController* AI = Cast<ASnorkelerAIController>(Ch->GetController());
+					const FString PosName = AI ? UwhPositionName(AI->GetAssignedPosition()) : FString();
+					if (PosName.Equals(ExpPosName, ESearchCase::IgnoreCase))
+					{
+						FoundErr = FVector::Dist2D(Ch->GetActorLocation(), ExpWorld);
+						break;
+					}
 				}
-				if (BestDist < 1e8)
+				if (FoundErr >= 0.0)
 				{
 					++MatchedSwimmers;
-					MaxSwimmerErrCm = FMath::Max(MaxSwimmerErrCm, BestDist);
+					MaxSwimmerErrCm = FMath::Max(MaxSwimmerErrCm, FoundErr);
+				}
+				else
+				{
+					UE_LOG(LogSnorkeler, Error, TEXT("[ScenarioSmoke] missing swimmer %s (%s)"),
+						*ExpPosName, SwTeam == EUwhTeam::Black ? TEXT("Black") : TEXT("White"));
 				}
 			}
 
@@ -4150,30 +4312,146 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 				PuckErrCm = FMath::Min(PuckErrCm, FVector::Dist2D(It->GetActorLocation(), ExpPuck));
 			}
 
-			UE_LOG(LogSnorkeler, Log, TEXT("[ScenarioSmoke] start_pos_err: matched=%d/%d max_swimmer_err_cm=%.2f puck_err_cm=%.2f"),
+			UE_LOG(LogSnorkeler, Log, TEXT("[ScenarioSmoke] by_name_start_pos: matched=%d/%d max_swimmer_err_cm=%.2f puck_err_cm=%.2f"),
 				MatchedSwimmers, S->ExpectedSwimmers.Num(), MaxSwimmerErrCm, PuckErrCm);
-			S->Check(MatchedSwimmers == S->ExpectedSwimmers.Num() && MaxSwimmerErrCm < 120.0,
-				FString::Printf(TEXT("world swimmer start positions match editor (max_err=%.2f cm)"), MaxSwimmerErrCm));
-			S->Check(PuckErrCm < 120.0,
-				FString::Printf(TEXT("world puck start position matches editor (err=%.2f cm)"), PuckErrCm));
+			S->Check(MatchedSwimmers == S->ExpectedSwimmers.Num() && MaxSwimmerErrCm <= 5.0,
+				FString::Printf(TEXT("every swimmer matched by name within 5 cm (matched=%d/%d max_err=%.2f cm)"),
+					MatchedSwimmers, S->ExpectedSwimmers.Num(), MaxSwimmerErrCm));
+			S->Check(PuckErrCm <= 5.0,
+				FString::Printf(TEXT("puck start position within 5 cm (err=%.2f cm)"), PuckErrCm));
 
 			S->WaitFrames = 3;
 			++S->Step;
 			return true;
 		}
-		case 15:
+		case 21:
 		{
-			S->Shot(TEXT("try_it_running"));
+			S->Shot(TEXT("black_tryit"));
 			S->WaitFrames = 2;
 			++S->Step;
 			return true;
 		}
-		case 16:
+		case 22:
 		{
-			// Test EDIT returning to exact same editor layout.
-			PC->ReturnToScenarioEditor();
-			S->Check(Ed.IsOpen() && static_cast<int32>(Ed.Model().GetState().swimmers.size()) == S->ExpectedSwimmers.Num(),
-				TEXT("EDIT returned to exact same editor layout"));
+			// Start saved Black-attacking play directly from PLAYBOOK (#2)!
+			PC->LeaveCoachMode();
+			PC->OpenCoachPlaybookMenu();
+			int32 BlackIdx = INDEX_NONE;
+			for (int32 i = 0; i < PC->CoachPlays.Num(); ++i)
+			{
+				if (PC->CoachPlays[i].bIsOwn && PC->CoachPlays[i].File.Equals(TEXT("smoke-black-play"), ESearchCase::IgnoreCase))
+				{
+					BlackIdx = i;
+					break;
+				}
+			}
+			S->Check(BlackIdx != INDEX_NONE && PC->StartCoachPlay(BlackIdx),
+				TEXT("started saved Black-attacking play from PLAYBOOK"));
+			UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(World);
+			S->Check(Book && Book->HasPlay(EUwhTeam::Black) && PC->ActiveCoachPlayTeam == EUwhTeam::Black,
+				TEXT("PLAYBOOK launched Black-attacking play as Black (not White)"));
+
+			// Unsaved draft preserved across TRY IT -> MENU -> END GAME (#4)!
+			Ed.OpenNew(PC);
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 23:
+		{
+			PressBtn(UwhEditorBtn::AddWhite);
+			PressBtn(UwhEditorBtn::AddBlack);
+			S->Check(Ed.HasUnsavedDraft() && Ed.Model().GetState().swimmers.size() == 2, TEXT("created 2-swimmer unsaved draft"));
+			PressBtn(UwhEditorBtn::TryIt);
+			PC->OpenMenu();
+			PC->EndGameNow();
+			PC->OpenCoachPlaybookMenu();
+			S->Check(Ed.HasUnsavedDraft(), TEXT("unsaved draft survived TRY IT -> MENU -> END GAME"));
+			bool bHasContinueBtn = false;
+			for (const FSnorkelerMenuItem& It : PC->MenuState.Items)
+			{
+				if (It.Action == SnorkelerMenuAction_ContinueDraft) { bHasContinueBtn = true; break; }
+			}
+			S->Check(bHasContinueBtn, TEXT("PLAYBOOK offers CONTINUE DRAFT button after END GAME"));
+			PC->ChooseMenuItem(SnorkelerMenuAction_ContinueDraft);
+			S->Check(Ed.IsOpen() && Ed.Model().GetState().swimmers.size() == 2,
+				TEXT("CONTINUE DRAFT restored exact 2-swimmer unsaved layout"));
+
+			// 12 own plays on 2+ pages (#7) with distinct names!
+			FString SampleJson;
+			FFileHelper::LoadFileToString(SampleJson, *S->SavedPlayPath);
+			for (int32 i = 1; i <= 12; ++i)
+			{
+				const FString FName = FString::Printf(TEXT("smoke-page-%02d.json"), i);
+				const FString PageJson = SampleJson.Replace(TEXT("smoke-editor-test"), *FString::Printf(TEXT("smoke-page-%02d"), i));
+				FString OutP, OutE;
+				if (FUwhScenarioEditorUI::WriteOwnFileAtomic(FName, PageJson, OutP, OutE))
+				{
+					S->CreatedFiles.Add(FName);
+				}
+			}
+			Ed.Close(PC);
+			PC->CoachMenuPage = 0;
+			PC->OpenCoachPlaybookMenu();
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+		case 24:
+		{
+			S->Shot(TEXT("playbook_12_p1"));
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 25:
+		{
+			bool bHasNext = false;
+			for (const FSnorkelerMenuItem& It : PC->MenuState.Items)
+			{
+				if (It.Action == SnorkelerMenuAction_CoachPageNext) { bHasNext = true; break; }
+			}
+			S->Check(bHasNext, TEXT("PLAYBOOK with 12 own plays shows active NEXT page button"));
+			PC->ChooseMenuItem(SnorkelerMenuAction_CoachPageNext);
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+		case 26:
+		{
+			S->Shot(TEXT("playbook_12_p2"));
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+		case 27:
+		{
+			// Step through remaining pages and verify shipped wall-swing is reachable!
+			bool bFoundShipped = false;
+			for (int32 PageGuard = 0; PageGuard < 8; ++PageGuard)
+			{
+				for (const FSnorkelerMenuItem& It : PC->MenuState.Items)
+				{
+					if (It.Action >= SnorkelerMenuAction_PlayFirst && It.Action <= SnorkelerMenuAction_PlayLast)
+					{
+						const int32 Idx = It.Action - SnorkelerMenuAction_PlayFirst;
+						if (PC->CoachPlays.IsValidIndex(Idx) && !PC->CoachPlays[Idx].bIsOwn)
+						{
+							bFoundShipped = true;
+							break;
+						}
+					}
+				}
+				if (bFoundShipped) { break; }
+				bool bCanNext = false;
+				for (const FSnorkelerMenuItem& It : PC->MenuState.Items)
+				{
+					if (It.Action == SnorkelerMenuAction_CoachPageNext) { bCanNext = true; break; }
+				}
+				if (!bCanNext) { break; }
+				PC->ChooseMenuItem(SnorkelerMenuAction_CoachPageNext);
+			}
+			S->Check(bFoundShipped, TEXT("shipped plays remain reachable via PLAYBOOK paging with 12+ own plays"));
 
 			// Edit a copy of shipped play wall-swing.json and verify shipped file untouched + later phases kept.
 			const FString ShippedPath = FPaths::Combine(FUwhScenarioEditorUI::GetShippedPlaybookDir(), TEXT("wall-swing.json"));
@@ -4236,32 +4514,51 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 	ResetMenuPage(PointPx);
 
 	FString Note = CoachMenuError;
+	if (Note.IsEmpty() && OwnPlayCount >= UwhScenario::kMaxOwnPlays)
+	{
+		Note = USnorkelerLocalization::Format(ESnorkelerText::EditorOwnLimitReached,
+			{ FStringFormatArg(UwhScenario::kMaxOwnPlays) });
+	}
 	const float CursorY = AddMenuHeader(SnkText(ESnorkelerText::CoachPageTitle), Note, SizeX, SizeY) + 8.f * PointPx;
 
-	// Top-right NEW SCENARIO and REPLAYS chips (44 pt tall, inside safe area).
+	// Top-right CONTINUE DRAFT (if unsaved), NEW SCENARIO, and REPLAYS chips (44 pt tall, inside safe area).
 	{
 		const float HeaderMidY = Safe.Top + 26.f * PointPx;
 		const float ChipH = 44.f * PointPx;
 		const float ChipGap = 8.f * PointPx;
 		const float RepW = FMath::Clamp(124.f * PointPx, 104.f * PointPx, 150.f * PointPx);
-		const float NewW = FMath::Clamp(212.f * PointPx, 180.f * PointPx, 240.f * PointPx);
-		const float RightEdge = static_cast<float>(SizeX) - Safe.Right;
+		const float NewW = FMath::Clamp(196.f * PointPx, 160.f * PointPx, 224.f * PointPx);
+		float RightCursor = static_cast<float>(SizeX) - Safe.Right;
 
 		FSnorkelerMenuItem RepChip;
 		RepChip.Style = ESnorkelerMenuItemStyle::Row;
 		RepChip.Label = SnkText(ESnorkelerText::CoachReplays);
 		RepChip.Action = SnorkelerMenuAction_OpenReplays;
 		RepChip.HalfSize = FVector2D(RepW * 0.5f, ChipH * 0.5f);
-		RepChip.Centre = FVector2D(RightEdge - RepW * 0.5f, HeaderMidY);
+		RepChip.Centre = FVector2D(RightCursor - RepW * 0.5f, HeaderMidY);
 		MenuState.Items.Add(RepChip);
+		RightCursor -= RepW + ChipGap;
 
 		FSnorkelerMenuItem NewChip;
-		NewChip.Style = ESnorkelerMenuItemStyle::Primary;
+		NewChip.Style = ScenarioEditor.HasUnsavedDraft() ? ESnorkelerMenuItemStyle::Row : ESnorkelerMenuItemStyle::Primary;
 		NewChip.Label = SnkText(ESnorkelerText::CoachNewScenario);
 		NewChip.Action = SnorkelerMenuAction_NewScenario;
 		NewChip.HalfSize = FVector2D(NewW * 0.5f, ChipH * 0.5f);
-		NewChip.Centre = FVector2D(RightEdge - RepW - ChipGap - NewW * 0.5f, HeaderMidY);
+		NewChip.Centre = FVector2D(RightCursor - NewW * 0.5f, HeaderMidY);
 		MenuState.Items.Add(NewChip);
+		RightCursor -= NewW + ChipGap;
+
+		if (ScenarioEditor.HasUnsavedDraft())
+		{
+			const float DraftW = FMath::Clamp(188.f * PointPx, 150.f * PointPx, 212.f * PointPx);
+			FSnorkelerMenuItem DraftChip;
+			DraftChip.Style = ESnorkelerMenuItemStyle::Primary;
+			DraftChip.Label = SnkText(ESnorkelerText::EditorContinueDraft);
+			DraftChip.Action = SnorkelerMenuAction_ContinueDraft;
+			DraftChip.HalfSize = FVector2D(DraftW * 0.5f, ChipH * 0.5f);
+			DraftChip.Centre = FVector2D(RightCursor - DraftW * 0.5f, HeaderMidY);
+			MenuState.Items.Add(DraftChip);
+		}
 	}
 
 	const float AreaLeft = Safe.Left;
@@ -4272,8 +4569,16 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 	const float RowH = FMath::Max(48.f * PointPx, 44.f * PointPx);
 	const float EditW = FMath::Clamp(92.f * PointPx, 78.f * PointPx, 118.f * PointPx);
 	const float DelW = FMath::Clamp(104.f * PointPx, 86.f * PointPx, 132.f * PointPx);
-	const int32 MaxRows = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (RowH + Gap)));
-	const int32 Shown = FMath::Min(CoachPlays.Num(), MaxRows);
+
+	const int32 MaxRowsNoPager = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (RowH + Gap)));
+	const bool bNeedPager = (CoachPlays.Num() > MaxRowsNoPager);
+	const float PagerH = 44.f * PointPx;
+	const float ListBottom = bNeedPager ? (AreaBottom - PagerH - Gap) : AreaBottom;
+	const int32 RowsPerPage = FMath::Max(1, FMath::FloorToInt((ListBottom - CursorY + Gap) / (RowH + Gap)));
+	const int32 TotalPages = FMath::Max(1, (CoachPlays.Num() + RowsPerPage - 1) / RowsPerPage);
+	CoachMenuPage = FMath::Clamp(CoachMenuPage, 0, TotalPages - 1);
+	const int32 StartIdx = CoachMenuPage * RowsPerPage;
+	const int32 EndIdx = FMath::Min(CoachPlays.Num(), StartIdx + RowsPerPage);
 
 	const double Now = FPlatformTime::Seconds();
 	if (CoachDeleteArmedIndex != INDEX_NONE && Now > CoachDeleteArmedUntil)
@@ -4281,10 +4586,11 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 		CoachDeleteArmedIndex = INDEX_NONE;
 	}
 
-	for (int32 Index = 0; Index < Shown; ++Index)
+	for (int32 Index = StartIdx; Index < EndIdx; ++Index)
 	{
+		const int32 RowSlot = Index - StartIdx;
 		const FSnorkelerCoachPlayEntry& Entry = CoachPlays[Index];
-		const float RowMidY = CursorY + RowH * 0.5f + Index * (RowH + Gap);
+		const float RowMidY = CursorY + RowH * 0.5f + RowSlot * (RowH + Gap);
 		const float RightButtonsW = Entry.bIsOwn ? (EditW + DelW + Gap * 2.f) : (EditW + Gap);
 		const float PlayW = FMath::Max(140.f * PointPx, AreaWidth - RightButtonsW);
 
@@ -4322,6 +4628,44 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 			MenuState.Items.Add(DelBtn);
 		}
 	}
+
+	if (bNeedPager)
+	{
+		const float PagerMidY = AreaBottom - PagerH * 0.5f;
+		const float NavW = FMath::Clamp(128.f * PointPx, 100.f * PointPx, 160.f * PointPx);
+		const float InfoW = FMath::Max(100.f * PointPx, AreaWidth - NavW * 2.f - Gap * 2.f);
+
+		if (CoachMenuPage > 0)
+		{
+			FSnorkelerMenuItem PrevBtn;
+			PrevBtn.Style = ESnorkelerMenuItemStyle::Row;
+			PrevBtn.Label = SnkText(ESnorkelerText::MenuPagePrev);
+			PrevBtn.Action = SnorkelerMenuAction_CoachPagePrev;
+			PrevBtn.HalfSize = FVector2D(NavW * 0.5f, PagerH * 0.5f);
+			PrevBtn.Centre = FVector2D(AreaLeft + NavW * 0.5f, PagerMidY);
+			MenuState.Items.Add(PrevBtn);
+		}
+
+		FSnorkelerMenuItem PageLbl;
+		PageLbl.Style = ESnorkelerMenuItemStyle::Row;
+		PageLbl.Label = USnorkelerLocalization::Format(ESnorkelerText::MenuPageOf,
+			{ FStringFormatArg(CoachMenuPage + 1), FStringFormatArg(TotalPages) });
+		PageLbl.Action = -2;
+		PageLbl.HalfSize = FVector2D(InfoW * 0.5f, PagerH * 0.5f);
+		PageLbl.Centre = FVector2D(AreaLeft + NavW + Gap + InfoW * 0.5f, PagerMidY);
+		MenuState.Items.Add(PageLbl);
+
+		if (CoachMenuPage + 1 < TotalPages)
+		{
+			FSnorkelerMenuItem NextBtn;
+			NextBtn.Style = ESnorkelerMenuItemStyle::Row;
+			NextBtn.Label = SnkText(ESnorkelerText::MenuPageNext);
+			NextBtn.Action = SnorkelerMenuAction_CoachPageNext;
+			NextBtn.HalfSize = FVector2D(NavW * 0.5f, PagerH * 0.5f);
+			NextBtn.Centre = FVector2D(AreaRight - NavW * 0.5f, PagerMidY);
+			MenuState.Items.Add(NextBtn);
+		}
+	}
 }
 
 void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
@@ -4345,8 +4689,15 @@ void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
 	const float RowH = FMath::Max(48.f * PointPx, 44.f * PointPx);
 	const float DelW = FMath::Clamp(112.f * PointPx, 88.f * PointPx, 150.f * PointPx);
 	const float WatchW = FMath::Max(120.f * PointPx, AreaWidth - DelW - Gap);
-	const int32 MaxRows = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (RowH + Gap)));
-	const int32 Shown = FMath::Min(SavedReplays.Num(), MaxRows);
+	const int32 MaxRowsNoPager = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (RowH + Gap)));
+	const bool bNeedPager = (SavedReplays.Num() > MaxRowsNoPager);
+	const float PagerH = 44.f * PointPx;
+	const float ListBottom = bNeedPager ? (AreaBottom - PagerH - Gap) : AreaBottom;
+	const int32 RowsPerPage = FMath::Max(1, FMath::FloorToInt((ListBottom - CursorY + Gap) / (RowH + Gap)));
+	const int32 TotalPages = FMath::Max(1, (SavedReplays.Num() + RowsPerPage - 1) / RowsPerPage);
+	ReplaysMenuPage = FMath::Clamp(ReplaysMenuPage, 0, TotalPages - 1);
+	const int32 StartIdx = ReplaysMenuPage * RowsPerPage;
+	const int32 EndIdx = FMath::Min(SavedReplays.Num(), StartIdx + RowsPerPage);
 
 	const double Now = FPlatformTime::Seconds();
 	if (ReplayDeleteArmedIndex != INDEX_NONE && Now > ReplayDeleteArmedUntil)
@@ -4354,10 +4705,11 @@ void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
 		ReplayDeleteArmedIndex = INDEX_NONE;
 	}
 
-	for (int32 Index = 0; Index < Shown; ++Index)
+	for (int32 Index = StartIdx; Index < EndIdx; ++Index)
 	{
+		const int32 RowSlot = Index - StartIdx;
 		const FUwhReplayListEntry& E = SavedReplays[Index];
-		const float RowMidY = CursorY + RowH * 0.5f + Index * (RowH + Gap);
+		const float RowMidY = CursorY + RowH * 0.5f + RowSlot * (RowH + Gap);
 
 		FSnorkelerMenuItem Watch;
 		Watch.Style = ESnorkelerMenuItemStyle::Row;
@@ -4413,6 +4765,44 @@ void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
 		Del.HalfSize = FVector2D(DelW * 0.5f, RowH * 0.5f);
 		Del.Centre = FVector2D(AreaRight - DelW * 0.5f, RowMidY);
 		MenuState.Items.Add(Del);
+	}
+
+	if (bNeedPager)
+	{
+		const float PagerMidY = AreaBottom - PagerH * 0.5f;
+		const float NavW = FMath::Clamp(128.f * PointPx, 100.f * PointPx, 160.f * PointPx);
+		const float InfoW = FMath::Max(100.f * PointPx, AreaWidth - NavW * 2.f - Gap * 2.f);
+
+		if (ReplaysMenuPage > 0)
+		{
+			FSnorkelerMenuItem PrevBtn;
+			PrevBtn.Style = ESnorkelerMenuItemStyle::Row;
+			PrevBtn.Label = SnkText(ESnorkelerText::MenuPagePrev);
+			PrevBtn.Action = SnorkelerMenuAction_ReplayPagePrev;
+			PrevBtn.HalfSize = FVector2D(NavW * 0.5f, PagerH * 0.5f);
+			PrevBtn.Centre = FVector2D(AreaLeft + NavW * 0.5f, PagerMidY);
+			MenuState.Items.Add(PrevBtn);
+		}
+
+		FSnorkelerMenuItem PageLbl;
+		PageLbl.Style = ESnorkelerMenuItemStyle::Row;
+		PageLbl.Label = USnorkelerLocalization::Format(ESnorkelerText::MenuPageOf,
+			{ FStringFormatArg(ReplaysMenuPage + 1), FStringFormatArg(TotalPages) });
+		PageLbl.Action = -2;
+		PageLbl.HalfSize = FVector2D(InfoW * 0.5f, PagerH * 0.5f);
+		PageLbl.Centre = FVector2D(AreaLeft + NavW + Gap + InfoW * 0.5f, PagerMidY);
+		MenuState.Items.Add(PageLbl);
+
+		if (ReplaysMenuPage + 1 < TotalPages)
+		{
+			FSnorkelerMenuItem NextBtn;
+			NextBtn.Style = ESnorkelerMenuItemStyle::Row;
+			NextBtn.Label = SnkText(ESnorkelerText::MenuPageNext);
+			NextBtn.Action = SnorkelerMenuAction_ReplayPageNext;
+			NextBtn.HalfSize = FVector2D(NavW * 0.5f, PagerH * 0.5f);
+			NextBtn.Centre = FVector2D(AreaRight - NavW * 0.5f, PagerMidY);
+			MenuState.Items.Add(NextBtn);
+		}
 	}
 }
 
@@ -6078,6 +6468,39 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		return;
 	}
 	EndGameArmedUntil = 0.0;
+	if (Action == SnorkelerMenuAction_ContinueDraft)
+	{
+		CoachMenuError.Reset();
+		bMenuRequested = false;
+		MenuState.Page = ESnorkelerMenuPage::Main;
+		UpdateMenuState();
+		ScenarioEditor.ResumeFromTryIt(this);
+		return;
+	}
+	if (Action == SnorkelerMenuAction_CoachPagePrev)
+	{
+		CoachMenuPage = FMath::Max(0, CoachMenuPage - 1);
+		UpdateMenuState();
+		return;
+	}
+	if (Action == SnorkelerMenuAction_CoachPageNext)
+	{
+		++CoachMenuPage;
+		UpdateMenuState();
+		return;
+	}
+	if (Action == SnorkelerMenuAction_ReplayPagePrev)
+	{
+		ReplaysMenuPage = FMath::Max(0, ReplaysMenuPage - 1);
+		UpdateMenuState();
+		return;
+	}
+	if (Action == SnorkelerMenuAction_ReplayPageNext)
+	{
+		++ReplaysMenuPage;
+		UpdateMenuState();
+		return;
+	}
 	if (Action == SnorkelerMenuAction_NewScenario)
 	{
 		CoachMenuError.Reset();
@@ -6782,7 +7205,7 @@ void ASnorkelerPlayerController::OnMenuMouseClick()
 		float MX = 0.f, MY = 0.f;
 		if (GetMousePosition(MX, MY))
 		{
-			ScenarioEditor.HandlePointerDown(this, FVector2D(MX, MY), false);
+			ScenarioEditor.HandlePointerDown(this, FVector2D(MX, MY), false, -1);
 		}
 		return;
 	}
@@ -6869,15 +7292,22 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 
 	if (ScenarioEditor.IsOpen() && ScenarioEditor.IsDragging())
 	{
-		float MX = 0.f, MY = 0.f;
-		if (IsInputKeyDown(EKeys::LeftMouseButton) && GetMousePosition(MX, MY))
+		if (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive())
 		{
-			ScenarioEditor.HandlePointerMove(this, FVector2D(MX, MY));
+			ScenarioEditor.CancelDrag();
 		}
-		else if (!IsInputKeyDown(EKeys::LeftMouseButton))
+		else
 		{
-			GetMousePosition(MX, MY);
-			ScenarioEditor.HandlePointerUp(this, FVector2D(MX, MY));
+			float MX = 0.f, MY = 0.f;
+			if (IsInputKeyDown(EKeys::LeftMouseButton) && GetMousePosition(MX, MY))
+			{
+				ScenarioEditor.HandlePointerMove(this, FVector2D(MX, MY), -1);
+			}
+			else if (!IsInputKeyDown(EKeys::LeftMouseButton))
+			{
+				GetMousePosition(MX, MY);
+				ScenarioEditor.HandlePointerUp(this, FVector2D(MX, MY), -1);
+			}
 		}
 	}
 
@@ -6906,7 +7336,7 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		else
 		{
 			const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
-			const bool bLive = Book && Book->HasPlay(SnorkelerCoachTeam) && Book->IsStarted() && Book->IsActive(SnorkelerCoachTeam);
+			const bool bLive = Book && Book->HasPlay(ActiveCoachPlayTeam) && Book->IsStarted() && Book->IsActive(ActiveCoachPlayTeam);
 			TouchState.bCoachRunning = bLive && !Book->IsPaused() && !bCoachFrozen;
 			TouchState.CoachSpeed = Book ? Book->GetPlaySpeed() : 1.f;
 			TouchState.bCoachFollowCam = CoachCamera && CoachCamera->GetMode() == ECoachCameraMode::Follow;

@@ -362,6 +362,25 @@ namespace
 			CHECK(orig_phases->arr[i].Equals(new_phases->arr[i]));
 		}
 	}
+
+	void TestBlackAttackingTeamFieldAndOwnLimit()
+	{
+		UwhScenario::Editor ed;
+		ed.NewBlank(false, "3-3");
+		ed.AddSwimmer(false, 0.30, 0.50);
+		ed.AddSwimmer(true, 0.70, 0.50);
+		ed.SetAttackingTeam(true);
+
+		std::string json, err;
+		CHECK(ed.SaveToJson(json, err));
+		CHECK(json.find("\"team\": \"Black\"") != std::string::npos);
+		CHECK(json.find("attacking_team") == std::string::npos);
+
+		UwhScenario::Editor reloaded;
+		CHECK(reloaded.LoadFromJson(json, err, false, "black-test.json"));
+		CHECK(reloaded.GetState().attacking_black == true);
+		CHECK(UwhScenario::kMaxOwnPlays >= 20 && UwhScenario::kMaxOwnPlays <= 100);
+	}
 } // namespace
 
 int main(int argc, char** argv)
@@ -373,6 +392,7 @@ int main(int argc, char** argv)
 	TestJobsPositionsAndExport();
 	TestFilenameSafetyAndBrokenFiles();
 	TestShippedPlaysLosslessRoundTrip(playbook_dir);
+	TestBlackAttackingTeamFieldAndOwnLimit();
 
 	std::printf("scenario_editor_cpp: %d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

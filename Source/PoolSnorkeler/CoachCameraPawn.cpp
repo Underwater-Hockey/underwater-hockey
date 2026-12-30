@@ -458,7 +458,35 @@ FVector ACoachCameraPawn::ClampToCourt(const FVector& World) const
 // ---------------------------------------------------------------------------
 float ACoachCameraPawn::OverheadYaw() const
 {
+	if (bOverheadYawOverride) { return OverheadYawOverrideDeg; }
 	return (CoachTeam == EUwhTeam::White) ? 0.f : 180.f;
+}
+
+void ACoachCameraPawn::SetOverheadYawOverride(bool bEnable, float YawDeg)
+{
+	bOverheadYawOverride = bEnable;
+	OverheadYawOverrideDeg = YawDeg;
+}
+
+void ACoachCameraPawn::SnapOverheadPose()
+{
+	SmoothFocus = bOverheadYawOverride ? FocusPoint : ClampToCourt(FocusPoint);
+	bHasSmoothFocus = true;
+	SetActorLocation(FVector(SmoothFocus.X, SmoothFocus.Y, WaterSurfaceZ + OverheadHeight));
+	SetActorRotation(FRotator(-90.f, OverheadYaw(), 0.f));
+	if (Camera) { Camera->SetRelativeRotation(FRotator::ZeroRotator); }
+}
+
+void ACoachCameraPawn::SetInputBlocked(bool bBlocked)
+{
+	bInputBlocked = bBlocked;
+	if (bBlocked)
+	{
+		MoveInput = FVector2D::ZeroVector;
+		UpDownInput = 0.f;
+		bDragHeld = false;
+		bFastHeld = false;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +540,7 @@ void ACoachCameraPawn::TickOverhead(float DeltaSeconds)
 			Target = Puck->GetActorLocation();
 		}
 	}
-	Target = ClampToCourt(Target);
+	if (!bOverheadYawOverride) { Target = ClampToCourt(Target); }
 
 	if (!bHasSmoothFocus)
 	{
@@ -805,37 +833,40 @@ void ACoachCameraPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 // they fly the camera, everywhere else they pan and zoom.
 void ACoachCameraPawn::Input_Move(const FInputActionValue& Value)
 {
+	if (bInputBlocked) { return; }
 	MoveInput = Value.Get<FVector2D>();
 }
 
 void ACoachCameraPawn::Input_UpDown(const FInputActionValue& Value)
 {
+	if (bInputBlocked) { return; }
 	UpDownInput = Value.Get<float>();
 }
 
 void ACoachCameraPawn::Input_Look(const FInputActionValue& Value)
 {
-	if (!bDragHeld) { return; }   // right-mouse drag, so a bare mouse move never disturbs the shot
+	if (bInputBlocked || !bDragHeld) { return; }   // right-mouse drag, so a bare mouse move never disturbs the shot
 	const FVector2D Axis = Value.Get<FVector2D>();
 	Orbit(FVector2D(Axis.X, Axis.Y));
 }
 
 void ACoachCameraPawn::Input_Zoom(const FInputActionValue& Value)
 {
+	if (bInputBlocked) { return; }
 	Zoom(Value.Get<float>() * ZoomStepCm);
 }
 
-void ACoachCameraPawn::Input_DragStart() { bDragHeld = true; }
+void ACoachCameraPawn::Input_DragStart() { if (!bInputBlocked) { bDragHeld = true; } }
 void ACoachCameraPawn::Input_DragEnd()   { bDragHeld = false; }
-void ACoachCameraPawn::Input_FastStart() { bFastHeld = true; }
+void ACoachCameraPawn::Input_FastStart() { if (!bInputBlocked) { bFastHeld = true; } }
 void ACoachCameraPawn::Input_FastEnd()   { bFastHeld = false; }
 
-void ACoachCameraPawn::Input_ToggleFollow() { SetFollowPuck(!bFollowPuck); }
-void ACoachCameraPawn::Input_Cycle()        { CycleEyePosition(1); }
-void ACoachCameraPawn::Input_Mode1()        { SetMode(ECoachCameraMode::Overhead); }
-void ACoachCameraPawn::Input_Mode2()        { SetMode(ECoachCameraMode::Follow); }
-void ACoachCameraPawn::Input_Mode3()        { SetMode(ECoachCameraMode::Eye); }
-void ACoachCameraPawn::Input_Mode4()        { SetMode(ECoachCameraMode::Free); }
+void ACoachCameraPawn::Input_ToggleFollow() { if (!bInputBlocked) { SetFollowPuck(!bFollowPuck); } }
+void ACoachCameraPawn::Input_Cycle()        { if (!bInputBlocked) { CycleEyePosition(1); } }
+void ACoachCameraPawn::Input_Mode1()        { if (!bInputBlocked) { SetMode(ECoachCameraMode::Overhead); } }
+void ACoachCameraPawn::Input_Mode2()        { if (!bInputBlocked) { SetMode(ECoachCameraMode::Follow); } }
+void ACoachCameraPawn::Input_Mode3()        { if (!bInputBlocked) { SetMode(ECoachCameraMode::Eye); } }
+void ACoachCameraPawn::Input_Mode4()        { if (!bInputBlocked) { SetMode(ECoachCameraMode::Free); } }
 
 void ACoachCameraPawn::RemoveCoachMappingContext(AController* FromController)
 {
