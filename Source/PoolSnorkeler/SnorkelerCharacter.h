@@ -783,6 +783,8 @@ protected:
 	float LastDrawnLowHipHeightCm = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	float LastDrawnAnkleZ = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
+	float LastDrawnCurlCAngleDeg = 0.f;
 	/** World-space palm and finger lower bounds, then elbows, shoulders and knees in left/right order. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
 	TArray<FVector> VisualTurnFloorPoints;

@@ -1904,14 +1904,19 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			FQuat HipQ = FQuat::Slerp(BaseHipQ, TuckHipQ, EffTuck);
 			if (CarryLegWeight > 0.001f && EffTuck < 0.99f)
 			{
-				// Curve trailing legs inward along the horizontal C-arc round the puck (unbanked body +X
-				// transformed into pelvis-local space) while preserving the live alternating flutter kick.
+				// Bend thighs forward toward the chest side plus inward along the horizontal C-arc
+				// so chest -> hips -> ankles form a continuous C (25..45 deg feet inside) while
+				// keeping the live alternating flutter kick and keeping both fins separated.
+				const float CurlW = CarryLegWeight * (1.f - EffTuck);
+				const float BankF = FMath::SmoothStep(15.f, 60.f, FMath::Abs(CurrentEffectiveHipRoll));
+				const float CarryHipFlexDeg = FMath::Lerp(14.f, 24.f, BankF) * CurlW;
 				const FVector UnbankedDown = OutBody[PelvisIdx].GetRotation().Inverse().RotateVector(FVector::ForwardVector).GetSafeNormal();
-				const float CarryTrailDeg = FMath::Lerp(22.f, 34.f, OutsideWeight) * SignedTrail * CarryLegWeight * (1.f - EffTuck);
-				const float CarryAbdDeg   = -LegSide * 3.5f * CarryLegWeight * (1.f - EffTuck);
-				const FQuat CarryArcQ(UnbankedDown, FMath::DegreesToRadians(CarryTrailDeg));
+				const float CarryArcDeg = FMath::Lerp(20.f, 28.f, OutsideWeight) * SignedTrail * CurlW;
+				const float CarryAbdDeg = -LegSide * 5.0f * CurlW;
+				const FQuat FlexQ = FRotator(CarryHipFlexDeg, 0.f, 0.f).Quaternion();
+				const FQuat CarryArcQ(UnbankedDown, FMath::DegreesToRadians(CarryArcDeg));
 				const FQuat AbdQ(FVector::ForwardVector, FMath::DegreesToRadians(CarryAbdDeg));
-				HipQ = (CarryArcQ * AbdQ * HipQ).GetNormalized();
+				HipQ = (CarryArcQ * FlexQ * AbdQ * HipQ).GetNormalized();
 			}
 			if (FMath::Abs(HipPitchOffset) > 0.01f && EffTuck < 0.99f)
 			{
@@ -1958,9 +1963,9 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			};
 			const double PelvisCurlPivotZ = 52.0 * static_cast<double>(CarryBlend);
 			const double SpineCurlPivotZ  = FMath::Lerp(18.0, 34.0, static_cast<double>(CarryBlend));
-			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Pelvis)], PelvisSpinZ, FMath::Lerp(0.20f, 0.32f, CarryBlend), PelvisCurlPivotZ);
-			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Spine)], SpineSpinZ, FMath::Lerp(0.50f, 0.44f, CarryBlend), SpineCurlPivotZ);
-			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Chest)], ChestSpinZ, FMath::Lerp(0.30f, 0.24f, CarryBlend), 0.0);
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Pelvis)], PelvisSpinZ, 0.20f, PelvisCurlPivotZ);
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Spine)], SpineSpinZ, FMath::Lerp(0.50f, 0.52f, CarryBlend), SpineCurlPivotZ);
+			BendTorso(OutLocal[static_cast<int32>(ESnkBodyBone::Chest)], ChestSpinZ, FMath::Lerp(0.30f, 0.28f, CarryBlend), 0.0);
 
 			for (int32 Bone = 1; Bone < NumBones; ++Bone)
 			{
@@ -2107,21 +2112,23 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			const int32 E = static_cast<int32>(FreeHandB);
 			const int32 Chest = FSnorkelerBodyMeshBuilder::GetParent(R);
 			// Trail the relaxed hand toward the hip, less outboard on the lower side of the bank;
-			// during a carrying curl, keep the low free arm tucked clear of the tile and let the raised arm balance.
+			// during a carrying curl, keep the free arm close to the torso with soft elbow, forearm
+			// along the chest or slightly forward, and hand straight in line with the forearm.
 			const float Side = bLeftStick ? 1.f : -1.f;
 			const float RaisedSide = FMath::SmoothStep(-20.f, 25.f, RollDeg * Side);
 			const FVector FreeTurnDir = FVector(-0.48, Side * FMath::Lerp(0.23f, 0.48f, RaisedSide), -0.84).GetSafeNormal();
 			const float HighSide = FMath::SmoothStep(-15.f, 25.f, -RollDeg * Side);
 			const FVector CarryBalDir = FMath::Lerp(
-				FVector(-0.52, Side * 0.18, -0.45),
-				FVector(-0.42, Side * 0.34, -0.22),
+				FVector(0.20, Side * 0.14, -0.95),
+				FVector(0.28, Side * 0.18, -0.92),
 				HighSide).GetSafeNormal();
 			const FVector Direction = FMath::Lerp(FreeTurnDir, CarryBalDir, CarryBlend).GetSafeNormal();
 			const FQuat SweepQ = FQuat::FindBetweenNormals(-FVector::UpVector, Direction);
-			const float FreeElbowBend = FMath::Lerp(32.f, FMath::Lerp(58.f, 48.f, HighSide), CarryBlend);
+			const float FreeElbowBend = FMath::Lerp(32.f, FMath::Lerp(48.f, 54.f, HighSide), CarryBlend);
+			const FQuat FreeWristTarget = FQuat::Slerp(FRotator(4.f, 0.f, 8.f * Side).Quaternion(), FQuat::Identity, CarryBlend);
 			OutLocal[R].SetRotation(FQuat::Slerp(BaseLocal[R].GetRotation(), SweepQ, ArmWeight));
 			OutLocal[M].SetRotation(FQuat::Slerp(BaseLocal[M].GetRotation(), FRotator(FreeElbowBend, 0.f, 0.f).Quaternion(), ArmWeight));
-			OutLocal[E].SetRotation(FQuat::Slerp(BaseLocal[E].GetRotation(), FRotator(4.f, 0.f, 8.f * Side).Quaternion(), ArmWeight));
+			OutLocal[E].SetRotation(FQuat::Slerp(BaseLocal[E].GetRotation(), FreeWristTarget, ArmWeight));
 			const float Plant = bHoldSignalPose ? 1.f : GlovePlantWeight;
 			if (Plant > 0.f)
 			{
@@ -2694,7 +2701,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		{
 			FSnorkelerPackContact::ApplyBottomPosture(
 				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, bHoldSignalPose,
-				CurrentTilt, EffectiveRoll, LegTuck, PoseDt,
+				CurrentTilt, EffectiveRoll, FMath::Max(LegTuck, CarryLegWeight), PoseDt,
 				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR, BottomPostureState);
 		}
 		else
@@ -2816,6 +2823,24 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		const float FloorZ = (SnorkelerMovement && SnorkelerMovement->bHasWater) ? static_cast<float>(SnorkelerMovement->WaterBounds.Min.Z) : -300.f;
 		LastDrawnLowHipHeightCm = static_cast<float>(FMath::Min(HipLW.Z, HipRW.Z)) - FloorZ;
 		LastDrawnAnkleZ = static_cast<float>(BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].GetLocation()).Z);
+		const FVector ChestW  = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::Chest)].GetLocation());
+		const FVector PelvisW = BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::Pelvis)].GetLocation());
+		const FVector MidAnkW = 0.5 * (
+			BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)].GetLocation()) +
+			BodyWorld.TransformPosition(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)].GetLocation()));
+		const FVector2D Uch = FVector2D(PelvisW.X - ChestW.X, PelvisW.Y - ChestW.Y).GetSafeNormal();
+		const FVector2D Uha = FVector2D(MidAnkW.X - PelvisW.X, MidAnkW.Y - PelvisW.Y).GetSafeNormal();
+		if (!Uch.IsNearlyZero() && !Uha.IsNearlyZero())
+		{
+			const double CrossZ = Uch.X * Uha.Y - Uch.Y * Uha.X;
+			const double DotXY  = Uch.X * Uha.X + Uch.Y * Uha.Y;
+			// Same sign as EffectiveCurl: >0 when feet are right (inside right turn), <0 for left turn.
+			LastDrawnCurlCAngleDeg = static_cast<float>(-FMath::RadiansToDegrees(FMath::Atan2(CrossZ, DotXY)));
+		}
+		else
+		{
+			LastDrawnCurlCAngleDeg = 0.f;
+		}
 	}
 
 	if (bSampleVisualTurn)
