@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "UwhCourtGeometry.h"
 #include "UwhTypes.h"
 #include "SnorkelerGameMode.generated.h"
 
@@ -123,6 +124,29 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") bool UsesArena() const { return bUseArena; }
 	/** Centre spot of the pitch (PuckResetXY), on the floor. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetCentreSpot() const;
+	/** Playing area (goal line to goal line, sideline to sideline, floor to water surface). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetCourtBox() const;
+	/** Penalty spot (apex of the 3 m goal arc) for DefendingTeam's end. */
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetPenaltySpot(EUwhTeam DefendingTeam) const;
+
+	// ---- court size (UwhCourtGeometry.h; standard 25x15 m / club 21x12 m) ----
+	const UwhCourt::CourtGeometry& GetCourtGeometry() const { return CourtGeom; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") EUwhCourtSize GetCourtSize() const { return ActiveCourtSize; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") EUwhCourtSize GetPendingCourtSize() const { return PendingCourtSize; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") bool HasPendingCourtSizeChange() const { return PendingCourtSize != ActiveCourtSize; }
+	/** Choose a court size. Saves to GameUserSettings.ini if bSaveChoice. Never moves the walls
+	    under a running game unless bForceImmediate is true; returns true if applied immediately,
+	    false if deferred until the next game. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Arena") bool SetCourtSize(EUwhCourtSize NewSize, bool bSaveChoice = true, bool bForceImmediate = false);
+	/** Apply Size to the world immediately (without saving to GameUserSettings.ini). Used by
+	    StartSetup/ResetMatch, SimHarness, and ReplaySubsystem. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Arena") void ApplyCourtSize(EUwhCourtSize Size);
+	/** If a mid-game change is pending, apply it now (called at StartSetup / ResetMatch / ReturnToSetupMenu). */
+	void ApplyPendingCourtSizeIfNeeded();
+	/** Console: `Court standard` / `Court club` (saves choice; defers if a match is running). */
+	UFUNCTION(Exec) void Court(const FString& SizeName);
+	static EUwhCourtSize LoadSavedCourtSize();
+	static void SaveCourtSizeChoice(EUwhCourtSize Size);
 
 	// ---- AI opponent --------------------------------------------------------
 	/** The AI-controlled opponent (the other team). Null until it has spawned. */
@@ -480,4 +504,18 @@ protected:
 	/** So the human is only dealt a profile once, however often SpawnOpponent is retried. */
 	bool bHumanSkillsApplied = false;
 	bool bReplayPlayback = false;
+
+	// ---- runtime court swap (level UWH_* actors <-> runtime club court) -----
+	UwhCourt::CourtGeometry CourtGeom = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Standard);
+	EUwhCourtSize ActiveCourtSize = EUwhCourtSize::Standard;
+	EUwhCourtSize PendingCourtSize = EUwhCourtSize::Standard;
+	bool bShippedCourtCaptured = false;
+	TArray<TWeakObjectPtr<AActor>> ShippedCourtActors;
+	TArray<bool> ShippedCourtActorCollides;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> RuntimeClubCourtActors;
+	TArray<bool> RuntimeClubCourtActorCollides;
+	void CaptureShippedCourtActors();
+	void EnsureClubCourtBuilt();
+	void SetCourtActorSetActive(bool bUseClub);
+	void RefreshSubBoxMarkerGeometry();
 };

@@ -456,6 +456,14 @@ void UUwhReplaySubsystem::StartRecording(const FString& ModeName, const FString&
 	{
 		RecordHeader.venue = "outdoor";
 	}
+	if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+	{
+		RecordHeader.court = ReplayToUtf8(FString(UwhCourtSizeToken(GM->GetCourtSize())));
+	}
+	else
+	{
+		RecordHeader.court = "standard";
+	}
 
 	CaptureRoster(World);
 
@@ -1264,6 +1272,18 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 		}
 	}
 
+	if (GM)
+	{
+		EUwhCourtSize TargetCourt = EUwhCourtSize::Standard;
+		UwhCourtSizeFromString(ReplayFromUtf8(Parsed.header.court), TargetCourt);
+		CourtBeforeReplay = GM->GetCourtSize();
+		bSavedCourtForRestore = (CourtBeforeReplay != TargetCourt);
+		if (bSavedCourtForRestore)
+		{
+			GM->ApplyCourtSize(TargetCourt);
+		}
+	}
+
 	PlaybackData = MoveTemp(Parsed);
 	ActiveReplayFilename = FPaths::GetCleanFilename(FullPath);
 	LegacyNotice = ReplayFromUtf8(UwhReplay::DescribeMissingFields(PlaybackData.missing_fields));
@@ -1313,6 +1333,10 @@ void UUwhReplaySubsystem::StopReplay()
 		if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
 		{
 			GM->SetReplayPlayback(false);
+			if (bSavedCourtForRestore)
+			{
+				GM->ApplyCourtSize(CourtBeforeReplay);
+			}
 		}
 		if (bSavedVenueForRestore)
 		{
@@ -1323,6 +1347,7 @@ void UUwhReplaySubsystem::StopReplay()
 		}
 	}
 	bSavedVenueForRestore = false;
+	bSavedCourtForRestore = false;
 	PlaybackData = UwhReplay::ReplayData{};
 	CurrentFrame = UwhReplay::SampledFrame{};
 	UE_LOG(LogSnorkeler, Log, TEXT("[Replay] Playback stopped."));

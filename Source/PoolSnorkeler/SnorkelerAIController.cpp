@@ -279,9 +279,25 @@ ASnorkelerAIController::ASnorkelerAIController(const FObjectInitializer& ObjectI
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
+void ASnorkelerAIController::SyncCourtBoundsFromGameMode()
+{
+	const UWorld* World = GetWorld();
+	const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	if (!GM) { return; }
+	const UwhCourt::CourtGeometry& G = GM->GetCourtGeometry();
+	CourtMinX = static_cast<float>(G.court.min.x);
+	CourtMaxX = static_cast<float>(G.court.max.x);
+	CourtMinY = static_cast<float>(G.court.min.y);
+	CourtMaxY = static_cast<float>(G.court.max.y);
+	WestGoalX = static_cast<float>(G.west_goal_x);
+	EastGoalX = static_cast<float>(G.east_goal_x);
+	GoalY     = static_cast<float>(G.goal_y);
+}
+
 void ASnorkelerAIController::OnPossess(APawn* InPawn)
 {
 	Super::OnPossess(InPawn);
+	SyncCourtBoundsFromGameMode();
 
 	Swimmer = Cast<ASnorkelerCharacter>(InPawn);
 	SeedRandom(InPawn);
@@ -3376,6 +3392,7 @@ void ASnorkelerAIController::ExecuteScriptedAction(ASnorkelerCharacter* Me, USno
 void ASnorkelerAIController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	SyncCourtBoundsFromGameMode();
 
 	ASnorkelerCharacter* Me = Swimmer.Get();
 	if (!Me)

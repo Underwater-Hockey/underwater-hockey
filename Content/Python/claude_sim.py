@@ -29,6 +29,11 @@ import time
 P = {}   # module-level process / path registry: build Popen, sim Popen, spec paths, timestamps
 
 FORMATIONS = ('3-3', '2-3-1', '3-2-1', '3-1-2', '2-2-2')
+COURT_SIZES = ('standard', 'club')
+COURT_ARENAS = {
+    'standard': (1214.0, 3786.0, 500.0, 2000.0),
+    'club':     (1414.0, 3586.0, 650.0, 1850.0),
+}
 ARENA_X0, ARENA_X1, ARENA_Y0, ARENA_Y1 = 1214.0, 3786.0, 500.0, 2000.0
 WALL_Y_MIN, WALL_Y_MAX = 550.0, 1950.0     # game mode BotWallY clamp range along a team's wall
 BOTTOM_Z = -260.0                          # floor -300 + swim capsule half height 40
@@ -312,11 +317,17 @@ def validate_run_spec(spec):
             e.append('bots[%d].y %r outside 0..2500' % (i, b.get('y')))
         if b.get('skills') is not None and not isinstance(b['skills'], dict):
             e.append('bots[%d].skills must be a dict or null' % i)
+    court = spec.get('court', 'standard')
+    if not isinstance(court, str) or court.strip().lower() not in COURT_SIZES:
+        e.append('court %r not in %s' % (court, COURT_SIZES))
+        ax0, ax1, ay0, ay1 = COURT_ARENAS['standard']
+    else:
+        ax0, ax1, ay0, ay1 = COURT_ARENAS[court.strip().lower()]
     puck = spec.get('puck')
     if puck is not None:
         if not (isinstance(puck, (list, tuple)) and len(puck) == 2 and all(_num(v) for v in puck)):
             e.append('puck must be [x, y]')
-        elif not (ARENA_X0 <= puck[0] <= ARENA_X1 and ARENA_Y0 <= puck[1] <= ARENA_Y1):
+        elif not (ax0 <= puck[0] <= ax1 and ay0 <= puck[1] <= ay1):
             e.append('puck %r outside the arena' % (puck,))
     c = spec.get('carrier')
     if c is not None and (not isinstance(c, int) or isinstance(c, bool) or not (0 <= c < len(bots))):

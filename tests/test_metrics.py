@@ -634,6 +634,35 @@ def test_make_batch_and_batch_file():
             os.environ['POOLSNORKELER_PROJECT_DIR'] = old
 
 
+def test_club_court_metrics():
+    """claude_metrics reads 'court' from the run file (defaulting to 'standard' for old files)
+    and claude_sim.validate_run_spec checks 'court' and puck bounds against the chosen arena."""
+    # Puck at (1600, 720): on Club (arena X 1414..3586, Y 650..1850), wall_dist = 70 (< 150) and
+    # corner dist X = 186 (< 500) -> wall150 = 1.0, corner = 1.0.
+    # On Standard (arena X 1214..3786, Y 500..2000), wall_dist = 220 (> 150), wall300 = 1.0, corner = 1.0.
+    rows = [
+        dict(t=0.0, phase='Playing', puck=[1600.0, 720.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1650, 720), _pawn('B1', 'BLACK', 2500, 1250)]),
+        dict(t=0.1, phase='Playing', puck=[1600.0, 720.0, -298.5], carrier='', motion=0, score=[0, 0],
+             pawns=[_pawn('W1', 'WHITE', 1650, 720), _pawn('B1', 'BLACK', 2500, 1250)]),
+    ]
+    old_run = dict(name='legacy', spec=dict(seed=1, seconds=1), rows=rows)
+    club_run = dict(name='club_run', court='club', spec=dict(seed=1, seconds=1, court='club'), rows=rows)
+
+    m_old = M.run_metrics(old_run)
+    m_club = M.run_metrics(club_run)
+    assert m_old['wall150_frac'] == 0.0 and m_old['wall300_frac'] == 1.0, m_old
+    assert m_club['wall150_frac'] == 1.0 and m_club['corner_frac'] == 1.0, m_club
+
+    # validate_run_spec: club accepts puck inside club arena, rejects puck outside club arena or bad court name
+    ok_club = S.kickoff(seed=1, seconds=10, court='club')
+    assert S.validate_run_spec(ok_club) == [], S.validate_run_spec(ok_club)
+    bad_puck = S.custom(name='bad_puck', court='club', puck=[2500.0, 560.0])
+    assert any('outside the arena' in e for e in S.validate_run_spec(bad_puck))
+    bad_court = S.kickoff(seed=1, seconds=10, court='olympic')
+    assert any('court' in e for e in S.validate_run_spec(bad_court))
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
     failed = 0

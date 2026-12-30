@@ -115,6 +115,8 @@ enum ESnorkelerMenuAction : int32
 	/** GAME SETTINGS: toggles the underwater signal between the electronic buzzer and the deck
 	    referee's pipe (docs/signals.md). There are only two, so the row is a toggle, not a page. */
 	SnorkelerMenuAction_Signal = 360,
+	/** GAME SETTINGS: toggles the court size between STANDARD (25x15 m) and CLUB (21x12 m). */
+	SnorkelerMenuAction_Court = 361,
 	/** Home menu: the PRIVACY POLICY / TERMS OF USE chips open the app's web page in the system browser. */
 	SnorkelerMenuAction_OpenPrivacy = 370,
 	SnorkelerMenuAction_OpenTerms = 371,
@@ -519,6 +521,8 @@ public:
 
 	/** Console: `Venue indoor` / `Venue outdoor` / `Venue beach`. Applies now and is remembered. */
 	UFUNCTION(Exec) void Venue(const FString& VenueName);
+	/** Console: `Court standard` / `Court club`. Remembered; takes effect next game if a match is running. */
+	UFUNCTION(Exec) void Court(const FString& SizeName);
 	/** Console: `PlayerBody male` / `PlayerBody female`. Applies now and is remembered (USnorkelerPlayerProfile). */
 	UFUNCTION(Exec) void PlayerBody(const FString& BodyName);
 	/** Console: `PlayerHand right` / `PlayerHand left`. */
@@ -633,6 +637,10 @@ public:
 	FBox2D CoachEditBtnRect = FBox2D(ForceInit);
 	/** Automated scenario-editor verification test (dev builds only): build, save, reload, run, check cm error, edit shipped copy, clean up, quit. */
 	UFUNCTION(Exec) void ScenarioEditorSmokeTest(const FString& Options = TEXT(""));
+	/** End-to-end court-size test through the real menu: CLUB -> start -> score both goals -> restart ->
+	    substitution -> mid-game change -> STANDARD -> start, checking positions/collision/triggers, stills,
+	    and draw calls / frame time. Pass "stills" / "es31" / "quit". */
+	UFUNCTION(Exec) void CourtSizeSmokeTest(const FString& Options = TEXT(""));
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a

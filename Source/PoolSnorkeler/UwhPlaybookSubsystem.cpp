@@ -2758,11 +2758,15 @@ bool UwhPlaybookResolveAction(const FUwhPlayRule& Rule, const FUwhPlaybookScope&
 /** The box the pitch frame is built over: the arena kerb when the match uses one, else the CMAS court. */
 FBox UwhPlaybookCourtBox(const UWorld* World)
 {
-	// The COURT, not the arena: u 0 and 1 are the goal lines (X 1250 / 3750), which is what the
-	// loader's default, the Python mirror and the docs all use. The arena kerb sits 36 cm outside
-	// each goal line, and measuring "their_goal" to the kerb put every shot 36 cm short of where
-	// the play thought it was. The game mode's own Y span is the same 500..2000.
-	(void)World;
+	// The COURT, not the arena: u 0 and 1 are the goal lines (X 1250 / 3750 on Standard,
+	// 1450 / 3550 on Club), which is what the loader, Python mirror, and docs use.
+	if (World)
+	{
+		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			return GM->GetCourtBox();
+		}
+	}
 	return UwhPlaybookDefaultCourt;
 }
 

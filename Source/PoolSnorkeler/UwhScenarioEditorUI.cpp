@@ -239,7 +239,16 @@ bool FUwhScenarioEditorUI::DeleteRunSpecFile(const FString& Filename, FString& O
 
 FBox FUwhScenarioEditorUI::GetCourtBox(ASnorkelerPlayerController* PC) const
 {
-	(void)PC;
+	if (PC)
+	{
+		if (const UWorld* World = PC->GetWorld())
+		{
+			if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				return GM->GetCourtBox();
+			}
+		}
+	}
 	return GEditorCourtBox;
 }
 

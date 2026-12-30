@@ -972,3 +972,9 @@ Coaches can author and edit plays directly in the app without hand-editing JSON:
   attacking from **PLAYBOOK**, 124 px simulated safe-zone inset, second-finger drag ownership,
   unsaved draft survival across **END GAME**, 12 own plays across pages, shipped-copy editing, and
   self-cleanup.
+
+### Court-size scaling (Standard 25×15 m vs Club 21×12 m)
+
+Plays authored in normalised `(u, v)` coordinates and the in-app Scenario Editor automatically read the active court box from `ASnorkelerGameMode::GetCourtBox()` (`FUwhPlayFrame::For(Team, CourtBox)`). Switching to the **Club (21×12 m)** court scales every `(u, v)` start position and waypoint proportionally into `X 1450..3550, Y 650..1850`, while fixed CMAS features (3 m goal troughs, 3 m goal arcs, 6 m penalty arcs, 1 m corner arcs) and physical swimmer reach/speeds stay unscaled. Because the Club court is 16% shorter and 20% narrower than Standard, **fixed-second timings authored for 25×15 m no longer hold verbatim on Club**:
+* Phase `after(t)` timers and `duration` windows tuned for a 25 m carry or wall drive will fire *late* relative to when swimmers actually reach the end line or corner (~15–20% sooner on Club).
+* `expect` time-budget checks (e.g., `within` / arrival-time bounds) and pass-timing windows may trigger earlier than on Standard, whereas distance-based sensors (`dist_to_goal`, `wall_dist`, `puck_dist`) and reach/steal checks remain physically accurate because swimmer speed and stick reach do not shrink.

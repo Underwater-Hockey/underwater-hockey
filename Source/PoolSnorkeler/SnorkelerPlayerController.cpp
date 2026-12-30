@@ -12,6 +12,9 @@
 #include "SnorkelerGraphicsSettings.h"
 #include "CoachCameraPawn.h"
 #include "UwhPlaybookSubsystem.h"
+#include "UwhGoalActor.h"
+#include "Components/BoxComponent.h"
+#include "RHIStats.h"
 #include "PuckActor.h"
 #include "SimHarness.h"
 #include "SnorkelerMovementComponent.h"
@@ -3864,6 +3867,379 @@ void ASnorkelerPlayerController::CoachSmokeTest(const FString& Options)
 #endif
 }
 
+void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
+{
+	const bool bQuit = Options.Contains(TEXT("quit"), ESearchCase::IgnoreCase);
+	const bool bStills = Options.Contains(TEXT("stills"), ESearchCase::IgnoreCase);
+	const FString Prefix = Options.Contains(TEXT("es31"), ESearchCase::IgnoreCase) ? TEXT("es31_") : TEXT("pc_");
+
+	struct FCourtSmokeState
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> PC;
+		bool bQuit = false;
+		bool bStills = false;
+		FString Prefix;
+		int32 Step = 0;
+		int32 WaitFrames = 2;
+		int32 PassCount = 0;
+		int32 FailCount = 0;
+		double ClubFrameSumMs = 0.0;
+		int64 ClubDrawSum = 0;
+		int32 ClubSamples = 0;
+		double StdFrameSumMs = 0.0;
+		int64 StdDrawSum = 0;
+		int32 StdSamples = 0;
+
+		void Check(bool bCond, const TCHAR* Msg)
+		{
+			if (bCond)
+			{
+				++PassCount;
+				UE_LOG(LogSnorkeler, Log, TEXT("[CourtSmoke] PASS: %s"), Msg);
+			}
+			else
+			{
+				++FailCount;
+				UE_LOG(LogSnorkeler, Error, TEXT("[CourtSmoke] FAIL: %s"), Msg);
+			}
+		}
+
+		void Shot(const FString& Name)
+		{
+			if (!bStills) { return; }
+			const FString Dir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots/WindowsEditor/CourtSizes"));
+			IFileManager::Get().MakeDirectory(*Dir, true);
+			const FString Path = FPaths::Combine(Dir, Prefix + Name + TEXT(".png"));
+			FScreenshotRequest::RequestScreenshot(Path, true, false);
+		}
+	};
+
+	TSharedRef<FCourtSmokeState> S = MakeShared<FCourtSmokeState>();
+	S->PC = this;
+	S->bQuit = bQuit;
+	S->bStills = bStills;
+	S->Prefix = Prefix;
+
+	auto CountGoals = [](UWorld* World, bool bClubTag, int32& OutActive, int32& OutInactive)
+	{
+		OutActive = 0;
+		OutInactive = 0;
+		for (TActorIterator<AUwhGoalActor> It(World); It; ++It)
+		{
+			AUwhGoalActor* G = *It;
+			if (!IsValid(G)) { continue; }
+			if (G->Tags.Contains(FName(TEXT("RuntimeClubCourt"))) != bClubTag) { continue; }
+			const bool bOn = G->IsActorTickEnabled() && G->GetActorEnableCollision()
+				&& G->Trigger && G->Trigger->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
+			if (bOn) { ++OutActive; } else { ++OutInactive; }
+		}
+	};
+
+	auto FindPuck = [](UWorld* World) -> APuckActor*
+	{
+		for (TActorIterator<APuckActor> It(World); It; ++It)
+		{
+			if (IsValid(*It)) { return *It; }
+		}
+		return nullptr;
+	};
+
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([S, CountGoals, FindPuck](float DeltaTime) -> bool
+	{
+		ASnorkelerPlayerController* PC = S->PC.Get();
+		UWorld* World = PC ? PC->GetWorld() : nullptr;
+		ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		if (!PC || !World || !GM)
+		{
+			return false;
+		}
+		if (S->WaitFrames > 0)
+		{
+			--S->WaitFrames;
+			return true;
+		}
+
+		// Step 0: Start clean on Standard, open GAME SETTINGS through real menu, press COURT -> CLUB.
+		if (S->Step == 0)
+		{
+			GM->SetCourtSize(EUwhCourtSize::Standard, /*bSaveChoice=*/false, /*bForceImmediate=*/true);
+			PC->OpenMenu();
+			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
+			S->Check(PC->GetMenuState().Page == ESnorkelerMenuPage::Settings, TEXT("opened GAME SETTINGS page"));
+
+			// Find and press real COURT menu item
+			bool bFoundCourt = false;
+			for (const FSnorkelerMenuItem& Item : PC->GetMenuState().Items)
+			{
+				if (Item.Action == SnorkelerMenuAction_Court)
+				{
+					bFoundCourt = true;
+					S->Check(Item.HalfSize.Y * 2.0 >= 43.0, TEXT("COURT row touch target >= 44 pt"));
+					break;
+				}
+			}
+			S->Check(bFoundCourt, TEXT("COURT item present on GAME SETTINGS"));
+			PC->ChooseMenuItem(SnorkelerMenuAction_Court);
+			S->Check(GM->GetPendingCourtSize() == EUwhCourtSize::Club, TEXT("COURT menu press selected CLUB"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 1: Capture settings page showing CLUB (21x12 m).
+		if (S->Step == 1)
+		{
+			S->Shot(TEXT("settings_club"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 2: Close menu, start 3v3 match on CLUB.
+		if (S->Step == 2)
+		{
+			PC->CloseMenu();
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			GM->OnBuzzer();
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 3: Verify CLUB geometry, actor visibility/collision/triggers, and position overhead camera.
+		if (S->Step == 3)
+		{
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Club, TEXT("active court is CLUB after start"));
+			const FBox Arena = GM->GetArena();
+			S->Check(FMath::IsNearlyEqual(Arena.Min.X, 1414.0, 0.5) && FMath::IsNearlyEqual(Arena.Max.X, 3586.0, 0.5),
+				TEXT("club arena X is 1414..3586"));
+			S->Check(FMath::IsNearlyEqual(Arena.Min.Y, 650.0, 0.5) && FMath::IsNearlyEqual(Arena.Max.Y, 1850.0, 0.5),
+				TEXT("club arena Y is 650..1850"));
+			S->Check(FMath::IsNearlyEqual(GM->WestGoalX, 1450.f, 0.5f) && FMath::IsNearlyEqual(GM->EastGoalX, 3550.f, 0.5f),
+				TEXT("club goal lines at 1450 / 3550"));
+
+			int32 ShipOn = 0, ShipOff = 0, ClubOn = 0, ClubOff = 0;
+			CountGoals(World, false, ShipOn, ShipOff);
+			CountGoals(World, true, ClubOn, ClubOff);
+			S->Check(ShipOn == 0 && ShipOff == 2, TEXT("shipped goal triggers disabled on CLUB"));
+			S->Check(ClubOn == 2 && ClubOff == 0, TEXT("club goal triggers active on CLUB"));
+
+			// Sub boxes check on Club: White 1950..2450, Black 2550..3050, Y 1860..2160
+			const FBox WSub = GM->GetSubBox(EUwhTeam::White);
+			const FBox BSub = GM->GetSubBox(EUwhTeam::Black);
+			S->Check(FMath::IsNearlyEqual(WSub.Min.X, 1950.0, 1.0) && FMath::IsNearlyEqual(WSub.Max.X, 2450.0, 1.0)
+				&& FMath::IsNearlyEqual(WSub.Min.Y, 1860.0, 1.0), TEXT("club White sub box at X 1950..2450, Y 1860..2160"));
+			S->Check(FMath::IsNearlyEqual(BSub.Min.X, 2550.0, 1.0) && FMath::IsNearlyEqual(BSub.Max.X, 3050.0, 1.0),
+				TEXT("club Black sub box at X 2550..3050"));
+
+			// Spawn/activate CoachCamera in Free mode for overhead Club top view
+			PC->SetCoachCamera(ECoachCameraMode::Free);
+			if (ACoachCameraPawn* Cam = PC->GetCoachCamera())
+			{
+				Cam->SetFreePose(FVector(2500.0, 1250.0, 2100.0), FRotator(-89.9f, -90.f, 0.f));
+			}
+			S->WaitFrames = 8;
+			++S->Step;
+			return true;
+		}
+
+		// Step 4: Sample Club perf at overhead pose, then capture Club top view.
+		if (S->Step == 4)
+		{
+			S->ClubFrameSumMs += static_cast<double>(DeltaTime) * 1000.0;
+			S->ClubDrawSum += GNumDrawCallsRHI[0];
+			++S->ClubSamples;
+			if (S->ClubSamples < 20) { return true; }
+
+			S->Shot(TEXT("club_top"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 5: Move CoachCamera underwater toward Club East goal.
+		if (S->Step == 5)
+		{
+			if (ACoachCameraPawn* Cam = PC->GetCoachCamera())
+			{
+				Cam->SetFreePose(FVector(3080.0, 1250.0, -235.0), FRotator(-8.f, 0.f, 0.f));
+			}
+			S->WaitFrames = 4;
+			++S->Step;
+			return true;
+		}
+
+		// Step 6: Capture underwater Club goal still.
+		if (S->Step == 6)
+		{
+			S->Shot(TEXT("club_goal"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 7: Return to human camera, test old Standard goal does NOT score.
+		if (S->Step == 7)
+		{
+			PC->SetCoachCamera(ECoachCameraMode::Off);
+			APuckActor* Puck = FindPuck(World);
+			S->Check(Puck != nullptr, TEXT("puck exists on CLUB"));
+			if (Puck)
+			{
+				// Place puck inside OLD Standard East trough (3767.25) -> must NOT score
+				Puck->ResetTo(FVector(3767.25, 1250.0, -295.0));
+			}
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 8: Confirm old goal did not score, now place puck inside CLUB East trough (3567.25).
+		if (S->Step == 8)
+		{
+			S->Check(GM->ScoreWhite == 0 && GM->ScoreBlack == 0, TEXT("old standard goal did NOT score while CLUB active"));
+			if (APuckActor* Puck = FindPuck(World))
+			{
+				Puck->ResetTo(FVector(3567.25, 1250.0, -295.0));
+			}
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 9: Confirm White scored on Club East goal, restart, verify restart spots, score Club West goal.
+		if (S->Step == 9)
+		{
+			S->Check(GM->ScoreWhite == 1, TEXT("scored at CLUB East goal (ScoreWhite == 1)"));
+			GM->ResetAfterGoal();
+			GM->OnBuzzer();
+			if (ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn()))
+			{
+				const FVector Loc = Human->GetActorLocation();
+				S->Check(Loc.X >= 1414.0 && Loc.X <= 1700.0 && Loc.Y >= 650.0 && Loc.Y <= 1850.0,
+					TEXT("human restarted on CLUB West wall"));
+			}
+			if (APuckActor* Puck = FindPuck(World))
+			{
+				Puck->ResetTo(FVector(1432.75, 1250.0, -295.0));
+			}
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 10: Confirm Black scored on Club West goal, restart, test Club substitution box.
+		if (S->Step == 10)
+		{
+			S->Check(GM->ScoreBlack == 1, TEXT("scored at CLUB West goal (ScoreBlack == 1)"));
+			GM->ResetAfterGoal();
+			GM->OnBuzzer();
+
+			// Move human into White's Club sub box -> substitution triggers
+			if (ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn()))
+			{
+				const FBox WSub = GM->GetSubBox(EUwhTeam::White);
+				const FVector C = WSub.GetCenter();
+				Human->SetActorLocation(FVector(C.X, C.Y, -65.0));
+			}
+			S->WaitFrames = 4;
+			++S->Step;
+			return true;
+		}
+
+		// Step 11: Verify substitution occurred on Club, then toggle COURT -> STANDARD mid-game (must defer!).
+		if (S->Step == 11)
+		{
+			S->Check(GM->GetHumanBenchState() != EUwhBenchState::None, TEXT("substitution triggered in CLUB sub box"));
+
+			PC->OpenMenu();
+			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
+			PC->ChooseMenuItem(SnorkelerMenuAction_Court);
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Club, TEXT("mid-game COURT change did NOT move walls during live match"));
+			S->Check(GM->GetPendingCourtSize() == EUwhCourtSize::Standard && GM->HasPendingCourtSizeChange(),
+				TEXT("mid-game COURT change queued STANDARD for next game"));
+			PC->CloseMenu();
+
+			// Now start next game -> switches to STANDARD!
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			GM->OnBuzzer();
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 12: Verify STANDARD restored (geometry, triggers, collision), position overhead camera.
+		if (S->Step == 12)
+		{
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Standard, TEXT("next game switched active court back to STANDARD"));
+			const FBox Arena = GM->GetArena();
+			S->Check(FMath::IsNearlyEqual(Arena.Min.X, 1214.0, 0.5) && FMath::IsNearlyEqual(Arena.Max.X, 3786.0, 0.5),
+				TEXT("standard arena X restored to 1214..3786"));
+			S->Check(FMath::IsNearlyEqual(Arena.Min.Y, 500.0, 0.5) && FMath::IsNearlyEqual(Arena.Max.Y, 2000.0, 0.5),
+				TEXT("standard arena Y restored to 500..2000"));
+
+			int32 ShipOn = 0, ShipOff = 0, ClubOn = 0, ClubOff = 0;
+			CountGoals(World, false, ShipOn, ShipOff);
+			CountGoals(World, true, ClubOn, ClubOff);
+			S->Check(ShipOn == 2 && ShipOff == 0, TEXT("shipped goal triggers restored on STANDARD"));
+			S->Check(ClubOn == 0 && ClubOff == 2, TEXT("club goal triggers disabled on STANDARD"));
+
+			PC->SetCoachCamera(ECoachCameraMode::Free);
+			if (ACoachCameraPawn* Cam = PC->GetCoachCamera())
+			{
+				Cam->SetFreePose(FVector(2500.0, 1250.0, 2100.0), FRotator(-89.9f, -90.f, 0.f));
+			}
+			S->WaitFrames = 8;
+			++S->Step;
+			return true;
+		}
+
+		// Step 13: Sample Standard perf at identical overhead pose, then capture Standard top view.
+		if (S->Step == 13)
+		{
+			S->StdFrameSumMs += static_cast<double>(DeltaTime) * 1000.0;
+			S->StdDrawSum += GNumDrawCallsRHI[0];
+			++S->StdSamples;
+			if (S->StdSamples < 20) { return true; }
+
+			S->Shot(TEXT("standard_top"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 14: Score at Standard East goal.
+		if (S->Step == 14)
+		{
+			PC->SetCoachCamera(ECoachCameraMode::Off);
+			if (APuckActor* Puck = FindPuck(World))
+			{
+				Puck->ResetTo(FVector(3767.25, 1250.0, -295.0));
+			}
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 15: Confirm Standard goal scored, log perf comparison, clean up and quit.
+		S->Check(GM->ScoreWhite == 1, TEXT("scored at STANDARD East goal after switching back"));
+		const double ClubMs = S->ClubSamples > 0 ? (S->ClubFrameSumMs / S->ClubSamples) : 0.0;
+		const double ClubDC = S->ClubSamples > 0 ? (static_cast<double>(S->ClubDrawSum) / S->ClubSamples) : 0.0;
+		const double StdMs  = S->StdSamples > 0 ? (S->StdFrameSumMs / S->StdSamples) : 0.0;
+		const double StdDC  = S->StdSamples > 0 ? (static_cast<double>(S->StdDrawSum) / S->StdSamples) : 0.0;
+		UE_LOG(LogSnorkeler, Log, TEXT("[CourtSmoke] PERF: standard(frame_ms=%.2f draw_calls=%.1f) club(frame_ms=%.2f draw_calls=%.1f)"),
+			StdMs, StdDC, ClubMs, ClubDC);
+		UE_LOG(LogSnorkeler, Log, TEXT("[CourtSmoke] SUMMARY: pass=%d fail=%d"), S->PassCount, S->FailCount);
+
+		GM->SetCourtSize(EUwhCourtSize::Standard, /*bSaveChoice=*/true, /*bForceImmediate=*/true);
+		if (S->bQuit)
+		{
+			FPlatformMisc::RequestExit(false);
+		}
+		return false;
+	}), 0.f);
+}
+
 void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 {
 #if UE_BUILD_SHIPPING
@@ -4277,7 +4653,8 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 
 			// By-name 5 cm world comparison (#8)!
 			const EUwhTeam AtkTeam = S->bExpectedBlack ? EUwhTeam::Black : EUwhTeam::White;
-			const FBox Court(FVector(1250.0, 500.0, -300.0), FVector(3750.0, 2000.0, -10.0));
+			const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			const FBox Court = GM ? GM->GetCourtBox() : FBox(FVector(1250.0, 500.0, -300.0), FVector(3750.0, 2000.0, -10.0));
 			const FUwhPlayFrame Frame = FUwhPlayFrame::For(AtkTeam, Court);
 
 			double MaxSwimmerErrCm = 0.0;
@@ -4884,6 +5261,28 @@ void ASnorkelerPlayerController::Venue(const FString& VenueName)
 	else
 	{
 		ASnorkelerVenue::SaveVenueChoice(Parsed);
+	}
+	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::Court(const FString& SizeName)
+{
+	EUwhCourtSize Parsed = EUwhCourtSize::Standard;
+	if (!UwhCourtSizeFromString(SizeName, Parsed))
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("Court: unknown '%s' - use standard or club"), *SizeName);
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			GM->SetCourtSize(Parsed, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
+		}
+		else
+		{
+			ASnorkelerGameMode::SaveCourtSizeChoice(Parsed);
+		}
 	}
 	if (MenuState.bOpen) { UpdateMenuState(); }
 }
@@ -5803,17 +6202,33 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	}
 	CursorY += FormationH + Gap;
 
-	// --- SIGNAL (docs/signals.md): what starts and stops play under water - the electronic underwater
-	// buzzer, or the deck referee striking the half-submerged pipe. There are only two, so the row is a
-	// toggle rather than a page: pressing it switches, saves, and the deck referee re-dresses at once.
+	// --- COURT (25x15 m standard / 21x12 m club) and SIGNAL (buzzer / pipe) side by side on the 44 pt row.
+	const float PairW = (AreaWidth - Gap) * 0.5f;
+	const ASnorkelerGameMode* GMForCourt = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const EUwhCourtSize CourtChosen = GMForCourt ? GMForCourt->GetPendingCourtSize() : ASnorkelerGameMode::LoadSavedCourtSize();
+	const bool bCourtPendingNextGame = GMForCourt && GMForCourt->HasPendingCourtSizeChange();
+	const FString BaseCourtLabel = SnkText(CourtChosen == EUwhCourtSize::Club ? ESnorkelerText::CourtClub : ESnorkelerText::CourtStandard);
+
+	FSnorkelerMenuItem CourtRow;
+	CourtRow.Style = ESnorkelerMenuItemStyle::Row;
+	CourtRow.Label = SnkText(ESnorkelerText::SettingsCourt);
+	CourtRow.Detail = bCourtPendingNextGame
+		? USnorkelerLocalization::Format(ESnorkelerText::CourtNextGame, { BaseCourtLabel })
+		: BaseCourtLabel;
+	CourtRow.Action = SnorkelerMenuAction_Court;
+	CourtRow.bCurrent = (CourtChosen == EUwhCourtSize::Club);
+	CourtRow.HalfSize = FVector2D(PairW * 0.5f, SignalH * 0.5f);
+	CourtRow.Centre = FVector2D(AreaLeft + PairW * 0.5f, CursorY + SignalH * 0.5f);
+	MenuState.Items.Add(CourtRow);
+
 	const EUwhSignalMode SignalNow = USnorkelerSettings::GetSignalMode();
 	FSnorkelerMenuItem SignalRow;
 	SignalRow.Style = ESnorkelerMenuItemStyle::Row;
 	SignalRow.Label = SnkText(ESnorkelerText::SettingsSignal);
 	SignalRow.Detail = USnorkelerSettings::GetSignalModeLabel(SignalNow);
 	SignalRow.Action = SnorkelerMenuAction_Signal;
-	SignalRow.HalfSize = FVector2D(AreaWidth * 0.5f, SignalH * 0.5f);
-	SignalRow.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + SignalH * 0.5f);
+	SignalRow.HalfSize = FVector2D(PairW * 0.5f, SignalH * 0.5f);
+	SignalRow.Centre = FVector2D(AreaLeft + PairW + Gap + PairW * 0.5f, CursorY + SignalH * 0.5f);
 	MenuState.Items.Add(SignalRow);
 	CursorY += SignalH + Gap;
 
@@ -6800,6 +7215,20 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		FPlatformProcess::LaunchURL(*Url, nullptr, nullptr);
 		return;
 	}
+	if (Action == SnorkelerMenuAction_Court)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				const EUwhCourtSize Next = (GM->GetPendingCourtSize() == EUwhCourtSize::Standard)
+					? EUwhCourtSize::Club : EUwhCourtSize::Standard;
+				GM->SetCourtSize(Next, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
+			}
+		}
+		UpdateMenuState();
+		return;
+	}
 	if (Action == SnorkelerMenuAction_Signal)
 	{
 		// Two modes, so the row toggles. Saved at once, like the venue; the deck referee's station
@@ -6929,6 +7358,10 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 		else if (Number == 8)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_OpenGraphics);
+		}
+		else if (Number == 9)
+		{
+			ChooseMenuItem(SnorkelerMenuAction_Court);
 		}
 		else if (Number >= 1 && Number <= static_cast<int32>(EUwhVenue::Count))
 		{

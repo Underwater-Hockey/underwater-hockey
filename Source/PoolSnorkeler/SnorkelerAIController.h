@@ -532,6 +532,9 @@ public:
 	    where they are strong. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH|AI|Strategy") float OffensiveCornerAvoid = 0.5f;
 
+	/** Refresh CourtMinX/MaxX/MinY/MaxY and West/EastGoalX/GoalY from ASnorkelerGameMode's active court. */
+	void SyncCourtBoundsFromGameMode();
+
 protected:
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;

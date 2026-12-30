@@ -15,6 +15,43 @@ enum class EUwhTeam : uint8
 	Black	UMETA(DisplayName = "Black"),
 };
 
+/** CMAS playing-area size in the 50 m pool (docs/sim_harness.md, UwhCourtGeometry.h). */
+UENUM(BlueprintType)
+enum class EUwhCourtSize : uint8
+{
+	/** 25 x 15 m (CMAS championship maximum, shipped level court). */
+	Standard	UMETA(DisplayName = "Standard (25x15 m)"),
+	/** 21 x 12 m (CMAS club court, same centre, 3 m goals and fixed CMAS arcs/spots). */
+	Club		UMETA(DisplayName = "Club (21x12 m)"),
+	Count		UMETA(Hidden),
+};
+
+FORCEINLINE const TCHAR* UwhCourtSizeToken(EUwhCourtSize Size)
+{
+	return (Size == EUwhCourtSize::Club) ? TEXT("club") : TEXT("standard");
+}
+
+FORCEINLINE bool UwhCourtSizeFromString(const FString& In, EUwhCourtSize& Out)
+{
+	const FString S = In.TrimStartAndEnd();
+	if (S.IsEmpty() || S.Equals(TEXT("standard"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("std"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("25x15"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("25x15m"), ESearchCase::IgnoreCase))
+	{
+		Out = EUwhCourtSize::Standard;
+		return true;
+	}
+	if (S.Equals(TEXT("club"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("21x12"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("21x12m"), ESearchCase::IgnoreCase))
+	{
+		Out = EUwhCourtSize::Club;
+		return true;
+	}
+	return false;
+}
+
 /** Where a swimmer stands in the substitution system (docs/substitutions.md). Only Active swimmers are
     in the match: on a roster, able to touch the puck, sent back to a wall at a restart. */
 UENUM(BlueprintType)

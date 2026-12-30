@@ -430,6 +430,18 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	// ---- 1. a clean sheet: no automatic line-up, no bots ------------------------
 	// bSpawnOpponent off first, or ResetMatch below would put the default line-up straight back.
 	GM->bSpawnOpponent = false;
+
+	// ---- 1b. court size ("standard" 25x15 m default, or "club" 21x12 m) ---------
+	{
+		const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"), TEXT("standard"));
+		EUwhCourtSize WantedCourt = EUwhCourtSize::Standard;
+		if (!UwhCourtSizeFromString(CourtToken, WantedCourt))
+		{
+			OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a court size (standard | club)"), *CourtToken);
+			return false;
+		}
+		GM->ApplyCourtSize(WantedCourt);
+	}
 	GM->RemoveAllBots();
 
 	// ---- 2. formations -----------------------------------------------------------
@@ -1622,6 +1634,7 @@ void USimHarnessSubsystem::FinishRun(UWorld* World, double SimSeconds)
 		Writer->WriteValue(TEXT("mode"), FString(TEXT("sim")));
 		Writer->WriteValue(TEXT("setup"), FString(TEXT("sim")));
 		Writer->WriteValue(TEXT("venue"), FString(TEXT("outdoor")));
+		Writer->WriteValue(TEXT("court"), FString(UwhCourtSizeToken(GM ? GM->GetCourtSize() : EUwhCourtSize::Standard)));
 		Writer->WriteValue(TEXT("name"), RunName);
 		Writer->WriteRawJSONValue(TEXT("spec"), RunSpec.IsValid() ? SimHarnessToString(RunSpec.ToSharedRef()) : FString(TEXT("{}")));
 

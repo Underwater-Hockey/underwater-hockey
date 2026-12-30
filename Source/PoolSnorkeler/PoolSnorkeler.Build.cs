@@ -45,6 +45,6 @@ public class PoolSnorkeler : ModuleRules
 			"MeshConversion"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] { "RHI" });
 	}
 }
