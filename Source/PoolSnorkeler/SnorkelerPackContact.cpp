@@ -1661,21 +1661,6 @@ void FSnorkelerPackContact::ApplyVisualSeparation(
 		}
 	}
 
-	// Scale targets by the current smoothed WorldStatic guard before smoothing so State never winds up
-	// against a kerb while velocity and acceleration caps still bound every drawn channel.
-	TargetTorsoShiftWorld *= static_cast<double>(State.WorldGuardTorsoScale);
-	TargetTorsoPitchDeg   *= State.WorldGuardTorsoScale;
-	TargetTorsoYawDeg     *= State.WorldGuardTorsoScale;
-	TargetUprightFixDeg   *= State.WorldGuardTorsoScale;
-	TargetFreeRotVec      *= static_cast<double>(State.WorldGuardFreeArmScale);
-	TargetFreeElbow       *= State.WorldGuardFreeArmScale;
-	for (int32 Side = 0; Side < 2; ++Side)
-	{
-		TargetLegRotVec[Side] *= static_cast<double>(State.WorldGuardLegScale[Side]);
-		TargetLegKnee[Side]   *= State.WorldGuardLegScale[Side];
-		TargetLegAnkle[Side]  *= State.WorldGuardLegScale[Side];
-	}
-
 	// ---- 4. Frame-rate-independent velocity + acceleration smoothing (<= 120 deg/s, <= 100 cm/s) ----
 	float Step = 0.f, Speed = 0.f;
 	auto TrackDeg = [&](const TCHAR* Name, float StepVal, float SpeedVal)
