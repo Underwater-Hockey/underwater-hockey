@@ -58,6 +58,7 @@ public:
 	USceneComponent* GetFootGearR() const { return FootGearR; }
 	USceneComponent* GetDrawnFinL() const { return (bFinsOnVisualRoot && FinVisualRootL) ? FinVisualRootL.Get() : FootGearL.Get(); }
 	USceneComponent* GetDrawnFinR() const { return (bFinsOnVisualRoot && FinVisualRootR) ? FinVisualRootR.Get() : FootGearR.Get(); }
+	const USceneComponent* GetDrawnHeadComponent() const { return (bHeadOnVisualRoot && HeadVisualRoot) ? HeadVisualRoot.Get() : HeadGear.Get(); }
 	UFUNCTION(BlueprintPure, Category = "Snorkeler") ESwimState GetSwimState() const;
 
 	// ---- team --------------------------------------------------------------
@@ -732,6 +733,7 @@ protected:
 	bool bAmbienceMuted = false;
 	void SetFinVisualParent(bool bUseVisualRoot);
 	void SetHeadVisualParent(bool bUseVisualRoot);
+	void SetStickVisualParent(bool bUseVisualRoot);
 
 	float CurrentTilt = 0.f;
 	float CurrentTurnDrive = 0.f;
@@ -810,10 +812,13 @@ protected:
 	UPROPERTY() TObjectPtr<USceneComponent> FinVisualRootR;
 	bool bFinsOnVisualRoot = false;
 	UPROPERTY() TObjectPtr<USceneComponent> HeadVisualRoot;
+	UPROPERTY() TObjectPtr<USceneComponent> StickVisualRoot;
 	bool bHeadOnVisualRoot = false;
+	bool bStickOnVisualRoot = false;
 	float HeadVisualZeroHoldSec = 0.f;
 	FSnkPackSepState PackSepState;
 	FSnkBottomPostureState BottomPostureState;
+	FSnkDiveSurfaceState DiveSurfaceState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;

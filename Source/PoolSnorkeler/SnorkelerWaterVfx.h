@@ -21,6 +21,7 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") int32 MaxBubbles = 560;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") int32 MaxSplashRings = 48;
+	UPROPERTY(EditAnywhere, Category = "VFX|Water") int32 MaxSpoutDrops = 96;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float ExhaleIntervalMin = 0.9f;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float ExhaleIntervalMax = 1.9f;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float FinBubbleRateAtSprint = 38.0f;
@@ -30,6 +31,7 @@ public:
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "VFX|Water") TObjectPtr<UInstancedStaticMeshComponent> BubbleISM;
 	UPROPERTY(VisibleAnywhere, Category = "VFX|Water") TObjectPtr<UInstancedStaticMeshComponent> SplashISM;
+	UPROPERTY(VisibleAnywhere, Category = "VFX|Water") TObjectPtr<UInstancedStaticMeshComponent> SpoutISM;
 
 private:
 	struct FBubble
@@ -42,6 +44,15 @@ private:
 		float WobblePhase = 0.0f;
 		float WobbleFreq = 4.5f;
 		float WobbleAmp = 8.0f;
+	};
+
+	struct FSpoutDrop
+	{
+		FVector Pos = FVector::ZeroVector;
+		FVector Vel = FVector::ZeroVector;
+		float Radius = 0.45f;
+		float Age = 0.0f;
+		float MaxLife = 0.50f;
 	};
 
 	struct FSplashRing
@@ -62,10 +73,18 @@ private:
 		float ExhaleTimer = 0.6f;
 		float FinAccum = 0.0f;
 		float WakeTimer = 0.2f;
+		float SubmergedTime = 0.0f;
+		float AscentExhaleTimer = 0.0f;
+		float SpoutDelayTimer = -1.0f;
+		float SpoutActiveTimer = 0.0f;
+		float SpoutEmitAccum = 0.0f;
+		float SpoutStrength = 0.0f;
 	};
 
 	void ResolveAssets();
 	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife);
+	void SpawnAscentExhale(const ASnorkelerCharacter* Swimmer);
+	void SpawnSnorkelSpoutDrop(const ASnorkelerCharacter* Swimmer, float Strength);
 	void SpawnDiveBurst(const ASnorkelerCharacter* Swimmer);
 	void SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer);
 	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale);
@@ -76,6 +95,7 @@ private:
 	FBox WaterBounds = FBox(FVector(0.0f, 0.0f, -300.0f), FVector(5000.0f, 2500.0f, -10.0f));
 	TArray<FBubble> Bubbles;
 	TArray<FSplashRing> Rings;
+	TArray<FSpoutDrop> SpoutDrops;
 	TMap<TWeakObjectPtr<ASnorkelerCharacter>, FSwimmerTrack> Tracks;
 	float TrackPruneTimer = 0.0f;
 	float SmoothedFinScale = 1.0f;
