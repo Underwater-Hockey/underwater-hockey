@@ -4,10 +4,11 @@ Core preset table, persistence, runtime application, and console commands (part 
 
 ## Architecture
 
-- **`Source/PoolSnorkeler/UwhGraphicsPreset.h/.cpp`**: plain C++17 (no Unreal headers) holding the Desktop, iOS, and Android preset tables, `Auto` resolution, `Custom` detection, value clamping, and `GameUserSettings.ini` key/value serialization. Unit-tested without Unreal via `python3 tests/test_graphics_preset.py` (`tests/graphics_preset/test_graphics_preset.cpp`, 209 checks).
+- **`Source/PoolSnorkeler/UwhGraphicsPreset.h/.cpp`**: plain C++17 (no Unreal headers) holding the Desktop, iOS, and Android preset tables, `Auto` resolution, `Custom` detection, value clamping, and `GameUserSettings.ini` key/value serialization. Unit-tested without Unreal via `python3 tests/test_graphics_preset.py` (`tests/graphics_preset/test_graphics_preset.cpp`, 209 checks, plus a check that iOS/Android `DeviceProfiles.ini` startup `r.MobileContentScaleFactor` lines agree with the table).
 - **`Source/PoolSnorkeler/SnorkelerGraphicsSettings.h/.cpp`**: `USnorkelerGraphicsSettings` (`UBlueprintFunctionLibrary`) reading/writing `GGameUserSettingsIni` section `/Script/PoolSnorkeler.SnorkelerGraphicsSettings`, registering `snorkeler.DefaultQuality`, applying console variables, scaling pawn LOD/skinning, toggling the sun's caustic light function, and hiding/restoring minimal scenery.
 - **PC display settings**: window mode, resolution, and VSync remain owned by `UGameUserSettings` (one owner per value).
-- **Headless / sim-harness guard**: `USnorkelerGraphicsSettings::ShouldApplyGraphics()` returns `false` on dedicated servers, under `-nullrhi` (`!FApp::CanEverRender()`), and whenever `-SimSpec=` is on the command line. Nothing is applied in headless sims.
+- **Headless / sim-harness guard**: `USnorkelerGraphicsSettings::ShouldApplyGraphics()` (cached once per process) returns `false` on dedicated servers, under `-nullrhi` (`!FApp::CanEverRender()`), and whenever `-SimSpec=` is on the command line. Nothing is applied in headless sims.
+- **Pre-write CVar snapshot & PIE cleanup**: Before our first write to any CVar, we capture its value and `SetBy` priority. Returning to PC `Auto` or ending Play In Editor (`FWorldDelegates::OnWorldCleanup` for `EWorldType::PIE`) restores every CVar still owned by `ECVF_SetByGameOverride` via `ClearFlags(ECVF_SetByMask)` + `Set(SavedValue, SavedSetBy)` — Shipping-safe (does not rely on `IConsoleVariable::Unset()` / CVar history, and re-runs `sg.*` scalability callbacks) — and resets detail/scenery/sun state so the editor viewport and Scalability menu keep working after PIE ends.
 
 ## Console variable SetBy priority (UE 5.8)
 
@@ -33,8 +34,7 @@ From `Engine/Source/Runtime/Core/Public/HAL/IConsoleManager.h` (`EConsoleVariabl
 Using `ECVF_SetByGameSetting` (`0x03`) would silently fail against any device profile (`0x07`) or `[SystemSettings]` (`0x05`) line. `USnorkelerGraphicsSettings` therefore applies every CVar with **`ECVF_SetByGameOverride` (`0x09`)**.
 
 **Verified in UE 5.8 (`-game -RenderOffScreen -dpcvars="sg.ShadowQuality=2,r.ScreenPercentage=88"`):**
-- Startup (`Auto` → `Ultra`) overrode `-dpcvars` (`DeviceProfile`): `sg.ShadowQuality=3(GameOverride)`, `r.ScreenPercentage=100(GameOverride)`.
-- `Graphics low` overrode both: `sg.ShadowQuality=0(GameOverride)`, `r.ScreenPercentage=67(GameOverride)`.
+- `Graphics low` overrode `-dpcvars` (`DeviceProfile`): `sg.ShadowQuality=0(GameOverride)`, `r.ScreenPercentage=67(GameOverride)`.
 - Entering `sg.ShadowQuality 3` in the console set `sg.ShadowQuality=3(Console)`, and a subsequent `Graphics low` preserved `sg.ShadowQuality=3(Console)` while still updating the other CVars (`GameOverride`).
 
 ## Preset table
@@ -59,7 +59,8 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 
 ## Default behaviour & differences vs. previous device profiles
 
-- **PC (no saved setting, `snorkeler.DefaultQuality=-1`)**: `Auto` resolves to **`Ultra`** (`r.ScreenPercentage=100`, `t.MaxFPS=0`, `sg.*=3`, `r.VolumetricFog=1`, caustics on, scenery full) — matching `main` before this change. `PawnDetailMultiplier` increases from `1.0x` to `1.5x` (slightly longer full-detail distance for distant pawns, no visual downgrade).
+- **PC (no saved setting, `snorkeler.DefaultQuality=-1`)**: **`Auto` is a passthrough** — it leaves all console variables (including `sg.ResolutionQuality=0` / `r.ScreenPercentage=0` so Unreal's `FStaticResolutionFractionHeuristic` picks scale from window size, plus any `sg.*` already in `GameUserSettings.ini`), the sun light function, and the `1.0x` pawn detail multiplier untouched, matching `main` identically at every resolution (verified at `1280×720` and `3840×2160`). Switching to a preset (e.g. `Graphics low`) and then back to `Graphics auto` restores every previously snapshotted CVar (value and original `SetBy`), the sun light function, `1.0x` detail distance, and full scenery.
+- **Phone startup scale (no live resize on first launch, #28)**: Each active phone device profile keeps a startup `+CVars=r.MobileContentScaleFactor=...` matching its `snorkeler.DefaultQuality` preset (`IOS`: `1.5`, `Android`: `1.5`, `Android_Low`: `1.0`), enforced by `tests/test_graphics_preset.py`.
 - **Android (`[Android DeviceProfile]`: `snorkeler.DefaultQuality=1`, Medium)**: every CVar matches the previous `[Android DeviceProfile]` (`r.MobileContentScaleFactor=1.5`, `t.MaxFPS=60`, `sg.ShadowQuality=1`, `sg.AntiAliasingQuality=1`, `sg.PostProcessQuality=1`, etc.). Only `PawnDetailMultiplier` changes (`1.0x` → `0.75x`, per table).
 - **Android Low (`[Android_Low DeviceProfile]`: `snorkeler.DefaultQuality=0`, Low)**: `r.MobileContentScaleFactor=1.0`, `t.MaxFPS=30`, `sg.ShadowQuality=0`, `sg.PostProcessQuality=1` match the previous profile; per the table, `sg.AntiAliasingQuality` drops `1` → `0`, `PawnDetailMultiplier` drops `1.0x` → `0.5x`, and `Scenery` switches `Full` → `Minimal`.
 - **iOS (`[IOS DeviceProfile]`: `snorkeler.DefaultQuality=1`, Medium)**: every `sg.*` group matches the previous `[IOS DeviceProfile]`; per the table, `r.MobileContentScaleFactor` changes `2.0` → `1.5` (`2.0` is now `High`), `t.MaxFPS` is set to `60`, and `PawnDetailMultiplier` changes `1.0x` → `0.75x`.
@@ -67,29 +68,4 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 
 ## What applies now vs. what waits for #26
 
-- **Applied now**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `PawnDetailMultiplier` (scales `ASnorkelerCharacter::UpdateDetailLod` distances and `UpdateSkinnedBody` Tier 1/2 Hz caps — visual-only), and `Scenery` (`Minimal` hides venue deck kit, outdoor trees/fence/changing block, indoor spectator stand and banners, beach palms/canopies, painted deck markings, and the two table officials, while keeping structural indoor hall walls/floor/roof, beach sand/sea, and the scoreboard table visible; restores every hidden component and its collision/tick state identically even across venue changes).
-- **Stored and reported, no-op until #26**: **`Water`** (`simple`/`full`) and **`LightShaftSamples`** (`0`/`8`/`16`) are persisted in `GameUserSettings.ini` and logged by `Graphics`, but do not alter `M_Water` or `PP_Underwater` until #26 introduces `MPC_Quality`.
-
-## Persistence & console commands
-
-- Ini section: `[/Script/PoolSnorkeler.SnorkelerGraphicsSettings]` in `GameUserSettings.ini`.
-- Keys: `Preset` (`auto`, `low`, `medium`, `high`, `ultra`, `custom`) plus only those toggle keys that differ from the active base preset. Unknown or malformed keys are ignored safely; `PostProcessQuality < 1` clamps to `1`.
-- Console commands (`ASnorkelerPlayerController`):
-  - `Graphics` — log current preset, resolved settings, and active CVar values with their `SetBy` owners.
-  - `Graphics low|medium|high|ultra|auto` — switch preset live and save.
-  - `GraphicsScale <value>` — override render scale (`0.75` or `75` on PC; `1.5` or `0` native on phones), mark `custom` if differing from preset, save, and apply live.
-  - `GraphicsFps <fps>` — override frame cap (`0` = display rate, `30`, `60`, ...), mark `custom` if differing from preset, save, and apply live.
-
-## PC verification measurements (not real-phone numbers)
-
-60 s rendered offscreen 6v6 (`-game -RenderOffScreen -unattended -nosplash -nosound`, same fixed camera across all presets, `stat dumpframe -ms=0` at `t = 30 s`):
-
-| Renderer (PC) | Preset | Frame cap | Wall median (ms) | Wall mean (ms) | RHI draws | RenderViewFamily (ms) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop (`1280×720`) | Low | 30 | `33.271` | `33.568` | `732` | `1.507` |
-| Desktop (`1280×720`) | Medium | 60 | `16.646` | `16.804` | `870` | `2.508` |
-| Desktop (`1280×720`) | High | 60 | `16.662` | `16.878` | `897` | `2.305` |
-| Desktop (`1280×720`) | Ultra | 0 (uncapped) | `4.970` | `5.342` | `913` | `2.448` |
-| ES3.1 (`1748×804`, PC preview) | Low | 30 | `33.304` | `33.640` | `624` | `1.342` |
-| ES3.1 (`1748×804`, PC preview) | Medium | 60 | `16.612` | `16.850` | `679` | `2.604` |
-| ES3.1 (`1748×804`, PC preview) | High | 60 | `16.623` | `16.808` | `762` | `1.927` |
+- **Applied now**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `P

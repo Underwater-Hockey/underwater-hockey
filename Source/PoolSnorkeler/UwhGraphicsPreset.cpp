@@ -132,6 +132,23 @@ namespace UwhGraphics
 		Scenery.reset();
 	}
 
+	bool SavedState::HasAnyOverride() const
+	{
+		return RenderScale.has_value()
+			|| FrameCap.has_value()
+			|| ShadowQuality.has_value()
+			|| GlobalIlluminationQuality.has_value()
+			|| ReflectionQuality.has_value()
+			|| PostProcessQuality.has_value()
+			|| AntiAliasingQuality.has_value()
+			|| VolumetricFog.has_value()
+			|| Water.has_value()
+			|| LightShaftSamples.has_value()
+			|| CausticLightFunction.has_value()
+			|| PawnDetailMultiplier.has_value()
+			|| Scenery.has_value();
+	}
+
 	bool IsPresetOffered(Platform Plat, Preset P)
 	{
 		switch (P)

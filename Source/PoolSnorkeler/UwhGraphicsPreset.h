@@ -113,6 +113,7 @@ namespace UwhGraphics
 		std::optional<SceneryQuality> Scenery;
 
 		void ClearOverrides();
+		bool HasAnyOverride() const;
 	};
 
 	/** True when the preset is offered on Plat (Ultra is PC-only). */

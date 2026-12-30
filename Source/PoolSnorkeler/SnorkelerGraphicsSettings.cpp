@@ -40,11 +40,16 @@ namespace
 	float GSnkActivePawnDetailMultiplier = 1.0f;
 	bool GSnkActiveSceneryMinimal = false;
 
-	struct FSnkHiddenCompRecord
+	struct FSnkSavedCVar
 	{
-		TWeakObjectPtr<UPrimitiveComponent> Component;
-		ECollisionEnabled::Type PrevCollision = ECollisionEnabled::NoCollision;
+		FString Value;
+		EConsoleVariableFlags SetBy = ECVF_SetByConstructor;
 	};
+
+	// Captured once before our first write to each CVar so returning to PC Auto or ending PIE
+	// restores exact pre-write values and SetBy priorities without relying on CVar history / Unset().
+	TMap<FString, FSnkSavedCVar> GSnkSavedCVars;
+	FDelegateHandle GSnkWorldCleanupHandle;
 
 	struct FSnkHiddenOfficialRecord
 	{
@@ -54,7 +59,7 @@ namespace
 
 	struct FSnkWorldGraphicsState
 	{
-		TMap<TWeakObjectPtr<ASnorkelerVenue>, TArray<FSnkHiddenCompRecord>> HiddenVenueComps;
+		TMap<TWeakObjectPtr<ASnorkelerVenue>, TArray<TWeakObjectPtr<UPrimitiveComponent>>> HiddenVenueComps;
 		TArray<FSnkHiddenOfficialRecord> HiddenOfficials;
 		TWeakObjectPtr<UDirectionalLightComponent> SunLight;
 		TWeakObjectPtr<UMaterialInterface> SavedCausticMaterial;
@@ -80,10 +85,22 @@ namespace
 		return GSnkWorldGraphics.FindOrAdd(World);
 	}
 
+	void SnapshotCVarOnce(const TCHAR* Name, IConsoleVariable* Var)
+	{
+		if (!Var) { return; }
+		const FString Key(Name);
+		if (GSnkSavedCVars.Contains(Key)) { return; }
+		FSnkSavedCVar Rec;
+		Rec.Value = Var->GetString();
+		Rec.SetBy = static_cast<EConsoleVariableFlags>(Var->GetFlags() & ECVF_SetByMask);
+		GSnkSavedCVars.Add(Key, MoveTemp(Rec));
+	}
+
 	void SetCVarInt(const TCHAR* Name, int32 Value)
 	{
 		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
 		{
+			SnapshotCVarOnce(Name, Var);
 			Var->Set(Value, SnkGraphicsSetByFlags);
 		}
 	}
@@ -92,8 +109,49 @@ namespace
 	{
 		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
 		{
+			SnapshotCVarOnce(Name, Var);
 			Var->Set(Value, SnkGraphicsSetByFlags);
 		}
+	}
+
+	int32 RestoreSavedCVars()
+	{
+		if (GSnkSavedCVars.Num() == 0) { return 0; }
+
+		auto RestoreOne = [](const FString& Name, const FSnkSavedCVar& Rec) -> bool
+		{
+			IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(*Name);
+			if (!Var) { return false; }
+			const EConsoleVariableFlags CurrentSetBy =
+				static_cast<EConsoleVariableFlags>(Var->GetFlags() & ECVF_SetByMask);
+			// Never clobber a higher-priority override (e.g. Commandline or interactive Console).
+			if (CurrentSetBy != SnkGraphicsSetByFlags) { return false; }
+			// ClearFlags + Set works in all build configurations including Shipping (no Unset/history needed),
+			// and re-runs sg.* scalability group callbacks so sub-cvars are restored too.
+			Var->ClearFlags(ECVF_SetByMask);
+			Var->Set(*Rec.Value, Rec.SetBy);
+			return true;
+		};
+
+		int32 Restored = 0;
+		// Restore sg.* scalability groups first so direct CVar restores (e.g. r.ScreenPercentage, r.VolumetricFog)
+		// run after group callbacks and end with their exact pre-write values and SetBy flags.
+		for (const auto& Pair : GSnkSavedCVars)
+		{
+			if (Pair.Key.StartsWith(TEXT("sg.")))
+			{
+				if (RestoreOne(Pair.Key, Pair.Value)) { ++Restored; }
+			}
+		}
+		for (const auto& Pair : GSnkSavedCVars)
+		{
+			if (!Pair.Key.StartsWith(TEXT("sg.")))
+			{
+				if (RestoreOne(Pair.Key, Pair.Value)) { ++Restored; }
+			}
+		}
+		GSnkSavedCVars.Reset();
+		return Restored;
 	}
 
 	void LoadGraphicsOnce(UwhGraphics::Platform Plat)
@@ -220,20 +278,19 @@ namespace
 		}
 	}
 
-	void RestoreVenueRecords(TArray<FSnkHiddenCompRecord>& Records)
+	void RestoreVenueRecords(TArray<TWeakObjectPtr<UPrimitiveComponent>>& Records)
 	{
-		for (const FSnkHiddenCompRecord& Rec : Records)
+		for (const TWeakObjectPtr<UPrimitiveComponent>& CompPtr : Records)
 		{
-			if (UPrimitiveComponent* Comp = Rec.Component.Get())
+			if (UPrimitiveComponent* Comp = CompPtr.Get())
 			{
 				Comp->SetVisibility(true);
-				Comp->SetCollisionEnabled(Rec.PrevCollision);
 			}
 		}
 		Records.Reset();
 	}
 
-	void HideVenueScenery(ASnorkelerVenue* Venue, TArray<FSnkHiddenCompRecord>& OutRecords)
+	void HideVenueScenery(ASnorkelerVenue* Venue, TArray<TWeakObjectPtr<UPrimitiveComponent>>& OutRecords)
 	{
 		if (!IsValid(Venue)) { return; }
 		TInlineComponentArray<UPrimitiveComponent*> Prims;
@@ -242,15 +299,53 @@ namespace
 		{
 			if (!IsValid(Prim) || !IsMinimalHideableVenueComponent(Prim)) { continue; }
 			if (!Prim->IsVisible()) { continue; }
-			FSnkHiddenCompRecord Rec;
-			Rec.Component = Prim;
-			Rec.PrevCollision = Prim->GetCollisionEnabled();
-			OutRecords.Add(Rec);
+			OutRecords.Add(Prim);
+			// Visibility only: a graphics setting must never alter collision.
 			Prim->SetVisibility(false);
-			if (Rec.PrevCollision != ECollisionEnabled::NoCollision)
+		}
+	}
+
+	void RestoreCausticLightIfCached(UWorld* World)
+	{
+		if (!World) { return; }
+		if (FSnkWorldGraphicsState* State = GSnkWorldGraphics.Find(World))
+		{
+			if (State->bCausticMaterialCached)
 			{
-				Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				if (UDirectionalLightComponent* Sun = State->SunLight.Get())
+				{
+					if (Sun->LightFunctionMaterial != State->SavedCausticMaterial.Get())
+					{
+						Sun->SetLightFunctionMaterial(State->SavedCausticMaterial.Get());
+					}
+				}
 			}
+		}
+	}
+
+	void OnWorldCleanupRestore(UWorld* World, bool /*bSessionEnded*/, bool /*bCleanupResources*/)
+	{
+		if (!World) { return; }
+		RestoreCausticLightIfCached(World);
+		GSnkWorldGraphics.Remove(World);
+
+		if (World->WorldType == EWorldType::PIE)
+		{
+			const int32 Restored = RestoreSavedCVars();
+			GSnkActivePawnDetailMultiplier = 1.0f;
+			GSnkActiveSceneryMinimal = false;
+			GSnkGraphicsLoaded = false;
+			UE_LOG(LogSnorkeler, Log,
+				TEXT("[Graphics] PIE ended: restored %d CVar(s) and reset active detail/scenery state"),
+				Restored);
+		}
+	}
+
+	void EnsureWorldCleanupRegistered()
+	{
+		if (!GSnkWorldCleanupHandle.IsValid())
+		{
+			GSnkWorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddStatic(&OnWorldCleanupRestore);
 		}
 	}
 }
@@ -322,12 +417,34 @@ bool USnorkelerGraphicsSettings::IsSceneryMinimal()
 void USnorkelerGraphicsSettings::Apply(UWorld* World)
 {
 	if (!ShouldApplyGraphics()) { return; }
+	EnsureWorldCleanupRegistered();
 
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
 	const int32 DefaultQ = GetDefaultQualityCvar();
 	const UwhGraphics::Settings S = UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, DefaultQ);
 	const UwhGraphics::Preset Eff = UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, DefaultQ);
+
+	// On PC with no choice made (Preset=Auto, no overrides) and DefaultQuality unset (-1),
+	// leave engine/user CVars (including r.ScreenPercentage=0 auto heuristic and user sg.*),
+	// sun light function, and 1.0 detail distance untouched; if we wrote earlier, restore them.
+	if (!UwhGraphics::IsPhone(Plat)
+		&& DefaultQ < 0
+		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+		&& !GSnkGraphicsSaved.HasAnyOverride())
+	{
+		const int32 Restored = RestoreSavedCVars();
+		RestoreCausticLightIfCached(World);
+		GSnkActivePawnDetailMultiplier = 1.0f;
+		GSnkActiveSceneryMinimal = false;
+		ApplySceneryToWorld(World, false);
+		UE_LOG(LogSnorkeler, Log,
+			TEXT("[Graphics] passthrough preset=auto (plat=%d defaultQ=%d restored=%d) detail=1.00x scenery=full"),
+			static_cast<int32>(Plat),
+			DefaultQ,
+			Restored);
+		return;
+	}
 
 	if (UwhGraphics::IsPhone(Plat))
 	{
@@ -458,15 +575,15 @@ void USnorkelerGraphicsSettings::ApplySceneryToWorld(UWorld* World, bool bVenueJ
 	{
 		ASnorkelerVenue* Venue = *It;
 		if (!IsValid(Venue)) { continue; }
-		TArray<FSnkHiddenCompRecord>& Records = State.HiddenVenueComps.FindOrAdd(Venue);
+		TArray<TWeakObjectPtr<UPrimitiveComponent>>& Records = State.HiddenVenueComps.FindOrAdd(Venue);
 		if (bVenueJustReset)
 		{
 			// SetVenue just re-applied Full visibility for DeckParts/Outdoor/Indoor/Beach/OutdoorTexts,
 			// but does not re-show DeckTexts (DeckMarking_*) because they are venue-independent.
 			// Keep DeckMarking records so restoring Full brings them back after a venue switch.
-			Records.RemoveAll([](const FSnkHiddenCompRecord& Rec)
+			Records.RemoveAll([](const TWeakObjectPtr<UPrimitiveComponent>& CompPtr)
 			{
-				UPrimitiveComponent* Comp = Rec.Component.Get();
+				UPrimitiveComponent* Comp = CompPtr.Get();
 				return !IsValid(Comp) || !Comp->GetName().StartsWith(TEXT("DeckMarking"));
 			});
 		}
