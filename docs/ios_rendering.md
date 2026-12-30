@@ -404,18 +404,21 @@ builds, it just does not get the mobile saving. Manual recipe, if you see that w
 * **`AOlympicPoolActor`** builds the whole pool from **25 `UInstancedStaticMeshComponent`s** — ~25
   draw calls for floor, walls, coping, grates, deck, lane markings, ropes, blocks, flags, touchpads
   and ladders. This is already the right shape; leave it alone.
-* **Lane ropes** are the one place instancing hides a triangle problem. With the defaults
-  (`LaneCount` 10 → 9 ropes, `LaneRopeFloatDiameter` 12 cm, court gap X 1250–3750):
+* **Lane ropes** (`AOlympicPoolActor::BuildLaneRopes`, off by default via `bLaneRopes = false`) now use
+  the runtime-generated procedural ribbed disc float (`UwhLaneFloatMesh.*`: 196 tris LOD 0 with hub,
+  hollow rim ring and 10 radial vanes; 28 tris 8-sided cylinder LOD 1; engine cylinder fallback).
+  With the defaults (`LaneCount` 10 → 9 ropes, `LaneRopeFloatDiameter` 12 cm, `LaneRopeFloatLength`
+  10 cm, court gap X 1250–3750):
 
   ```
-  floats per rope  floor(5000/12) = 416, minus 209 skipped over the court  =   207
-  x 9 ropes                                                                = 1,863 float instances
-  + 18 cable segments + 18 hooks                                           = 1,899 cylinders
+  floats per rope  floor(5000/10) = 500, minus 250 skipped over the court  =   250
+  x 9 ropes                                                                = 2,250 float instances
+  + 18 cable segments + 18 hooks                                           = 2,286 instances (6 active ISMs)
   ```
 
-  At the engine cylinder's ~190 triangles that is **~361,000 triangles — more than all 16 pawns put
-  together**, in 7 draw calls. **Next cheap win:** point `AOlympicPoolActor::CylinderMesh` at
-  `SM_CylinderLow` (same soft-path-with-fallback pattern as the pawn) and it drops to ~114,000.
+  Down from **972,288 triangles** with the 512-tri engine cylinder to **459,432 triangles** at LOD 0
+  and **81,432 triangles** at LOD 1, with the exact same draw calls (and 0 draw calls / 0 triangles
+  when `bLaneRopes = false`).
   Not done here — the pool actor is out of this change's blast radius.
 * **`build_uwh_court`** makes **78 `StaticMeshActor`s** (boundary and centre lines, goal and penalty
   arcs, corner arcs, spots, two goal troughs) — 78 draw calls, all `NoCollision` cubes and cylinders
