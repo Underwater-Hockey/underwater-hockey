@@ -2324,12 +2324,20 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 			const IConsoleVariable* ShadowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
 			Check(ShadowCVar && ShadowCVar->GetInt() == State->PresetShadowNow, TEXT("gus_did_not_undo_preset_shadow"));
 
-			// Verify RERUN BENCHMARK enters Measuring state, completes, and does NOT switch away from Custom.
-			Check(TouchAction(SnorkelerMenuAction_GraphicsRerunBenchmark), TEXT("touch_rerun_benchmark"));
-			Check(PC->bGraphicsBenchmarkPending, TEXT("rerun_benchmark_measuring_state"));
-			State->Stage = 2;
-			State->StageTime = Now;
-			return true;
+			// Verify RERUN BENCHMARK enters Measuring state, completes, and does NOT switch away from Custom
+			// (skipped in PIE/editor where the row is hidden and benchmarks never run).
+			if (!USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
+			{
+				Check(TouchAction(SnorkelerMenuAction_GraphicsRerunBenchmark), TEXT("touch_rerun_benchmark"));
+				Check(PC->bGraphicsBenchmarkPending, TEXT("rerun_benchmark_measuring_state"));
+				State->Stage = 2;
+				State->StageTime = Now;
+				return true;
+			}
+			Check(TouchAction(SnorkelerMenuAction_Back), TEXT("touch_back"));
+			Check(PC->MenuState.Page == ESnorkelerMenuPage::Settings, TEXT("back_returned_to_settings"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Custom, TEXT("back_kept_custom"));
+			return Finish();
 		}
 
 		if (State->Stage == 2)
