@@ -31,6 +31,7 @@ class POOLSNORKELER_API USnorkelerGameUserSettings : public UGameUserSettings
 public:
 	USnorkelerGameUserSettings(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 	virtual void LoadSettings(bool bForceReload = false) override;
+	virtual void SaveSettings() override;
 };
 
 UCLASS()
@@ -108,7 +109,8 @@ public:
 	static FIntPoint GetScreenResolution();
 	static TArray<FIntPoint> GetSupportedResolutions();
 	/** Apply a new PC resolution with a confirmation countdown; reverts automatically unless confirmed. */
-	static void SetScreenResolutionPending(FIntPoint NewResolution, float ConfirmSeconds = 10.f);
+	static constexpr float DefaultResolutionConfirmSeconds = 10.f;
+	static void SetScreenResolutionPending(FIntPoint NewResolution, float ConfirmSeconds = DefaultResolutionConfirmSeconds);
 	static void ConfirmPendingResolution();
 	static void RevertPendingResolution();
 	static bool IsResolutionConfirmPending();

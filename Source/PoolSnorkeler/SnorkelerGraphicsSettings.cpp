@@ -816,10 +816,14 @@ void USnorkelerGameUserSettings::LoadSettings(bool bForceReload)
 	bEnableScalabilitySettings = false;
 }
 
-static void SaveGameUserSettingsWithoutScalability(UGameUserSettings* GUS)
+void USnorkelerGameUserSettings::SaveSettings()
 {
-	if (!GUS) { return; }
-	GUS->SaveSettings();
+	// Never persist an unconfirmed resolution on engine shutdown (e.g. Alt+F4 / PreExit).
+	if (GSnkResConfirmPending && GSnkPendingPrevRes.X > 0 && GSnkPendingPrevRes.Y > 0)
+	{
+		SetScreenResolution(GSnkPendingPrevRes);
+	}
+	Super::SaveSettings();
 }
 
 bool USnorkelerGraphicsSettings::GetVSyncEnabled()
@@ -846,7 +850,7 @@ void USnorkelerGraphicsSettings::SetVSyncEnabled(bool bEnable)
 			Var->Set(bEnable ? 1 : 0, ECVF_SetByGameSetting);
 		}
 	}
-	SaveGameUserSettingsWithoutScalability(GUS);
+	GUS->SaveSettings();
 }
 
 EWindowMode::Type USnorkelerGraphicsSettings::GetWindowMode()
@@ -863,7 +867,7 @@ void USnorkelerGraphicsSettings::SetWindowMode(EWindowMode::Type Mode)
 	GUS->SetFullscreenMode(Mode);
 	GUS->ApplyResolutionSettings(false);
 	GUS->ConfirmVideoMode();
-	SaveGameUserSettingsWithoutScalability(GUS);
+	GUS->SaveSettings();
 }
 
 FIntPoint USnorkelerGraphicsSettings::GetScreenResolution()
@@ -921,7 +925,7 @@ void USnorkelerGraphicsSettings::ConfirmPendingResolution()
 	if (UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr)
 	{
 		GUS->ConfirmVideoMode();
-		SaveGameUserSettingsWithoutScalability(GUS);
+		GUS->SaveSettings();
 	}
 }
 

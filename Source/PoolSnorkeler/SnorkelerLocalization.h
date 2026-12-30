@@ -166,6 +166,7 @@ enum class ESnorkelerText : uint16
 	GraphicsRenderScale,
 	GraphicsFrameRate,
 	GraphicsFrameRateDisplay,
+	GraphicsFrameRateMax,
 	GraphicsShadows,
 	GraphicsWater,
 	GraphicsPlayerDetail,

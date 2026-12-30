@@ -147,6 +147,7 @@ namespace
 		SNORKELER_TEXT_ROW(GraphicsRenderScale, "RENDER SCALE", "ÉCHELLE DE RENDU", "ESCALA DE RENDER", "RENDERSKALIERUNG", "RENDERSCHAAL", "SCALA DI RENDER", "ESCALA DE RENDER", "İŞLEME ÖLÇEĞİ", "レンダースケール", "渲染比例"),
 		SNORKELER_TEXT_ROW(GraphicsFrameRate, "FRAME RATE", "IMAGES / SEC.", "IMÁGENES / S", "BILDRATE", "FRAMERATE", "FREQUENZA FPS", "TAXA DE QUADROS", "KARE HIZI", "フレームレート", "帧率上限"),
 		SNORKELER_TEXT_ROW(GraphicsFrameRateDisplay, "Display", "Écran", "Pantalla", "Bildschirm", "Scherm", "Schermo", "Tela", "Ekran", "ディスプレイ", "跟随屏幕"),
+		SNORKELER_TEXT_ROW(GraphicsFrameRateMax, "Max", "Max", "Máx.", "Max", "Max", "Max", "Máx.", "Maks", "最大", "最高"),
 		SNORKELER_TEXT_ROW(GraphicsShadows, "SHADOWS", "OMBRES", "SOMBRAS", "SCHATTEN", "SCHADUWEN", "OMBRE", "SOMBRAS", "GÖLGELER", "影", "阴影"),
 		SNORKELER_TEXT_ROW(GraphicsWater, "WATER", "EAU", "AGUA", "WASSER", "WATER", "ACQUA", "ÁGUA", "SU", "水面", "水面效果"),
 		SNORKELER_TEXT_ROW(GraphicsPlayerDetail, "PLAYER DETAIL", "DÉTAIL JOUEURS", "DETALLE JUGADOR", "SPIELERDETAILS", "SPELERDETAIL", "DETTAGLIO ATLETI", "DETALHE JOGADOR", "OYUNCU DETAYI", "選手ディテール", "球员细节"),

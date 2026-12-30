@@ -3448,7 +3448,7 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 		for (int32 Rate : Rates)
 		{
 			FpsItem.SliderMarkLabels.Add(Rate <= 0
-				? FString(TEXT("Max"))
+				? FString(SnkText(ESnorkelerText::GraphicsFrameRateMax))
 				: FString::Printf(TEXT("%d"), Rate));
 		}
 		FpsItem.HalfSize = FVector2D(Width * 0.5f, SliderH * 0.5f);
@@ -4003,7 +4003,7 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 				const FIntPoint Cur = USnorkelerGraphicsSettings::GetScreenResolution();
 				int32 Idx = List.IndexOfByKey(Cur);
 				Idx = (Idx == INDEX_NONE) ? 0 : ((Idx + 1) % FMath::Max(1, List.Num()));
-				if (List.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetScreenResolutionPending(List[Idx], 10.f); }
+				if (List.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetScreenResolutionPending(List[Idx], USnorkelerGraphicsSettings::DefaultResolutionConfirmSeconds); }
 			}
 			break;
 		case SnorkelerMenuAction_GraphicsConfirmResolution:
@@ -4345,8 +4345,14 @@ static void StepFocusedMenuSlider(ASnorkelerPlayerController* PC, int32 Action, 
 	{
 		const TArray<int32> Rates = USnorkelerGraphicsSettings::GetSupportedFrameRates(PC->GetWorld());
 		const int32 Cur = USnorkelerGraphicsSettings::GetActiveSettings(PC->GetWorld()).FrameCap;
-		int32 Idx = Rates.IndexOfByKey(Cur);
-		if (Idx == INDEX_NONE) { Idx = 0; }
+		int32 Idx = 0;
+		int32 BestDiff = MAX_int32;
+		for (int32 i = 0; i < Rates.Num(); ++i)
+		{
+			if (Rates[i] == Cur) { Idx = i; break; }
+			const int32 Diff = (Cur <= 0 || Rates[i] <= 0) ? 10000 : FMath::Abs(Rates[i] - Cur);
+			if (Diff < BestDiff) { BestDiff = Diff; Idx = i; }
+		}
 		Idx = FMath::Clamp(Idx + Dir, 0, FMath::Max(0, Rates.Num() - 1));
 		if (Rates.IsValidIndex(Idx)) { USnorkelerGraphicsSettings::SetFrameCap(PC->GetWorld(), Rates[Idx], true); }
 	}
