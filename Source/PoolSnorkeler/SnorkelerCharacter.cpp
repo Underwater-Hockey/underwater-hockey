@@ -2838,7 +2838,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		if (FlickVisualLoad < 0.002f && TargetLoad == 0.f) { FlickVisualLoad = 0.f; }
 		if (FlickVisualMode != 0)
 		{
-			FlickVisualAge += FlickDt;
+			FlickVisualAge += FMath::Max(0.f, UnclampedSkinDt);
 		}
 
 		float WLoad = 0.f, WDrive = 0.f, WSnap = 0.f, WFollow = 0.f, WBump = 0.f;
@@ -3217,7 +3217,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			{
 				if (APuckActor* RelPuck = FlickVisualPuck.Get())
 				{
-					RelPuck->SetVisualBladeFollowPosition(LastDrawnBladeCradleWorld, true);
+					const float FollowDriveDur = (FlickVisualMode == 1 && bFirstPerson) ? 0.080f : 0.065f;
+					RelPuck->SetVisualBladeFollowPosition(LastDrawnBladeCradleWorld, true, FollowDriveDur);
 				}
 			}
 		}

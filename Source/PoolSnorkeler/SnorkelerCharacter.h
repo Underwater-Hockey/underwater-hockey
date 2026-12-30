@@ -684,9 +684,9 @@ protected:
 	void Input_AscendCompleted();
 	void Input_SprintStart();
 	void Input_SprintEnd();
-	UFUNCTION(BlueprintCallable, Category = "Puck") void Input_StickStarted();
+	void Input_StickStarted();
 	void Input_StickTriggered();
-	UFUNCTION(BlueprintCallable, Category = "Puck") void Input_StickCompleted();
+	void Input_StickCompleted();
 	/** Seconds the stick button has been down (0 if it is not down). */
 	float StickHeldSeconds() const;
 	/** Nearest puck carried by SOMEBODY ELSE whose distance from my blade tip is within

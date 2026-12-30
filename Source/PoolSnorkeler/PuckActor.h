@@ -194,7 +194,7 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckVisualMesh;
 
 	/** Presentation-only: place the drawn puck on the drawn blade during flick load/drive (never moves actor). */
-	void SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive);
+	void SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive, float InDriveDur = 0.065f);
 	void ClearVisualBladeFollow();
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetDrawnPuckWorldLocation() const;
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualOffsetCm() const;
@@ -289,6 +289,7 @@ protected:
 	float VisualSpinDeg = 0.f;
 	float VisualSpinRateDegPerSec = 0.f;
 	float VisualCatchupTime = 100.f;
+	float VisualDriveDuration = 0.065f;
 	bool bHasVisualBladeTarget = false;
 	bool bVisualBladeTargetFromDrive = false;
 	FVector VisualBladeTargetWorld = FVector::ZeroVector;
