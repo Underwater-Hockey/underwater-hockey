@@ -391,7 +391,8 @@ namespace
 		if (!World) { return; }
 		FSnkWorldGraphicsState* State = GSnkWorldGraphics.Find(World);
 		if (!State || !State->bQualityMpcSaved) { return; }
-		if (UMaterialParameterCollection* Mpc = LoadQualityMpc())
+		// Use cached pointer only so world teardown never triggers a synchronous asset load.
+		if (UMaterialParameterCollection* Mpc = GSnkQualityMpc.Get())
 		{
 			if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(Mpc))
 			{
