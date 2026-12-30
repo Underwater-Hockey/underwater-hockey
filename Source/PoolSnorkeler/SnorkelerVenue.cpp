@@ -296,6 +296,7 @@ void ASnorkelerVenue::CaptureWorld()
 					Snapshot.SkyLight = Sky;
 					Snapshot.SkyIntensity = Sky->Intensity;
 					Snapshot.SkyColor = Sky->LightColor;
+					Snapshot.SkyLowerHemisphereColor = Sky->LowerHemisphereColor;
 				}
 			}
 			else if (UExponentialHeightFogComponent* HeightFog = Cast<UExponentialHeightFogComponent>(Part))
@@ -378,6 +379,11 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 		if (bBeach)  { IntensityScale = BeachSkyIntensityScale; }
 		Sky->Intensity = Snapshot.SkyIntensity * FMath::Max(0.f, IntensityScale);
 		Sky->LightColor = Colour;
+		// The hall's bounced light on the mobile renderer (see IndoorMobileBounceColor). It only
+		// applies while the sky light's lower hemisphere is a solid colour, which is the default.
+		const UWorld* const World = GetWorld();
+		const bool bMobileRenderer = World && World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
+		Sky->LowerHemisphereColor = (bIndoor && bMobileRenderer) ? IndoorMobileBounceColor : Snapshot.SkyLowerHemisphereColor;
 		Sky->MarkRenderStateDirty();
 	}
 	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())

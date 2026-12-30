@@ -44,6 +44,12 @@ X -630..5630, Y -630..3130 at Z 0; the grass sits at Z -20.
 Lighting (all tunables under `Venue|Indoor`):
 * Sun intensity x0.45, cool white.
 * Sky light x0.8, warm tint.
+* Phones only (mobile renderer): the sky light's lower hemisphere is set to `IndoorMobileBounceColor`
+  (0.56, 0.52, 0.46) while the venue is INDOOR. It stands for the light the floor, deck and water
+  throw back up, which desktop gets from Lumen and the mobile renderer does not compute. Without it
+  the ceiling and every surface facing away from the sun are lit from a black lower hemisphere and
+  the hall is near black overhead. It is light, not a colour change: it reaches swimmers, the deck
+  kit and the stand as well. Desktop is not touched.
 * Fog density x0.5, starting at 15 m, warm grey.
 * Clouds hidden, grass hidden.
 * The water's emissive "sky" reflection is retinted to a grey ceiling, and its glitter drops to 1.2.
@@ -87,7 +93,7 @@ side). Nothing has collision or casts a shadow.
 
 The level itself is still restored exactly: on the first switch, the venue actor records the original values:
 * sun intensity and `FColor`;
-* sky light intensity and colour;
+* sky light intensity, colour and lower-hemisphere colour;
 * fog density, start distance and colour;
 * each cloud's and grass plane's visibility;
 * the water plane's material.
