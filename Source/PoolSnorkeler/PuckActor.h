@@ -129,6 +129,23 @@ public:
 	/** Clearance kept from the basin walls while the puck is loose (cm). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float WallInset = 10.f;
 
+	// ---- swept pass interception (UwhPuckIntercept.h; gated by snorkeler.PuckIntercept) ----
+	/** Horizontal blade+puck capture radius (cm). Close to real blade size, not ArmReach / StealRadius. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptRadius = 26.f;
+	/** Max height above floor rest Z (cm) a bottom swimmer's blade can cover; higher flicks pass over. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptMaxHeight = 22.f;
+	/** Puck speed (cm/s) at or below which any blade contact is a clean take. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptCleanTakeSpeed = 100.f;
+	/** Puck speed (cm/s) at or below which a facing blade takes the puck cleanly; faster shots knock down. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptFacingTakeSpeed = 170.f;
+	/** Minimum dot(BladeForward2D, -PuckDir2D) for a facing clean take. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptMinFacingDot = 0.35f;
+	/** Grace time (s) after launching during which the passer cannot intercept their own pass. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptPasserGraceSeconds = 0.35f;
+	/** Short residual slide speed (cm/s) after a fast shot is knocked down loose near the blade. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptKnockdownSpeed = 45.f;
+	static bool IsPuckInterceptEnabled();
+
 	UFUNCTION(BlueprintCallable, Category = "Puck") void SetCarrier(ASnorkelerCharacter* NewCarrier);
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ClearCarrier();
 	/** Take the puck off whoever is holding it and give it to NewCarrier (a steal). Both sides of the
@@ -216,6 +233,8 @@ protected:
 	FVector BeginLaunch(const FVector& Direction);
 	void TickSlide(float DeltaSeconds);
 	void TickFlight(float DeltaSeconds);
+	/** Swept blade-vs-puck interception with goal-first ordering inside one step. Returns true if intercepted. */
+	bool TrySweptIntercept(const FVector& P0, const FVector& P1, float HorizontalSpeed);
 	/** Come to rest here and arm the pick-up cooldown. */
 	void EnterResting();
 	/** Blend the puck between lying flat and standing on its edge across MotionDir. */
@@ -256,6 +275,9 @@ protected:
 	/** The player the puck was last stolen from; blocked from re-grabbing until StealProtectUntil.
 		Plain members: GetTimeSeconds() is a double in 5.8 and none of this needs reflecting. */
 	TWeakObjectPtr<ASnorkelerCharacter> StealVictim;
+	TWeakObjectPtr<ASnorkelerCharacter> LastLauncher;
+	double LastLaunchWorldTime = -1000.0;
+	double InterceptLockUntil = -1000.0;
 	double StealProtectUntil = -1000.0;
 	/** Basin bounds. A loose puck has no carrier to ask, so they are cached while it is carried. */
 	FBox WaterBox = FBox(ForceInit);

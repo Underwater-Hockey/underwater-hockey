@@ -649,6 +649,10 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 		UpdateAmbience(DeltaSeconds);
 	}
 	UpdatePuckInteraction(DeltaSeconds);
+	const FVector CurStickPt = GetStickPoint();
+	PrevStickPoint = bHasPrevStickPoint ? LastStickPoint : CurStickPt;
+	LastStickPoint = CurStickPt;
+	bHasPrevStickPoint = true;
 }
 
 // ---------------------------------------------------------------------------
