@@ -19,6 +19,8 @@ namespace
 	const FLinearColor White     (0.92f, 0.92f, 0.92f);
 	const FLinearColor BlockGrey (0.80f, 0.81f, 0.84f);
 	const FLinearColor PadYellow (0.90f, 0.72f, 0.06f);
+	const FLinearColor FittingWhite(0.84f, 0.86f, 0.86f);   // ABS grate, inlet flange, light lens
+	const FLinearColor FittingDark (0.02f, 0.035f, 0.05f);  // the sump under a grate, an inlet's throat
 }
 
 AOlympicPoolActor::AOlympicPoolActor()
@@ -47,6 +49,7 @@ AOlympicPoolActor::AOlympicPoolActor()
 	PlasticMaterial = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
 	MetalMaterial   = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
 	GrateMaterial   = Soft(TEXT("/Game/Pool/Materials/M_Grate.M_Grate"));
+	FittingCylinderMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Pool/Meshes/SM_CylinderLow.SM_CylinderLow")));
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +206,7 @@ void AOlympicPoolActor::BuildAll()
 	if (bBackstrokeFlags)  BuildBackstrokeFlags(Plastic, Metal);
 	if (bTouchpads)        BuildTouchpads(Plastic);
 	if (bLadders)          BuildLadders(Metal);
+	if (bPoolFittings)     BuildFittings(Plastic, Metal);
 
 	int32 Instances = 0;
 	for (const UInstancedStaticMeshComponent* C : BuiltComponents) { Instances += C ? C->GetInstanceCount() : 0; }
@@ -502,6 +506,119 @@ void AOlympicPoolActor::BuildLadders(UMaterialInterface* Metal)
 			{
 				AddCylinder(Rungs, FVector(X - HalfSpan, YIn, Z), FVector(X + HalfSpan, YIn, Z), RungD);
 			}
+		}
+	}
+}
+
+// Main drains, return inlets and underwater lights: what a real basin has on its floor and walls.
+// Looks only. Every component here is NoCollision and casts no shadow, and nothing stands more than
+// 1.6 cm off its surface, so traces, swimmers, the bottom snap and the puck see the same pool as before.
+void AOlympicPoolActor::BuildFittings(UMaterialInterface* Plastic, UMaterialInterface* Metal)
+{
+	const float L = PoolLength, W = PoolWidth;
+	const float WaterZ = GetWaterSurfaceZ();
+
+	UStaticMesh* Round = FittingCylinderMesh.IsNull() ? nullptr : FittingCylinderMesh.LoadSynchronous();
+	if (!Round) { Round = CylinderMesh; }
+
+	auto Part = [this](const TCHAR* Name, UStaticMesh* Mesh, UMaterialInterface* Material, float Roughness)
+	{
+		if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Material))
+		{
+			MID->SetScalarParameterValue(TEXT("Roughness"), Roughness);
+		}
+		UInstancedStaticMeshComponent* C = MakeISM(Name, Mesh, Material, false);
+		C->SetCastShadow(false);
+		return C;
+	};
+	UInstancedStaticMeshComponent* WhiteBox   = Part(TEXT("FittingGrates"),  CubeMesh, Colored(Plastic, FittingWhite), 0.5f);
+	UInstancedStaticMeshComponent* DarkBox    = Part(TEXT("FittingSumps"),   CubeMesh, Colored(Plastic, FittingDark), 0.8f);
+	UInstancedStaticMeshComponent* WhiteRound = Part(TEXT("FittingInlets"),  Round,    Colored(Plastic, FittingWhite), 0.5f);
+	UInstancedStaticMeshComponent* SteelRound = MakeISM(TEXT("FittingLightRings"), Round, Metal, false);
+	SteelRound->SetCastShadow(false);
+
+	// ---- main drains -------------------------------------------------------------------------------
+	// One row across each end section, a grate on every other lane boundary: 2 lane widths apart (5 m
+	// here, inside the 20 ft / 6.1 m that pool codes allow between drains) and one lane width off the
+	// side walls (inside their 15 ft), midway between the dark lane lines. A pool too short for two
+	// rows gets one in the middle.
+	const float S = FMath::Max(MainDrainSize, 20.f);
+	const float Frame = 3.f, SumpTop = 0.5f, GrateTop = 1.0f;       // lane lines stand 1.2 proud
+	const float BarW = 1.6f, BarGap = 1.2f;                            // openings under half an inch
+	const float Inner = S - 2.f * Frame;
+	const int32 Bars = FMath::Max(1, FMath::FloorToInt((Inner + BarGap) / (BarW + BarGap)));
+	const float Pitch = Inner / Bars;
+	const float LaneW = GetLaneWidth();
+	TArray<float, TInlineAllocator<2>> DrainXs;
+	if (L >= 4.f * MainDrainEndInset) { DrainXs.Add(MainDrainEndInset); DrainXs.Add(L - MainDrainEndInset); }
+	else { DrainXs.Add(L * 0.5f); }
+	for (const float X : DrainXs)
+	{
+		const float Floor = -GetDepthAtX(X);
+		for (float Y = LaneW; Y < W - 1.f; Y += 2.f * LaneW)
+		{
+			AddBox(DarkBox, FVector(X, Y, Floor + SumpTop * 0.5f), FVector(Inner, Inner, SumpTop));
+			AddBox(WhiteBox, FVector(X, Y - (S - Frame) * 0.5f, Floor + GrateTop * 0.5f), FVector(S, Frame, GrateTop));
+			AddBox(WhiteBox, FVector(X, Y + (S - Frame) * 0.5f, Floor + GrateTop * 0.5f), FVector(S, Frame, GrateTop));
+			AddBox(WhiteBox, FVector(X - (S - Frame) * 0.5f, Y, Floor + GrateTop * 0.5f), FVector(Frame, Inner, GrateTop));
+			AddBox(WhiteBox, FVector(X + (S - Frame) * 0.5f, Y, Floor + GrateTop * 0.5f), FVector(Frame, Inner, GrateTop));
+			for (int32 i = 0; i < Bars; ++i)
+			{
+				const float By = Y - Inner * 0.5f + Pitch * (i + 0.5f);
+				AddBox(WhiteBox, FVector(X, By, Floor + GrateTop * 0.5f), FVector(Inner, BarW, GrateTop));
+			}
+		}
+	}
+
+	// ---- return inlets -----------------------------------------------------------------------------
+	// A 10 cm flange with a dark throat, standing 1.2 / 1.5 cm off the wall (codes: at most an inch).
+	// Evenly spaced along each wall from one corner offset to the other, never further apart than
+	// InletMaxSpacing. Position along the wall is A; Wall 0/1 = south/north (along X), 2/3 = west/east.
+	auto WallPoint = [L, W](int32 Wall, float A, float Z, float Out)
+	{
+		switch (Wall)
+		{
+		case 0:  return FVector(A, Out, Z);
+		case 1:  return FVector(A, W - Out, Z);
+		case 2:  return FVector(Out, A, Z);
+		default: return FVector(L - Out, A, Z);
+		}
+	};
+	auto Disc = [&WallPoint](UInstancedStaticMeshComponent* ISM, int32 Wall, float A, float Z, float Diameter, float Proud)
+	{
+		AddCylinder(ISM, WallPoint(Wall, A, Z, 0.f), WallPoint(Wall, A, Z, Proud), Diameter);
+	};
+	for (int32 Wall = 0; Wall < 4; ++Wall)
+	{
+		const float Run = (Wall < 2) ? L : W;
+		const float Span = Run - 2.f * InletCornerOffset;
+		if (Span <= 0.f) { continue; }
+		const int32 Gaps = FMath::Max(1, FMath::CeilToInt(Span / FMath::Max(InletMaxSpacing, 50.f)));
+		const float Depth = (Wall >= 2 && bTouchpads) ? EndWallInletDepth : InletDepth;
+		for (int32 i = 0; i <= Gaps; ++i)
+		{
+			const float A = InletCornerOffset + Span * i / Gaps;
+			Disc(WhiteRound, Wall, A, WaterZ - Depth, 10.f, 1.2f);
+			// The throat is a 3.5 cm dark square on the sumps' component: one draw fewer than a round one.
+			const FVector Throat = WallPoint(Wall, A, WaterZ - Depth, 0.75f);
+			AddBox(DarkBox, Throat, (Wall < 2) ? FVector(3.5f, 1.5f, 3.5f) : FVector(1.5f, 3.5f, 3.5f));
+		}
+	}
+
+	// ---- underwater lights -------------------------------------------------------------------------
+	// A stainless trim ring round a pale lens on the two long walls, an even number per wall so none
+	// lands on the middle inlet, and none within 60 cm of a ladder.
+	const int32 Lights = 2 * FMath::Max(1, FMath::RoundToInt(L / (2.f * FMath::Max(UnderwaterLightSpacing, 100.f)) - 0.5f));
+	const float LightPitch = L / (Lights + 1);
+	const float LightZ = WaterZ - UnderwaterLightDepth;
+	for (int32 Wall = 0; Wall < 2; ++Wall)
+	{
+		for (int32 i = 0; i < Lights; ++i)
+		{
+			const float X = L * 0.5f + (i - (Lights - 1) * 0.5f) * FMath::Min(UnderwaterLightSpacing, LightPitch);
+			if (bLadders && (FMath::Abs(X - 1000.f) < 60.f || FMath::Abs(X - (L - 1000.f)) < 60.f)) { continue; }
+			Disc(SteelRound, Wall, X, LightZ, 30.f, 1.0f);
+			Disc(WhiteRound, Wall, X, LightZ, 25.f, 1.6f);   // the lens: unlit in daylight, it reads as a pale disc
 		}
 	}
 }

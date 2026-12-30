@@ -404,6 +404,8 @@ builds, it just does not get the mobile saving. Manual recipe, if you see that w
 * **`AOlympicPoolActor`** builds the whole pool from **25 `UInstancedStaticMeshComponent`s** — ~25
   draw calls for floor, walls, coping, grates, deck, lane markings, ropes, blocks, flags, touchpads
   and ladders. This is already the right shape; leave it alone.
+  The basin fittings (`bPoolFittings`: main-drain grates, return inlets, underwater lights) add
+  **4** more of the same kind: 4 draws, about 6,800 triangles, no collision and no shadows.
 * **Lane ropes** are the one place instancing hides a triangle problem. With the defaults
   (`LaneCount` 10 → 9 ropes, `LaneRopeFloatDiameter` 12 cm, court gap X 1250–3750):
 
