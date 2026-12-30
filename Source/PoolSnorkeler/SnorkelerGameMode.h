@@ -60,7 +60,10 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "UWH|Match") EUwhMatchPhase MatchPhase = EUwhMatchPhase::Playing;
 	UFUNCTION(BlueprintPure, Category = "UWH|Match") EUwhMatchPhase GetMatchPhase() const { return MatchPhase; }
 	/** True only in Playing: the puck may be played, steals happen, the human has control. */
-	UFUNCTION(BlueprintPure, Category = "UWH|Match") bool IsPlayLive() const { return MatchPhase == EUwhMatchPhase::Playing; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Match") bool IsPlayLive() const { return !bReplayPlayback && MatchPhase == EUwhMatchPhase::Playing; }
+	/** Replay playback mode (docs/replays.md): AI, physics, referees and scoring are off. */
+	void SetReplayPlayback(bool bOn);
+	bool IsReplayPlayback() const { return bReplayPlayback; }
 	/** True once the goal referee has dropped the puck on the centre spot (or ResetMatch put it there). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Match") bool IsPuckPlaced() const { return bPuckPlaced; }
 	/** World time of the last buzzer; the HUD flashes PLAY! from here. */
@@ -476,4 +479,5 @@ protected:
 	int32 ResolvedSkillSeed = 0;
 	/** So the human is only dealt a profile once, however often SpawnOpponent is retried. */
 	bool bHumanSkillsApplied = false;
+	bool bReplayPlayback = false;
 };

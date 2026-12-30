@@ -16,6 +16,8 @@
 #include "SnorkelerGameMode.h"
 #include "SnorkelerMovementComponent.h"
 #include "SnorkelerRefereeController.h"
+#include "SnorkelerVenue.h"
+#include "UwhReplay.h"
 #include "UwhPlaybook.h"
 #include "UwhPlaybookSubsystem.h"
 #include "UwhTypes.h"
@@ -1087,6 +1089,16 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 	Writer->WriteRawJSONValue(SimHarnessFixed(PuckLoc.Z, 1));
 	Writer->WriteArrayEnd();
 
+	if (Puck)
+	{
+		const FRotator PuckRot = Puck->GetActorRotation();
+		Writer->WriteArrayStart(TEXT("puck_rot"));
+		Writer->WriteRawJSONValue(SimHarnessFixed(static_cast<double>(PuckRot.Pitch), 1));
+		Writer->WriteRawJSONValue(SimHarnessFixed(static_cast<double>(PuckRot.Yaw), 1));
+		Writer->WriteRawJSONValue(SimHarnessFixed(static_cast<double>(PuckRot.Roll), 1));
+		Writer->WriteArrayEnd();
+	}
+
 	Writer->WriteValue(TEXT("carrier"), SimHarnessNameOf(Carrier));
 	Writer->WriteValue(TEXT("motion"), Puck ? static_cast<int32>(Puck->GetMotionState()) : -1);
 
@@ -1191,6 +1203,16 @@ FString USimScenarioLibrary::SampleRowJson(UObject* WorldContextObject, float T)
 			Writer->WriteValue(TEXT("rule"), SimHarnessRuleOf(StateName, Detail));
 		}
 		Writer->WriteRawJSONValue(TEXT("blade"), SimHarnessFixed(FVector::Dist(Pawn->GetStickPoint(), PuckLoc), 1));
+		Writer->WriteRawJSONValue(TEXT("yaw"), SimHarnessFixed(static_cast<double>(FRotator::NormalizeAxis(Pawn->GetActorRotation().Yaw)), 1));
+		Writer->WriteRawJSONValue(TEXT("tilt"), SimHarnessFixed(static_cast<double>(Pawn->GetCurrentTilt()), 1));
+		const uint32 DiveFlags = Pawn->GetReplayDiveFlags();
+		if (DiveFlags != 0u) { Writer->WriteValue(TEXT("dive"), static_cast<int32>(DiveFlags)); }
+		const uint32 AnimFlags = Pawn->GetReplayAnimFlags();
+		if (AnimFlags != 0u) { Writer->WriteValue(TEXT("anim"), static_cast<int32>(AnimFlags)); }
+		const float ReachW = Pawn->GetReplayStickReachWeight();
+		if (ReachW > 0.01f) { Writer->WriteRawJSONValue(TEXT("reach"), SimHarnessFixed(static_cast<double>(ReachW), 2)); }
+		const int32 Sig = static_cast<int32>(Pawn->GetSignal());
+		if (Sig != 0) { Writer->WriteValue(TEXT("sig"), Sig); }
 		Writer->WriteObjectEnd();
 	}
 	Writer->WriteArrayEnd();
@@ -1596,6 +1618,10 @@ void USimHarnessSubsystem::FinishRun(UWorld* World, double SimSeconds)
 	{
 		TSharedRef<FSimHarnessJsonWriter> Writer = FSimHarnessJsonWriterFactory::Create(&Header);
 		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("format_version"), UwhReplay::kFormatVersion);
+		Writer->WriteValue(TEXT("mode"), FString(TEXT("sim")));
+		Writer->WriteValue(TEXT("setup"), FString(TEXT("sim")));
+		Writer->WriteValue(TEXT("venue"), FString(TEXT("outdoor")));
 		Writer->WriteValue(TEXT("name"), RunName);
 		Writer->WriteRawJSONValue(TEXT("spec"), RunSpec.IsValid() ? SimHarnessToString(RunSpec.ToSharedRef()) : FString(TEXT("{}")));
 

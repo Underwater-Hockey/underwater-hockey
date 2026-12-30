@@ -90,6 +90,22 @@ public:
 	    ResetPlayerToOwnWall leaves a spectator human where it is, and the sampler does not list
 	    them. Default false: nothing changes for a normal match. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UWH") bool bSpectator = false;
+	/** Replay playback mode (docs/replays.md): passive visual swimmer driven by UUwhReplaySubsystem. */
+	bool bReplayPlayback = false;
+	ESwimState ReplaySwimState = ESwimState::Surface;
+	FVector ReplayVelocity = FVector::ZeroVector;
+	bool bReplayHasTilt = false;
+	float ReplayTilt = 0.f;
+	uint32 ReplayAnimFlagsPrev = 0u;
+
+	virtual FVector GetVelocity() const override;
+	float GetCurrentTilt() const { return CurrentTilt; }
+	uint32 GetReplayDiveFlags() const;
+	uint32 GetReplayAnimFlags() const;
+	float GetReplayStickReachWeight() const;
+	void ApplyReplayPose(const FVector& Loc, float YawDeg, const FVector& Vel, ESwimState Swim,
+		bool bHasTilt, float TiltDeg, uint32 DiveFlags, uint32 AnimFlags, float ReachWeight,
+		ESnorkelerSignal Sig, APuckActor* Carried, bool bSnapped, float VisualDeltaSeconds);
 
 	// ---- substitutions (docs/substitutions.md) --------------------------------
 	/** Active = in the game. Bench / ToBench swimmers are in the water but off every roster, never touch
@@ -441,7 +457,9 @@ protected:
 	/** Orange shirt, red cap, orange gloves, pusher hidden. Called from BeginPlay when bReferee. The
 	    shirt, the open right hand and the gloved left hand are geometry of the skinned body, chosen
 	    by bReferee when it is built; this only tints them. */
+public:
 	void ApplyRefereeKit();
+protected:
 	/** Overrides the arm targets while a signal is held; runs right after UpdateBodyAnimation. */
 	void UpdateSignalPose(float DeltaSeconds);
 	/** Steers the pawn toward AutoPilotTarget while bAutoPilot (called from Tick before movement). */

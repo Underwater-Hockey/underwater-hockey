@@ -226,6 +226,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinDeg() const { return VisualSpinDeg; }
 	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinRateDegPerSec() const { return VisualSpinRateDegPerSec; }
 
+	// ---- replay playback (docs/replays.md) -----------------------------------
+	void SetReplayPlayback(bool bOn);
+	bool IsReplayPlayback() const { return bReplayPlayback; }
+	void ApplyReplayState(const FVector& NewLocation, bool bHasRotation, const FRotator& NewRotation,
+		EPuckMotion NewMotion, ASnorkelerCharacter* NewCarrier);
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -325,4 +331,5 @@ protected:
 	FVector VisualBladeTargetWorld = FVector::ZeroVector;
 	FVector VisualCatchupStartOffset = FVector::ZeroVector;
 	bool bVisualCatchupLatched = false;
+	bool bReplayPlayback = false;
 };

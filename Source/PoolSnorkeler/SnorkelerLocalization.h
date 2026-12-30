@@ -196,6 +196,20 @@ enum class ESnorkelerText : uint16
 	GraphicsBenchmarkMeasuring,
 	GraphicsBenchmarkFailed,
 
+	// ---- REPLAYS page & playback (docs/replays.md) ----------------------------------------------
+	CoachReplays,
+	ReplaysPageTitle,
+	ReplaysPageNote,
+	ReplaysNone,
+	ReplaysWatch,
+	ReplaysDelete,
+	ReplaysDeleteConfirm,
+	ReplaysLoadFailed,
+	ReplaysInvalidFile,
+	ReplaysLastMatch,
+	HudReplayKeyHints,
+	HudReplayNextEvent,
+
 	// ---- PLAYER page ----------------------------------------------------------------------------
 	PlayerKeys,
 	PlayerBody,

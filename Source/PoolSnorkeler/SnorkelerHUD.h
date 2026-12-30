@@ -246,6 +246,7 @@ protected:
 	    UUwhPlaybookSubsystem in this world, or no play loaded and snorkeler.CoachOverlay is on auto,
 	    so an ordinary match is untouched. */
 	void DrawCoachOverlay(UFont* InFont, float InUiScale);
+	void DrawReplayOverlay(UFont* InFont, float InUiScale);
 	/** Legacy-font text centred on a point, for the coach overlay. */
 	void DrawCentredText(const FString& Text, const FVector2D& Centre, UFont* InFont, float InScale, const FLinearColor& TextColor);
 

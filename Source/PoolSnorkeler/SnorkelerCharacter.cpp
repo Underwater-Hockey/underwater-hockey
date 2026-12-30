@@ -4,6 +4,7 @@
 #include "PuckActor.h"
 #include "SnorkelerGameMode.h"
 #include "SnorkelerPlayerProfile.h"
+#include "UwhReplay.h"
 #include "SnorkelerWaterAudio.h"
 #include "SnorkelerStickMesh.h"
 #include "SnorkelerGearMesh.h"
@@ -195,7 +196,104 @@ ASnorkelerCharacter::ASnorkelerCharacter(const FObjectInitializer& ObjectInitial
 
 ESwimState ASnorkelerCharacter::GetSwimState() const
 {
+	if (bReplayPlayback) { return ReplaySwimState; }
 	return SnorkelerMovement ? SnorkelerMovement->GetSwimState() : ESwimState::None;
+}
+
+FVector ASnorkelerCharacter::GetVelocity() const
+{
+	if (bReplayPlayback) { return ReplayVelocity; }
+	return Super::GetVelocity();
+}
+
+uint32 ASnorkelerCharacter::GetReplayDiveFlags() const
+{
+	uint32 Flags = 0u;
+	if (SnorkelerMovement)
+	{
+		if (SnorkelerMovement->bDiving) { Flags |= UwhReplay::Dive_Diving; }
+		if (SnorkelerMovement->bSnappedToBottom) { Flags |= UwhReplay::Dive_SnappedToBottom; }
+	}
+	return Flags;
+}
+
+uint32 ASnorkelerCharacter::GetReplayAnimFlags() const
+{
+	uint32 Flags = 0u;
+	if (StickReachSeconds > UE_KINDA_SMALL_NUMBER && StickReachAge < StickReachSeconds)
+	{
+		Flags |= UwhReplay::Anim_StickReach;
+	}
+	if (FlickVisualLoad > 0.05f) { Flags |= UwhReplay::Anim_FlickLoad; }
+	if (FlickVisualMode == 1 || FlickVisualMode == 2) { Flags |= UwhReplay::Anim_FlickDrive; }
+	else if (FlickVisualMode == 3) { Flags |= UwhReplay::Anim_FlickFollow; }
+	return Flags;
+}
+
+float ASnorkelerCharacter::GetReplayStickReachWeight() const
+{
+	if (StickReachSeconds <= UE_KINDA_SMALL_NUMBER || StickReachAge >= StickReachSeconds) { return 0.f; }
+	return FMath::Sin(UE_PI * StickReachAge / StickReachSeconds);
+}
+
+void ASnorkelerCharacter::ApplyReplayPose(const FVector& Loc, float YawDeg, const FVector& Vel, ESwimState Swim,
+	bool bHasTilt, float TiltDeg, uint32 DiveFlags, uint32 AnimFlags, float ReachWeight,
+	ESnorkelerSignal Sig, APuckActor* Carried, bool bSnapped, float VisualDeltaSeconds)
+{
+	if (!bReplayPlayback) { return; }
+
+	ReplaySwimState = Swim;
+	ReplayVelocity = Vel;
+	bReplayHasTilt = bHasTilt;
+	ReplayTilt = TiltDeg;
+	if (bHasTilt) { CurrentTilt = TiltDeg; }
+
+	SetActorLocationAndRotation(Loc, FRotator(0.f, YawDeg, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+
+	if (SnorkelerMovement)
+	{
+		SnorkelerMovement->Velocity = Vel;
+		SnorkelerMovement->bDiving = (DiveFlags & UwhReplay::Dive_Diving) != 0u;
+		SnorkelerMovement->bSnappedToBottom = (DiveFlags & UwhReplay::Dive_SnappedToBottom) != 0u;
+	}
+
+	SetSignal(Sig, 0.f);
+	CarriedPuck = Carried;
+
+	const uint32 Rising = AnimFlags & ~ReplayAnimFlagsPrev;
+	if ((Rising & UwhReplay::Anim_StickReach) != 0u
+		|| (ReachWeight > 0.25f && StickReachAge >= StickReachSeconds))
+	{
+		StartStickReach();
+	}
+	if ((Rising & UwhReplay::Anim_FlickDrive) != 0u && IsFlickAnimEnabled() && !bReferee)
+	{
+		FlickVisualMode = 2;
+		FlickVisualAge = 0.f;
+		FlickVisualPower = 1.f;
+		FlickVisualLoadAtRelease = 0.f;
+		FlickVisualPuck = Carried;
+	}
+	else if ((Rising & UwhReplay::Anim_FlickFollow) != 0u && IsFlickAnimEnabled() && !bReferee)
+	{
+		FlickVisualMode = 3;
+		FlickVisualAge = 0.f;
+		FlickVisualPower = 1.f;
+		FlickVisualLoadAtRelease = 0.f;
+		FlickVisualPuck = nullptr;
+	}
+	ReplayAnimFlagsPrev = AnimFlags;
+
+	if (bSnapped || VisualDeltaSeconds <= 0.f)
+	{
+		// Refresh pose immediately after a seek, step or discontinuity.
+		const float PoseDt = FMath::Max(VisualDeltaSeconds, 1.f / 60.f);
+		UpdateMeshPose(PoseDt);
+		UpdateBodyAnimation(bSnapped ? 0.001f : PoseDt);
+		UpdateSignalPose(bSnapped ? 0.30f : PoseDt);
+		UpdateGear();
+		UpdateSkinnedBody(PoseDt);
+	}
 }
 
 void ASnorkelerCharacter::SetTeam(EUwhTeam NewTeam)
@@ -606,6 +704,19 @@ void ASnorkelerCharacter::BeginPlay()
 void ASnorkelerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bReplayPlayback)
+	{
+		// Passive visual playback: animate the full procedural body, stick, dive and referee
+		// signals from the sampled state, with zero AI, physics or puck gameplay interaction.
+		UpdateMeshPose(DeltaSeconds);
+		UpdateBodyAnimation(DeltaSeconds);
+		UpdateSignalPose(DeltaSeconds);
+		UpdateGear();
+		UpdateSkinWetness(DeltaSeconds);
+		UpdateDetailLod(DeltaSeconds);
+		UpdateSkinnedBody(DeltaSeconds);
+		return;
+	}
 	// Pose before cameras: the FPV eye point hangs off the animated skull joint, so it can only be
 	// read once UpdateBodyAnimation has placed the head this frame, and UpdateCamera's waterline
 	// test then sees the eye where it actually is. Third-person framing is unaffected - the boom
@@ -4833,6 +4944,10 @@ void ASnorkelerCharacter::UpdateMeshPose(float DeltaSeconds)
 	else
 	{
 		CurrentTilt = FMath::FInterpTo(CurrentTilt, TargetTilt, DeltaSeconds, TiltInterpSpeed);
+	}
+	if (bReplayPlayback && bReplayHasTilt)
+	{
+		CurrentTilt = ReplayTilt;
 	}
 
 	// ---- capsule height ------------------------------------------------------------------

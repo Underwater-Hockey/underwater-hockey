@@ -260,6 +260,9 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyReplay));
 	MenuBinding(InputComponent->BindKey(EKeys::X, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeySpeed));
 	MenuBinding(InputComponent->BindKey(EKeys::C, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyCamera));
+	MenuBinding(InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyNextEvent));
+	MenuBinding(InputComponent->BindKey(EKeys::RightBracket, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyNextEvent));
+	MenuBinding(InputComponent->BindKey(EKeys::LeftBracket, IE_Pressed, this, &ASnorkelerPlayerController::OnCoachKeyPrevEvent));
 }
 
 // ---------------------------------------------------------------------------
@@ -799,6 +802,12 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 		return;
 	}
 
+	// REPLAY: timeline scrubber & next-event button at the bottom of the screen.
+	if (TryHandleReplayTimelineInput(Screen, true))
+	{
+		return;
+	}
+
 	// CAMERA RIG: the ZOOM track is a strip, not a disc, so it gets its own test, before the left / right
 	// split because it lives in the look area. One finger at a time; the zoom follows its Y from this
 	// very frame (InjectRigTouchInput reads Point.Current), so a tap on the track is a jump to that zoom.
@@ -858,6 +867,11 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 
 void ASnorkelerPlayerController::OnTouchMoved(ETouchIndex::Type FingerIndex, FVector Location)
 {
+	if (bDraggingReplayTimeline && !MenuState.bOpen)
+	{
+		TryHandleReplayTimelineInput(FVector2D(Location.X, Location.Y), false);
+		return;
+	}
 	if (MenuState.bOpen && MenuSliderPointer == static_cast<int32>(FingerIndex))
 	{
 		DragMenuSlider(TouchToViewport(Location).X);
@@ -1697,10 +1711,62 @@ bool ASnorkelerPlayerController::StartCoachPlay(int32 PlayIndex)
 	return true;
 }
 
+bool ASnorkelerPlayerController::StartReplayPlayback(const FString& FilenameOrPath, bool bAllowAbsolutePath, FString& OutError)
+{
+	OutError.Reset();
+	UWorld* World = GetWorld();
+	UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld());
+	if (!Replay)
+	{
+		OutError = TEXT("no replay subsystem");
+		return false;
+	}
+
+	if (bCoachFrozen)
+	{
+		bCoachFrozen = false;
+		UGameplayStatics::SetGamePaused(this, false);
+	}
+	SetMenuPause(false);
+
+	if (!Replay->StartReplayFromFile(FilenameOrPath, bAllowAbsolutePath, OutError))
+	{
+		return false;
+	}
+
+	SetCoachCamera(ECoachCameraMode::Overhead);
+	if (!IsCoachCameraActive())
+	{
+		Replay->StopReplay();
+		OutError = TEXT("the coach camera could not be possessed");
+		return false;
+	}
+	CoachCamera->SetTickableWhenPaused(true);
+	CoachCamera->SetFollowPuck(true);
+
+	ActiveCoachPlayFile.Reset();
+	CoachMenuError.Reset();
+	ReplayMenuError.Reset();
+	ReplayDeleteArmedIndex = INDEX_NONE;
+	ReplayDeleteArmedUntil = 0.0;
+	bMenuRequested = false;
+	MenuState.Page = ESnorkelerMenuPage::Main;
+	UpdateMenuState();
+	UpdateLayout();
+	return true;
+}
+
 void ASnorkelerPlayerController::LeaveCoachMode()
 {
+	UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld());
+	const bool bReplayUp = Replay && Replay->IsPlaybackActive();
 	const bool bCameraUp = IsCoachCameraActive() || ParkedPawn != nullptr;
-	if (ActiveCoachPlayFile.IsEmpty() && !bCameraUp) { return; }
+	if (ActiveCoachPlayFile.IsEmpty() && !bCameraUp && !bReplayUp) { return; }
+	if (bReplayUp)
+	{
+		Replay->StopReplay();
+	}
+	bDraggingReplayTimeline = false;
 
 	if (bCoachFrozen)
 	{
@@ -1739,6 +1805,11 @@ void ASnorkelerPlayerController::LeaveCoachMode()
 void ASnorkelerPlayerController::CoachPlayPause()
 {
 	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->TogglePlaybackPause();
+		return;
+	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
 	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
 
@@ -1768,6 +1839,11 @@ void ASnorkelerPlayerController::CoachPlayPause()
 void ASnorkelerPlayerController::CoachNext()
 {
 	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->StepPlaybackFrame(+1);
+		return;
+	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
 	if (!Book || !Book->HasPlay(SnorkelerCoachTeam) || !Book->IsStarted()) { return; }
 	// The step is taken on the next advance, and nothing advances in a frozen world.
@@ -1783,6 +1859,12 @@ void ASnorkelerPlayerController::CoachNext()
 void ASnorkelerPlayerController::CoachReplay()
 {
 	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->RestartPlayback();
+		ReleaseAllTouches();
+		return;
+	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
 	if (!Book || !Book->HasPlay(SnorkelerCoachTeam)) { return; }
 	if (bCoachFrozen)
@@ -1801,6 +1883,11 @@ void ASnorkelerPlayerController::CoachReplay()
 void ASnorkelerPlayerController::CoachCycleSpeed()
 {
 	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->CyclePlaybackSpeed();
+		return;
+	}
 	UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
 	if (!Book) { return; }
 	// x1 -> x0.5 -> x0.25 -> x1: slow enough to talk over, and every step reads at a glance.
@@ -1834,6 +1921,64 @@ void ASnorkelerPlayerController::OnCoachKeyNext()   { if (!MenuState.bOpen) { Co
 void ASnorkelerPlayerController::OnCoachKeyReplay() { if (!MenuState.bOpen) { CoachReplay(); } }
 void ASnorkelerPlayerController::OnCoachKeySpeed()  { if (!MenuState.bOpen) { CoachCycleSpeed(); } }
 void ASnorkelerPlayerController::OnCoachKeyCamera() { if (!MenuState.bOpen) { CoachCycleCamera(); } }
+void ASnorkelerPlayerController::CoachNextEvent()
+{
+	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->JumpToEvent(+1);
+	}
+}
+void ASnorkelerPlayerController::CoachPrevEvent()
+{
+	if (!IsCoachCameraActive()) { return; }
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+	{
+		Replay->JumpToEvent(-1);
+	}
+}
+void ASnorkelerPlayerController::OnCoachKeyNextEvent()
+{
+	if (MenuState.bOpen) { return; }
+	if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)) { CoachPrevEvent(); }
+	else { CoachNextEvent(); }
+}
+void ASnorkelerPlayerController::OnCoachKeyPrevEvent()
+{
+	if (!MenuState.bOpen) { CoachPrevEvent(); }
+}
+
+bool ASnorkelerPlayerController::TryHandleReplayTimelineInput(const FVector2D& Pos, bool bIsPress)
+{
+	UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld());
+	if (!Replay || !Replay->IsPlaybackActive() || MenuState.bOpen)
+	{
+		bDraggingReplayTimeline = false;
+		return false;
+	}
+	if (bIsPress && ReplayEventBtnRect.bIsValid && ReplayEventBtnRect.IsInside(Pos))
+	{
+		Replay->JumpToEvent(+1);
+		return true;
+	}
+	if (ReplayScrubRect.bIsValid && (bDraggingReplayTimeline || (bIsPress && ReplayScrubRect.IsInside(Pos))))
+	{
+		const double W = FMath::Max(1.0, ReplayScrubRect.Max.X - ReplayScrubRect.Min.X);
+		const double Frac = FMath::Clamp((Pos.X - ReplayScrubRect.Min.X) / W, 0.0, 1.0);
+		const double TargetT = Replay->GetPlaybackStartTime() + Frac * Replay->GetPlaybackDuration();
+		Replay->SeekPlayback(TargetT);
+		if (bIsPress) { bDraggingReplayTimeline = true; }
+		return true;
+	}
+	return false;
+}
+
+void ASnorkelerPlayerController::ScanSavedReplays()
+{
+	SavedReplays = UUwhReplaySubsystem::ListSavedReplays();
+	ReplayDeleteArmedIndex = INDEX_NONE;
+	ReplayDeleteArmedUntil = 0.0;
+}
 
 void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 {
@@ -2362,6 +2507,401 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 #endif
 }
 
+void ASnorkelerPlayerController::ReplaySmokeTest(const FString& Options)
+{
+#if UE_BUILD_SHIPPING
+	UE_LOG(LogSnorkeler, Warning, TEXT("[ReplaySmoke] not available in Shipping."));
+#else
+	const bool bQuitWhenDone = Options.Contains(TEXT("quit"));
+	const FString ShotDir = FPaths::ProjectSavedDir() / TEXT("Screenshots/WindowsEditor/Issue18");
+	IFileManager::Get().MakeDirectory(*ShotDir, true);
+
+	if (Options.Contains(TEXT("menu")))
+	{
+		FString LangStr = TEXT("en");
+		FString OutFile = TEXT("replays_menu.png");
+		FParse::Value(*Options, TEXT("lang="), LangStr);
+		FParse::Value(*Options, TEXT("out="), OutFile);
+
+		ESnorkelerLanguage Lang = ESnorkelerLanguage::English;
+		if (LangStr.Equals(TEXT("de"), ESearchCase::IgnoreCase)) { Lang = ESnorkelerLanguage::German; }
+		else if (LangStr.Equals(TEXT("ja"), ESearchCase::IgnoreCase)) { Lang = ESnorkelerLanguage::Japanese; }
+		USnorkelerLocalization::SetLanguage(Lang);
+
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		struct FMenuShotState { int32 Stage = 0; double T0 = 0.0; FString Out; };
+		TSharedRef<FMenuShotState> MState = MakeShared<FMenuShotState>();
+		MState->Out = ShotDir / OutFile;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, MState, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			if (!PC) { return false; }
+			const double Now = FPlatformTime::Seconds();
+			if (MState->Stage == 0)
+			{
+				PC->bMenuRequested = true;
+				PC->ScanSavedReplays();
+				PC->MenuState.Page = ESnorkelerMenuPage::Replays;
+				PC->UpdateMenuState();
+				int32 SX = 0, SY = 0;
+				PC->GetViewportSize(SX, SY);
+				const float Pt = PC->GetPointScale(SX, SY);
+				float MinPt = 999.f;
+				for (const FSnorkelerMenuItem& It : PC->MenuState.Items)
+				{
+					MinPt = FMath::Min(MinPt, static_cast<float>(It.HalfSize.Y * 2.0) / FMath::Max(0.01f, Pt));
+				}
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayMenuShot] items=%d min_touch_target_height_pt=%.1f"), PC->MenuState.Items.Num(), MinPt);
+				MState->Stage = 1;
+				MState->T0 = Now;
+				return true;
+			}
+			if (MState->Stage == 1)
+			{
+				if (Now - MState->T0 < 0.3) { return true; }
+				FScreenshotRequest::RequestScreenshot(MState->Out, true, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayMenuShot] screenshot %s"), *MState->Out);
+				MState->Stage = 2;
+				MState->T0 = Now;
+				return true;
+			}
+			if (Now - MState->T0 < 0.3) { return true; }
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}));
+		return;
+	}
+
+	if (Options.Contains(TEXT("stills")))
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+		struct FStillMoment
+		{
+			FString Tag;
+			bool bCaptured = false;
+			double ReplayT = 0.0;
+			FVector CamLoc = FVector::ZeroVector;
+			FRotator CamRot = FRotator::ZeroRotator;
+		};
+		struct FStillState
+		{
+			int32 Stage = 0;
+			double StartWorld = 0.0;
+			double WaitUntil = 0.0;
+			FString SavedFile;
+			FStillMoment Moments[3];
+			int32 ReplayIdx = 0;
+		};
+		TSharedRef<FStillState> SState = MakeShared<FStillState>();
+		SState->Moments[0].Tag = TEXT("ref");
+		SState->Moments[1].Tag = TEXT("dive");
+		SState->Moments[2].Tag = TEXT("strike");
+
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, SState, ShotDir, bQuitWhenDone](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = WeakThis.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+			if (!PC || !World || !GM || !Replay) { return false; }
+			const double Now = FPlatformTime::Seconds();
+
+			if (SState->Stage == 0)
+			{
+				Replay->SetRecordingEnabled(true);
+				PC->bMenuRequested = false;
+				GM->StartSetup(EUwhGameSetup::SixVSix);
+				PC->SetCoachCamera(ECoachCameraMode::Free);
+				if (PC->CoachCamera)
+				{
+					PC->CoachCamera->SetActorLocationAndRotation(FVector(0.f, -950.f, 450.f), FRotator(-32.f, 90.f, 0.f));
+					PC->SetControlRotation(FRotator(-32.f, 90.f, 0.f));
+				}
+				GM->OnBuzzer();
+				PC->UpdateMenuState();
+				SState->StartWorld = World->GetTimeSeconds();
+				SState->WaitUntil = Now + 0.2;
+				SState->Stage = 1;
+				return true;
+			}
+			if (SState->Stage == 1)
+			{
+				if (Now < SState->WaitUntil) { return true; }
+				const double Elapsed = World->GetTimeSeconds() - SState->StartWorld;
+				const double RecT = Replay->GetRecordingElapsedTime();
+
+				// Check for moments: 0=ref signal, 1=dive, 2=strike/flick
+				auto CaptureLive = [&](int32 Idx, const FVector& FocusLoc, const FVector& Offset)
+				{
+					FStillMoment& M = SState->Moments[Idx];
+					M.bCaptured = true;
+					M.ReplayT = RecT;
+					M.CamLoc = FocusLoc + Offset;
+					M.CamRot = (FocusLoc - M.CamLoc).Rotation();
+					if (PC->CoachCamera)
+					{
+						PC->CoachCamera->SetActorLocationAndRotation(M.CamLoc, M.CamRot);
+						PC->SetControlRotation(M.CamRot);
+					}
+					const FString Path = ShotDir / FString::Printf(TEXT("live_%s.png"), *M.Tag);
+					FScreenshotRequest::RequestScreenshot(Path, false, false);
+					UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] LIVE %s t=%.3f focus=(%.0f,%.0f,%.0f)"), *M.Tag, M.ReplayT, FocusLoc.X, FocusLoc.Y, FocusLoc.Z);
+					SState->WaitUntil = Now + 0.25;
+				};
+
+				if (!SState->Moments[0].bCaptured)
+				{
+					for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+					{
+						if (It->bReferee && It->GetSignal() != ESnorkelerSignal::None)
+						{
+							CaptureLive(0, It->GetActorLocation(), FVector(0.f, -240.f, 40.f));
+							return true;
+						}
+					}
+				}
+				if (!SState->Moments[1].bCaptured && Elapsed > 1.5)
+				{
+					for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+					{
+						if (!It->bReferee && !It->bSpectator && It->GetReplayDiveFlags() != 0u)
+						{
+							CaptureLive(1, It->GetActorLocation(), FVector(0.f, -260.f, 60.f));
+							return true;
+						}
+					}
+				}
+				if (!SState->Moments[2].bCaptured && Elapsed > 4.0)
+				{
+					APuckActor* Puck = nullptr;
+					for (TActorIterator<APuckActor> It(World); It; ++It) { Puck = *It; break; }
+					for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+					{
+						if (!It->bReferee && !It->bSpectator && (It->GetReplayStickReachWeight() > 0.20f || (Puck && Puck->GetCarrier() == *It && Elapsed > 7.0)))
+						{
+							CaptureLive(2, It->GetActorLocation(), FVector(0.f, -240.f, 50.f));
+							return true;
+						}
+					}
+				}
+
+				const bool bAllCaptured = SState->Moments[0].bCaptured && SState->Moments[1].bCaptured && SState->Moments[2].bCaptured;
+				if (bAllCaptured || Elapsed > 25.0)
+				{
+					// Fallback if any moment wasn't caught: capture at current time around puck/ref
+					for (int32 i = 0; i < 3; ++i)
+					{
+						if (!SState->Moments[i].bCaptured)
+						{
+							FVector Focus(0.f, 0.f, -150.f);
+							for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+							{
+								if ((i == 0 && It->bReferee) || (i != 0 && !It->bReferee && !It->bSpectator))
+								{
+									Focus = It->GetActorLocation();
+									break;
+								}
+							}
+							CaptureLive(i, Focus, FVector(0.f, -260.f, 50.f));
+							return true;
+						}
+					}
+					Replay->StopAndSaveRecording(&SState->SavedFile);
+					FString Err;
+					PC->StartReplayPlayback(SState->SavedFile, false, Err);
+					PC->SetCoachCamera(ECoachCameraMode::Free);
+					Replay->SetPlaybackPaused(true);
+					SState->ReplayIdx = 0;
+					SState->Stage = 2;
+					SState->WaitUntil = Now + 0.3;
+					return true;
+				}
+				return true;
+			}
+			if (SState->Stage == 2)
+			{
+				if (Now < SState->WaitUntil) { return true; }
+				if (SState->ReplayIdx >= 3)
+				{
+					PC->EndGameNow();
+					FString DelErr;
+					UUwhReplaySubsystem::DeleteSavedReplay(SState->SavedFile, DelErr);
+					UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] DONE"));
+					if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+					return false;
+				}
+				const FStillMoment& M = SState->Moments[SState->ReplayIdx];
+				Replay->SeekPlayback(M.ReplayT);
+				if (PC->CoachCamera)
+				{
+					PC->CoachCamera->SetActorLocationAndRotation(M.CamLoc, M.CamRot);
+					PC->SetControlRotation(M.CamRot);
+				}
+				SState->Stage = 3;
+				SState->WaitUntil = Now + 0.3;
+				return true;
+			}
+			if (SState->Stage == 3)
+			{
+				if (Now < SState->WaitUntil) { return true; }
+				const FStillMoment& M = SState->Moments[SState->ReplayIdx];
+				const FString Path = ShotDir / FString::Printf(TEXT("replay_%s.png"), *M.Tag);
+				FScreenshotRequest::RequestScreenshot(Path, false, false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[ReplayStills] REPLAY %s t=%.3f"), *M.Tag, M.ReplayT);
+				++SState->ReplayIdx;
+				SState->Stage = 2;
+				SState->WaitUntil = Now + 0.3;
+				return true;
+			}
+			return false;
+		}));
+		return;
+	}
+
+	double RecordSeconds = 60.0;
+	FParse::Value(*Options, TEXT("seconds="), RecordSeconds);
+	RecordSeconds = FMath::Clamp(RecordSeconds, 5.0, 120.0);
+
+	TWeakObjectPtr<ASnorkelerPlayerController> WeakThis(this);
+	struct FReplaySmokeState
+	{
+		int32 Stage = 0;
+		int32 Failures = 0;
+		int32 Checks = 0;
+		double StageStartWorld = 0.0;
+		double RecordSeconds = 60.0;
+		FString SavedFile;
+		double WorstPosErrCm = 0.0;
+		double WorstYawErrDeg = 0.0;
+		double WorstPuckErrCm = 0.0;
+		TArray<double> CheckTimes;
+	};
+	TSharedRef<FReplaySmokeState> State = MakeShared<FReplaySmokeState>();
+	State->RecordSeconds = RecordSeconds;
+
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, State, bQuitWhenDone](float) -> bool
+	{
+		ASnorkelerPlayerController* PC = WeakThis.Get();
+		UWorld* World = PC ? PC->GetWorld() : nullptr;
+		ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+		if (!PC || !World || !GM || !Replay) { return false; }
+
+		auto Check = [&](bool bOk, const FString& Label)
+		{
+			++State->Checks;
+			if (!bOk) { ++State->Failures; }
+			UE_LOG(LogSnorkeler, Log, TEXT("[ReplaySmoke] %s  %s"), bOk ? TEXT("PASS") : TEXT("FAIL"), *Label);
+		};
+
+		auto Finish = [&]() -> bool
+		{
+			UE_LOG(LogSnorkeler, Log, TEXT("[ReplaySmoke] DONE checks=%d failures=%d max_pos_err_cm=%.3f max_yaw_err_deg=%.3f max_puck_err_cm=%.3f"),
+				State->Checks, State->Failures, State->WorstPosErrCm, State->WorstYawErrDeg, State->WorstPuckErrCm);
+			if (bQuitWhenDone) { FPlatformMisc::RequestExit(false); }
+			return false;
+		};
+
+		if (State->Stage == 0)
+		{
+			Replay->SetRecordingEnabled(true);
+			PC->bMenuRequested = false;
+			GM->StartSetup(EUwhGameSetup::SixVSix);
+			GM->OnBuzzer();
+			PC->UpdateMenuState();
+			Check(Replay->IsRecording(), TEXT("recording_started_on_6v6"));
+			State->StageStartWorld = World->GetTimeSeconds();
+			State->Stage = 1;
+			return true;
+		}
+
+		if (State->Stage == 1)
+		{
+			if (World->GetTimeSeconds() - State->StageStartWorld < State->RecordSeconds)
+			{
+				return true;
+			}
+			const FUwhReplayRecordStats Stats = Replay->GetRecordingStats();
+			const double AvgUs = Stats.SamplesRecorded > 0 ? (Stats.TotalSampleUs / Stats.SamplesRecorded) : 0.0;
+			UE_LOG(LogSnorkeler, Log, TEXT("[ReplaySmoke] RECORD_STATS samples=%d avg_us=%.1f max_us=%.1f mem_kb=%.1f"),
+				Stats.SamplesRecorded, AvgUs, Stats.MaxSampleUs, static_cast<double>(Stats.EstimatedMemoryBytes) / 1024.0);
+
+			const bool bSaved = Replay->StopAndSaveRecording(&State->SavedFile);
+			Check(bSaved && !State->SavedFile.IsEmpty(), FString::Printf(TEXT("saved_replay (%s)"), *State->SavedFile));
+			if (!bSaved) { return Finish(); }
+
+			const FString FullPath = FPaths::Combine(UUwhReplaySubsystem::GetReplaysDirectory(), State->SavedFile);
+			const int64 FileBytes = IFileManager::Get().FileSize(*FullPath);
+			UE_LOG(LogSnorkeler, Log, TEXT("[ReplaySmoke] FILE_SIZE bytes=%lld"), FileBytes);
+			Check(FileBytes > 1000, TEXT("replay_file_nonempty"));
+
+			FString BadErr;
+			Check(!PC->StartReplayPlayback(TEXT("../outside.json"), false, BadErr) && !BadErr.IsEmpty(), TEXT("reject_path_traversal"));
+
+			FString LoadErr;
+			Check(PC->StartReplayPlayback(State->SavedFile, false, LoadErr), FString::Printf(TEXT("start_playback (%s)"), *LoadErr));
+			Check(Replay->IsPlaybackActive() && GM->IsReplayPlayback(), TEXT("playback_active_and_gm_locked"));
+			Check(PC->IsCoachCameraActive(), TEXT("coach_camera_possessed"));
+
+			const double Dur = Replay->GetPlaybackDuration();
+			Check(Dur >= State->RecordSeconds - 2.0, FString::Printf(TEXT("duration_matches (%.1fs)"), Dur));
+			for (int32 k = 0; k <= 10; ++k)
+			{
+				State->CheckTimes.Add(Replay->GetPlaybackStartTime() + Dur * (static_cast<double>(k) / 10.0));
+			}
+			State->Stage = 2;
+			return true;
+		}
+
+		if (State->Stage == 2)
+		{
+			for (double T : State->CheckTimes)
+			{
+				Replay->SeekPlayback(T);
+				double PosErr = 0.0, YawErr = 0.0, PuckErr = 0.0;
+				Replay->MeasurePlaybackError(PosErr, YawErr, PuckErr);
+				State->WorstPosErrCm = FMath::Max(State->WorstPosErrCm, PosErr);
+				State->WorstYawErrDeg = FMath::Max(State->WorstYawErrDeg, YawErr);
+				State->WorstPuckErrCm = FMath::Max(State->WorstPuckErrCm, PuckErr);
+			}
+			Check(State->WorstPosErrCm < 1.0, FString::Printf(TEXT("max_swimmer_pos_err (%.3f cm)"), State->WorstPosErrCm));
+			Check(State->WorstYawErrDeg < 0.5, FString::Printf(TEXT("max_swimmer_yaw_err (%.3f deg)"), State->WorstYawErrDeg));
+			Check(State->WorstPuckErrCm < 1.0, FString::Printf(TEXT("max_puck_pos_err (%.3f cm)"), State->WorstPuckErrCm));
+
+			Replay->SeekPlayback(5.0);
+			PC->CoachPlayPause();
+			Check(Replay->IsPlaybackPaused(), TEXT("control_pause"));
+			const double TBeforeStep = Replay->GetPlaybackTime();
+			PC->CoachNext();
+			Check(Replay->GetPlaybackTime() > TBeforeStep + 0.05, TEXT("control_step"));
+			PC->CoachCycleSpeed();
+			Check(FMath::IsNearlyEqual(Replay->GetPlaybackSpeed(), 0.5f, 0.01f), TEXT("control_speed_05"));
+			PC->CoachCycleSpeed();
+			Check(FMath::IsNearlyEqual(Replay->GetPlaybackSpeed(), 0.25f, 0.01f), TEXT("control_speed_025"));
+			PC->CoachCycleSpeed();
+			Check(FMath::IsNearlyEqual(Replay->GetPlaybackSpeed(), 2.0f, 0.01f), TEXT("control_speed_20"));
+			Replay->SeekPlayback(Replay->GetPlaybackEndTime());
+			Check(Replay->IsPlaybackAtEnd(), TEXT("control_end_of_file"));
+			PC->CoachPlayPause();
+			Check(!Replay->IsPlaybackPaused() && Replay->GetPlaybackTime() < 1.0, TEXT("control_play_from_end_restarts"));
+
+			PC->EndGameNow();
+			Check(!Replay->IsPlaybackActive() && !GM->IsReplayPlayback(), TEXT("left_replay_cleanly"));
+			Check(PC->MenuState.bOpen, TEXT("returned_to_menu"));
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			GM->OnBuzzer();
+			Check(GM->IsPlayLive() && !GM->IsReplayPlayback(), TEXT("new_match_normal"));
+			Replay->DiscardRecording();
+
+			FString DelErr;
+			UUwhReplaySubsystem::DeleteSavedReplay(State->SavedFile, DelErr);
+			return Finish();
+		}
+		return Finish();
+	}));
+#endif
+}
+
 void ASnorkelerPlayerController::CoachSmokeTest(const FString& Options)
 {
 #if UE_BUILD_SHIPPING
@@ -2569,6 +3109,20 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 	}
 	const float CursorY = AddMenuHeader(SnkText(ESnorkelerText::CoachPageTitle), Note, SizeX, SizeY) + 8.f * PointPx;
 
+	// Top-right REPLAYS chip (44 pt tall, matching the LANGUAGE/GRAPHICS chip pattern).
+	{
+		const float HeaderMidY = Safe.Top + 26.f * PointPx;
+		const float ChipH = 44.f * PointPx;
+		const float ChipW = FMath::Clamp(144.f * PointPx, 112.f * PointPx, 180.f * PointPx);
+		FSnorkelerMenuItem RepChip;
+		RepChip.Style = ESnorkelerMenuItemStyle::Row;
+		RepChip.Label = SnkText(ESnorkelerText::CoachReplays);
+		RepChip.Action = SnorkelerMenuAction_OpenReplays;
+		RepChip.HalfSize = FVector2D(ChipW * 0.5f, ChipH * 0.5f);
+		RepChip.Centre = FVector2D(static_cast<float>(SizeX) - Safe.Right - ChipW * 0.5f, HeaderMidY);
+		MenuState.Items.Add(RepChip);
+	}
+
 	const float AreaLeft = Safe.Left;
 	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
 	const float AreaWidth = static_cast<float>(SizeX) - Safe.Right - AreaLeft;
@@ -2599,6 +3153,82 @@ void ASnorkelerPlayerController::UpdateCoachLayout(int32 SizeX, int32 SizeY)
 		Item.Centre = FVector2D(AreaLeft + TileW * 0.5f + (Index % Columns) * (TileW + Gap),
 			CursorY + TileH * 0.5f + (Index / Columns) * (TileH + Gap));
 		MenuState.Items.Add(Item);
+	}
+}
+
+void ASnorkelerPlayerController::UpdateReplaysLayout(int32 SizeX, int32 SizeY)
+{
+	const float PointPx = GetPointScale(SizeX, SizeY);
+	const FSnorkelerSafeArea Safe = GetUiSafeArea(SizeX, SizeY);
+	ResetMenuPage(PointPx);
+
+	FString Note = ReplayMenuError;
+	if (Note.IsEmpty())
+	{
+		Note = SnkText(SavedReplays.Num() > 0 ? ESnorkelerText::ReplaysPageNote : ESnorkelerText::ReplaysNone);
+	}
+	const float CursorY = AddMenuHeader(SnkText(ESnorkelerText::ReplaysPageTitle), Note, SizeX, SizeY) + 8.f * PointPx;
+
+	const float AreaLeft = Safe.Left;
+	const float AreaRight = static_cast<float>(SizeX) - Safe.Right;
+	const float AreaBottom = static_cast<float>(SizeY) - Safe.Bottom;
+	const float AreaWidth = AreaRight - AreaLeft;
+	const float Gap = 10.f * PointPx;
+	const float RowH = FMath::Max(48.f * PointPx, 44.f * PointPx);
+	const float DelW = FMath::Clamp(112.f * PointPx, 88.f * PointPx, 150.f * PointPx);
+	const float WatchW = FMath::Max(120.f * PointPx, AreaWidth - DelW - Gap);
+	const int32 MaxRows = FMath::Max(1, FMath::FloorToInt((AreaBottom - CursorY + Gap) / (RowH + Gap)));
+	const int32 Shown = FMath::Min(SavedReplays.Num(), MaxRows);
+
+	const double Now = FPlatformTime::Seconds();
+	if (ReplayDeleteArmedIndex != INDEX_NONE && Now > ReplayDeleteArmedUntil)
+	{
+		ReplayDeleteArmedIndex = INDEX_NONE;
+	}
+
+	for (int32 Index = 0; Index < Shown; ++Index)
+	{
+		const FUwhReplayListEntry& E = SavedReplays[Index];
+		const float RowMidY = CursorY + RowH * 0.5f + Index * (RowH + Gap);
+
+		FSnorkelerMenuItem Watch;
+		Watch.Style = ESnorkelerMenuItemStyle::Row;
+		Watch.Action = SnorkelerMenuAction_ReplayWatchFirst + Index;
+		Watch.HalfSize = FVector2D(WatchW * 0.5f, RowH * 0.5f);
+		Watch.Centre = FVector2D(AreaLeft + WatchW * 0.5f, RowMidY);
+
+		if (E.bValid)
+		{
+			FString DateDisp = E.Date;
+			DateDisp.ReplaceInline(TEXT("T"), TEXT(" "));
+			DateDisp.ReplaceInline(TEXT("Z"), TEXT(""));
+			if (DateDisp.Len() > 16) { DateDisp = DateDisp.Left(16); }
+			const FString SetupDisp = E.Setup.IsEmpty() ? E.Mode.ToUpper() : E.Setup.ToUpper();
+			const int32 DurSec = FMath::Max(0, FMath::RoundToInt32(E.Duration));
+			const FString LenDisp = FString::Printf(TEXT("%d:%02d"), DurSec / 60, DurSec % 60);
+			Watch.Label = DateDisp.IsEmpty()
+				? FString::Printf(TEXT("%s  -  %s"), *SetupDisp, *E.Filename)
+				: FString::Printf(TEXT("%s  -  %s"), *DateDisp, *SetupDisp);
+			Watch.Detail = FString::Printf(TEXT("%s %d - %d %s  |  %s"),
+				SnkText(ESnorkelerText::TeamWhite), E.ScoreWhite,
+				E.ScoreBlack, SnkText(ESnorkelerText::TeamBlack), *LenDisp);
+		}
+		else
+		{
+			Watch.Label = E.Filename;
+			Watch.Detail = SnkText(ESnorkelerText::ReplaysInvalidFile);
+		}
+		MenuState.Items.Add(Watch);
+
+		const bool bArmed = (ReplayDeleteArmedIndex == Index && Now <= ReplayDeleteArmedUntil);
+		FSnorkelerMenuItem Del;
+		Del.Style = ESnorkelerMenuItemStyle::Danger;
+		Del.Label = SnkText(bArmed ? ESnorkelerText::ReplaysDeleteConfirm : ESnorkelerText::ReplaysDelete);
+		Del.Action = SnorkelerMenuAction_ReplayDeleteFirst + Index;
+		Del.bCurrent = bArmed;
+		Del.HalfSize = FVector2D(DelW * 0.5f, RowH * 0.5f);
+		Del.Centre = FVector2D(AreaRight - DelW * 0.5f, RowMidY);
+		MenuState.Items.Add(Del);
 	}
 }
 
@@ -3134,6 +3764,13 @@ void ASnorkelerPlayerController::EndGameNow()
 {
 	EndGameArmedUntil = 0.0;
 	bMenuRequested = false;
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()))
+	{
+		if (Replay->IsRecording())
+		{
+			Replay->StopAndSaveRecording();
+		}
+	}
 	// A coach session hands the swimmer back first, so the reset below finds it un-parked.
 	LeaveCoachMode();
 	SetMenuPause(false);
@@ -3249,6 +3886,11 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 	if (MenuState.Page == ESnorkelerMenuPage::Graphics)
 	{
 		UpdateGraphicsLayout(SizeX, SizeY);
+		return;
+	}
+	if (MenuState.Page == ESnorkelerMenuPage::Replays)
+	{
+		UpdateReplaysLayout(SizeX, SizeY);
 		return;
 	}
 
@@ -3381,6 +4023,42 @@ void ASnorkelerPlayerController::UpdateMenuLayout(const ASnorkelerGameMode* GM)
 		MenuState.Eyebrow = SnkText(ESnorkelerText::HomeEyebrow);
 		MenuState.Subtitle = SnkText(ESnorkelerText::HomeSubtitle);
 		MenuState.SubtitleAnchor = FVector2D(AreaLeft, TitleBottom + 14.f * PointPx);
+
+		if (const UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()))
+		{
+			const FUwhLastMatchReplay& Last = Replay->GetLastMatchReplay();
+			if (Last.bValid && !Last.Filename.IsEmpty())
+			{
+				float LowestBottomItemTop = SettingsRow.Centre.Y - RowH * 0.5f;
+				for (const FSnorkelerMenuItem& Existing : MenuState.Items)
+				{
+					if (Existing.Action == SnorkelerMenuAction_OpenPrivacy)
+					{
+						LowestBottomItemTop = FMath::Min(LowestBottomItemTop, static_cast<float>(Existing.Centre.Y - Existing.HalfSize.Y));
+					}
+				}
+				const float WatchBtnH = 44.f * PointPx;
+				const float ScoreBlockTop = TitleBottom + 10.f * PointPx;
+				const float AvailH = LowestBottomItemTop - ScoreBlockTop - 10.f * PointPx;
+				if (AvailH >= WatchBtnH + 34.f * PointPx)
+				{
+					MenuState.Subtitle.Reset();
+					MenuState.bShowScore = true;
+					MenuState.ScoreWhite = Last.ScoreWhite;
+					MenuState.ScoreBlack = Last.ScoreBlack;
+					MenuState.bPlayerIsWhite = (GM ? GM->PlayerTeam == EUwhTeam::White : true);
+					MenuState.ScoreAnchor = FVector2D(AreaLeft, ScoreBlockTop);
+
+					FSnorkelerMenuItem WatchLast;
+					WatchLast.Style = ESnorkelerMenuItemStyle::Primary;
+					WatchLast.Label = SnkText(ESnorkelerText::ReplaysWatch);
+					WatchLast.Action = SnorkelerMenuAction_WatchLastReplay;
+					WatchLast.HalfSize = FVector2D(ColumnW * 0.5f, WatchBtnH * 0.5f);
+					WatchLast.Centre = FVector2D(ColumnCentreX, LowestBottomItemTop - 10.f * PointPx - WatchBtnH * 0.5f);
+					MenuState.Items.Add(WatchLast);
+				}
+			}
+		}
 		return;
 	}
 
@@ -4222,11 +4900,75 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		StartCoachPlay(Action - SnorkelerMenuAction_PlayFirst);
 		return;
 	}
+	if (Action == SnorkelerMenuAction_WatchLastReplay)
+	{
+		if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()))
+		{
+			const FUwhLastMatchReplay Last = Replay->GetLastMatchReplay();
+			if (Last.bValid && !Last.Filename.IsEmpty())
+			{
+				FString Err;
+				if (!StartReplayPlayback(Last.Filename, false, Err))
+				{
+					ScanSavedReplays();
+					ReplayMenuError = USnorkelerLocalization::Format(ESnorkelerText::ReplaysLoadFailed, { FStringFormatArg(Err) });
+					MenuState.Page = ESnorkelerMenuPage::Replays;
+					UpdateMenuState();
+				}
+			}
+		}
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_ReplayWatchFirst && Action <= SnorkelerMenuAction_ReplayWatchLast)
+	{
+		const int32 Idx = Action - SnorkelerMenuAction_ReplayWatchFirst;
+		if (SavedReplays.IsValidIndex(Idx))
+		{
+			FString Err;
+			if (!StartReplayPlayback(SavedReplays[Idx].Filename, false, Err))
+			{
+				ReplayMenuError = USnorkelerLocalization::Format(ESnorkelerText::ReplaysLoadFailed, { FStringFormatArg(Err) });
+				UpdateMenuState();
+			}
+		}
+		return;
+	}
+	if (Action >= SnorkelerMenuAction_ReplayDeleteFirst && Action <= SnorkelerMenuAction_ReplayDeleteLast)
+	{
+		const int32 Idx = Action - SnorkelerMenuAction_ReplayDeleteFirst;
+		if (SavedReplays.IsValidIndex(Idx))
+		{
+			const double Now = FPlatformTime::Seconds();
+			if (ReplayDeleteArmedIndex == Idx && Now <= ReplayDeleteArmedUntil)
+			{
+				FString Err;
+				if (!UUwhReplaySubsystem::DeleteSavedReplay(SavedReplays[Idx].Filename, Err))
+				{
+					ReplayMenuError = Err;
+				}
+				else
+				{
+					ReplayMenuError.Reset();
+				}
+				ScanSavedReplays();
+			}
+			else
+			{
+				ReplayDeleteArmedIndex = Idx;
+				ReplayDeleteArmedUntil = Now + FMath::Max(1.0f, EndGameConfirmSeconds);
+			}
+			UpdateMenuState();
+		}
+		return;
+	}
 	if (Action == SnorkelerMenuAction_OpenSettings || Action == SnorkelerMenuAction_OpenPlayer
 		|| Action == SnorkelerMenuAction_OpenLanguage || Action == SnorkelerMenuAction_OpenGraphics
-		|| Action == SnorkelerMenuAction_OpenCoach || Action == SnorkelerMenuAction_Back)
+		|| Action == SnorkelerMenuAction_OpenCoach || Action == SnorkelerMenuAction_OpenReplays
+		|| Action == SnorkelerMenuAction_Back)
 	{
 		CoachMenuError.Reset();
+		ReplayMenuError.Reset();
+		ReplayDeleteArmedIndex = INDEX_NONE;
 		if (MenuState.Page == ESnorkelerMenuPage::Graphics && Action != SnorkelerMenuAction_OpenGraphics)
 		{
 			USnorkelerGraphicsSettings::RevertPendingResolution();
@@ -4247,11 +4989,24 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 			ScanCoachPlays();
 			MenuState.Page = ESnorkelerMenuPage::Coach;
 			break;
+		case SnorkelerMenuAction_OpenReplays:
+			ScanSavedReplays();
+			MenuState.Page = ESnorkelerMenuPage::Replays;
+			break;
 		default:
-			// BACK: LANGUAGE and GRAPHICS sit under GAME SETTINGS; every other page is one step from home.
-			MenuState.Page = (MenuState.Page == ESnorkelerMenuPage::Language || MenuState.Page == ESnorkelerMenuPage::Graphics)
-				? ESnorkelerMenuPage::Settings
-				: ESnorkelerMenuPage::Main;
+			if (MenuState.Page == ESnorkelerMenuPage::Language || MenuState.Page == ESnorkelerMenuPage::Graphics)
+			{
+				MenuState.Page = ESnorkelerMenuPage::Settings;
+			}
+			else if (MenuState.Page == ESnorkelerMenuPage::Replays)
+			{
+				ScanCoachPlays();
+				MenuState.Page = ESnorkelerMenuPage::Coach;
+			}
+			else
+			{
+				MenuState.Page = ESnorkelerMenuPage::Main;
+			}
 			break;
 		}
 		UpdateMenuState();
@@ -4450,6 +5205,14 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 {
 	if (!MenuState.bOpen) { return; }
+
+	if (MenuState.Page == ESnorkelerMenuPage::Replays)
+	{
+		if (Number == 0) { ChooseMenuItem(SnorkelerMenuAction_Back); }
+		else if (SavedReplays.IsValidIndex(Number - 1)) { ChooseMenuItem(SnorkelerMenuAction_ReplayWatchFirst + Number - 1); }
+		return;
+	}
+
 
 	if (MenuState.Page == ESnorkelerMenuPage::Graphics)
 	{
@@ -4771,7 +5534,15 @@ void ASnorkelerPlayerController::OnMenuPadBack()
 
 void ASnorkelerPlayerController::OnMenuMouseClick()
 {
-	if (!MenuState.bOpen) { return; }
+	if (!MenuState.bOpen)
+	{
+		float MX = 0.f, MY = 0.f;
+		if (GetMousePosition(MX, MY))
+		{
+			TryHandleReplayTimelineInput(FVector2D(MX, MY), true);
+		}
+		return;
+	}
 	const double Now = FPlatformTime::Seconds();
 	if (Now - LastMenuTouchPressSeconds < SnorkelerMenuDuplicatePressSeconds)
 	{
@@ -4844,14 +5615,36 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		}
 	}
 
+	if (bDraggingReplayTimeline)
+	{
+		float MX = 0.f, MY = 0.f;
+		if (!MenuState.bOpen && IsInputKeyDown(EKeys::LeftMouseButton) && GetMousePosition(MX, MY))
+		{
+			TryHandleReplayTimelineInput(FVector2D(MX, MY), false);
+		}
+		else
+		{
+			bDraggingReplayTimeline = false;
+		}
+	}
+
 	// The coach row's words (PLAY or PAUSE, x0.5, TOP or FOLLOW), read off the runtime every frame.
 	if (IsCoachCameraActive())
 	{
-		const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
-		const bool bLive = Book && Book->HasPlay(SnorkelerCoachTeam) && Book->IsStarted() && Book->IsActive(SnorkelerCoachTeam);
-		TouchState.bCoachRunning = bLive && !Book->IsPaused() && !bCoachFrozen;
-		TouchState.CoachSpeed = Book ? Book->GetPlaySpeed() : 1.f;
-		TouchState.bCoachFollowCam = CoachCamera && CoachCamera->GetMode() == ECoachCameraMode::Follow;
+		if (const UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()); Replay && Replay->IsPlaybackActive())
+		{
+			TouchState.bCoachRunning = !Replay->IsPlaybackPaused() && !Replay->IsPlaybackAtEnd();
+			TouchState.CoachSpeed = Replay->GetPlaybackSpeed();
+			TouchState.bCoachFollowCam = CoachCamera && CoachCamera->GetMode() == ECoachCameraMode::Follow;
+		}
+		else
+		{
+			const UUwhPlaybookSubsystem* Book = UUwhPlaybookSubsystem::Get(GetWorld());
+			const bool bLive = Book && Book->HasPlay(SnorkelerCoachTeam) && Book->IsStarted() && Book->IsActive(SnorkelerCoachTeam);
+			TouchState.bCoachRunning = bLive && !Book->IsPaused() && !bCoachFrozen;
+			TouchState.CoachSpeed = Book ? Book->GetPlaySpeed() : 1.f;
+			TouchState.bCoachFollowCam = CoachCamera && CoachCamera->GetMode() == ECoachCameraMode::Follow;
+		}
 	}
 	else if (bCoachFrozen)
 	{

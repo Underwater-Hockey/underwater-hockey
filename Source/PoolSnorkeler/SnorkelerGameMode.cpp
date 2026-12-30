@@ -6,6 +6,7 @@
 #include "SnorkelerHUD.h"
 #include "SnorkelerPlayerController.h"
 #include "SnorkelerPlayerProfile.h"
+#include "UwhReplaySubsystem.h"
 #include "SnorkelerMovementComponent.h"
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
@@ -153,9 +154,19 @@ void ASnorkelerGameMode::BeginPlay()
 	EnterReady(KickoffReadySeconds);
 }
 
+void ASnorkelerGameMode::SetReplayPlayback(bool bOn)
+{
+	bReplayPlayback = bOn;
+	if (bOn)
+	{
+		GoalReferee = nullptr;
+	}
+}
+
 void ASnorkelerGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bReplayPlayback) { return; }
 	UpdateMatchPhase(DeltaSeconds);
 	UpdateSubstitutions();
 }
@@ -993,6 +1004,7 @@ float ASnorkelerGameMode::GetSurfaceCapsuleZ(const ASnorkelerCharacter* Who) con
 // ---------------------------------------------------------------------------
 void ASnorkelerGameMode::ScoreGoal(EUwhTeam ScoringTeam)
 {
+	if (bReplayPlayback) { return; }
 	UWorld* World = GetWorld();
 
 	// Dead ball: between a goal and the buzzer nothing else can score. Without this a carrier
@@ -1158,6 +1170,29 @@ void ASnorkelerGameMode::StartSetup(EUwhGameSetup Setup)
 	UE_LOG(LogSnorkeler, Log, TEXT("[Setup] %s: %d opponent(s), %d teammate(s), %d referee(s)"),
 		*UEnum::GetDisplayValueAsText(Setup).ToString(), Opponents, Teammates, Refs);
 	ResetMatch();
+
+	if (UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(GetWorld()))
+	{
+		if (Setup == EUwhGameSetup::Coach)
+		{
+			Replay->DiscardRecording();
+		}
+		else
+		{
+			const FString ModeName = (Setup == EUwhGameSetup::CameraRig) ? TEXT("bot") : TEXT("live");
+			FString SetupToken = TEXT("match");
+			switch (Setup)
+			{
+			case EUwhGameSetup::FreeSwim:    SetupToken = TEXT("free"); break;
+			case EUwhGameSetup::OneVOne:     SetupToken = TEXT("1v1"); break;
+			case EUwhGameSetup::ThreeVThree: SetupToken = TEXT("3v3"); break;
+			case EUwhGameSetup::SixVSix:     SetupToken = TEXT("6v6"); break;
+			case EUwhGameSetup::CameraRig:   SetupToken = TEXT("camera"); break;
+			default: break;
+			}
+			Replay->StartRecording(ModeName, SetupToken);
+		}
+	}
 }
 
 void ASnorkelerGameMode::PlayMode(const FString& ModeName)
@@ -1411,6 +1446,7 @@ void ASnorkelerGameMode::TestSignal(const FString& KindName)
 
 void ASnorkelerGameMode::UpdateMatchPhase(float /*DeltaSeconds*/)
 {
+	if (bReplayPlayback) { return; }
 	const UWorld* World = GetWorld();
 	if (!World) { return; }
 	// Waiting on the setup menu: nothing to advance, and the kickoff Ready must not buzz by itself.
@@ -1473,6 +1509,7 @@ void ASnorkelerGameMode::UpdateMatchPhase(float /*DeltaSeconds*/)
 
 void ASnorkelerGameMode::OnBuzzer()
 {
+	if (bReplayPlayback) { return; }
 	const UWorld* World = GetWorld();
 	LastBuzzerTime = World ? static_cast<float>(World->GetTimeSeconds()) : 0.f;
 	GoalReferee = nullptr;
@@ -1967,6 +2004,7 @@ EUwhBenchState ASnorkelerGameMode::GetHumanBenchState() const
 
 void ASnorkelerGameMode::UpdateSubstitutions()
 {
+	if (bReplayPlayback) { return; }
 	const bool bSubs = HasSubstitutes();
 	RefreshSubBoxMarkers(bSubs);
 

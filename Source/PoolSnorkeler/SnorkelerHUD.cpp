@@ -16,6 +16,7 @@
 #include "CanvasTypes.h"
 #include "UwhPlaybook.h"
 #include "UwhPlaybookSubsystem.h"
+#include "UwhReplaySubsystem.h"
 
 #include "GameFramework/PlayerController.h"
 
@@ -209,6 +210,11 @@ void ASnorkelerHUD::DrawHUD()
 	bPhotoSession = SnorkelerPC && SnorkelerPC->IsPhotoSession();
 	if (SnorkelerPC && SnorkelerPC->GetMenuState().bOpen)
 	{
+		if (ASnorkelerPlayerController* MutPC = Cast<ASnorkelerPlayerController>(PlayerOwner))
+		{
+			MutPC->ReplayScrubRect = FBox2D(ForceInit);
+			MutPC->ReplayEventBtnRect = FBox2D(ForceInit);
+		}
 		DrawSetupMenu(SnorkelerPC->GetMenuState());
 		return;
 	}
@@ -217,7 +223,8 @@ void ASnorkelerHUD::DrawHUD()
 	const ASnorkelerCharacter* Swimmer = PlayerOwner ? Cast<ASnorkelerCharacter>(PlayerOwner->GetPawn()) : nullptr;
 	const ASnorkelerCameraRigPawn* Rig = PlayerOwner ? Cast<ASnorkelerCameraRigPawn>(PlayerOwner->GetPawn()) : nullptr;
 
-	DrawScorePlate(*GM);
+	const bool bReplayActive = GM->IsReplayPlayback();
+	if (!bReplayActive) { DrawScorePlate(*GM); }
 	// Coach overlay (docs/coach_mode.md "Part 2"), under the player's own readouts: these are annotations
 	// on the world (labels over swimmers, lines on the floor), so the gauges and the touch buttons stay on
 	// top of them. Returns at once when no play is loaded, i.e. in an ordinary match. Its tunables are
@@ -226,13 +233,16 @@ void ASnorkelerHUD::DrawHUD()
 		const float CoachUiScale = FMath::Clamp(FMath::Min(Canvas->ClipX / 1280.f, Canvas->ClipY / 720.f), 0.5f, 4.f);
 		bCoachExpectOnLeft = TouchState && TouchState->bCoachControls;
 		DrawCoachOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
+		DrawReplayOverlay(GEngine ? GEngine->GetLargeFont() : nullptr, CoachUiScale);
 	}
 	// Coach camera on a desktop (docs/coach_mode.md "In the app"): the keys for the coach row, along the bottom,
 	// only when there is no touch row to explain itself.
 	if (!TouchState && SnorkelerPC && SnorkelerPC->IsCoachCameraActive())
 	{
 		const float HintW = Canvas->ClipX - SafeAreaLeft - SafeAreaRight - Pt(16.f);
-		const FString Hints = FitUiText(SnkText(ESnorkelerText::HudCoachKeyHints), 11.f, false, HintW);
+		const UUwhReplaySubsystem* ReplayHints = UUwhReplaySubsystem::Get(World);
+		const ESnorkelerText HintKey = (ReplayHints && ReplayHints->IsPlaybackActive()) ? ESnorkelerText::HudReplayKeyHints : ESnorkelerText::HudCoachKeyHints;
+		const FString Hints = FitUiText(SnkText(HintKey), 11.f, false, HintW);
 		DrawUiText(Hints, Canvas->ClipX * 0.5f, Canvas->ClipY - SafeAreaBottom - Pt(4.f), 11.f, false,
 			SnorkelerHudFade(UiTextColor, 0.8f), 0.5f, 1.f, true);
 	}
@@ -258,7 +268,7 @@ void ASnorkelerHUD::DrawHUD()
 	{
 		DrawTouchControls(*TouchState);
 	}
-	DrawBanners(*GM, *World);
+	if (!bReplayActive) { DrawBanners(*GM, *World); }
 }
 
 void ASnorkelerHUD::UpdateFrameMetrics()
@@ -2004,6 +2014,125 @@ void ASnorkelerHUD::DrawCentredText(const FString& Text, const FVector2D& Centre
 	const float Height = InFont->GetMaxCharHeight() * Scale;
 	DrawText(Text, TextColor, static_cast<float>(Centre.X) - Width * 0.5f,
 		static_cast<float>(Centre.Y) - Height * 0.5f, InFont, Scale);
+}
+
+void ASnorkelerHUD::DrawReplayOverlay(UFont* InFont, float InUiScale)
+{
+	ASnorkelerPlayerController* PC = Cast<ASnorkelerPlayerController>(PlayerOwner);
+	if (PC)
+	{
+		PC->ReplayScrubRect = FBox2D(ForceInit);
+		PC->ReplayEventBtnRect = FBox2D(ForceInit);
+	}
+	if (!Canvas || !InFont) { return; }
+	UWorld* World = GetWorld();
+	UUwhReplaySubsystem* Replay = UUwhReplaySubsystem::Get(World);
+	if (!Replay || !Replay->IsPlaybackActive()) { return; }
+
+	const UwhReplay::ReplayData& Data = Replay->GetReplayData();
+	const UwhReplay::SampledFrame& Frame = Replay->GetCurrentFrame();
+
+	const float TopY = SafeAreaTop + Pt(8.f);
+	const float CentreX = Canvas->ClipX * 0.5f;
+	const float BannerW = FMath::Min(Canvas->ClipX - SafeAreaLeft - SafeAreaRight - Pt(140.f), Pt(560.f));
+	const float BannerH = Pt(46.f);
+	const float BannerX = CentreX - BannerW * 0.5f;
+	DrawRect(FLinearColor(0.03f, 0.09f, 0.14f, 0.78f), BannerX, TopY, BannerW, BannerH);
+
+	const FString SetupTitle = !Data.header.setup.empty()
+		? FString(UTF8_TO_TCHAR(Data.header.setup.c_str())).ToUpper()
+		: SnkText(ESnorkelerText::CoachReplays);
+	const int32 CurSec = FMath::Max(0, FMath::FloorToInt32(Replay->GetPlaybackTime() - Replay->GetPlaybackStartTime()));
+	const int32 TotSec = FMath::Max(0, FMath::FloorToInt32(Replay->GetPlaybackDuration()));
+	const FString TimeStr = FString::Printf(TEXT("%d:%02d / %d:%02d"), CurSec / 60, CurSec % 60, TotSec / 60, TotSec % 60);
+	const FString SpeedStr = FString::Printf(TEXT("x%.2g"), Replay->GetPlaybackSpeed());
+	FString StateStr;
+	if (Replay->IsPlaybackAtEnd())
+	{
+		StateStr = TEXT("END");
+	}
+	else if (Replay->IsPlaybackPaused())
+	{
+		StateStr = SnkText(ESnorkelerText::TouchCoachPause);
+	}
+
+	const FString Line1 = StateStr.IsEmpty()
+		? FString::Printf(TEXT("%s  |  %s %d - %d %s  |  %s  |  %s"),
+			*SetupTitle,
+			SnkText(ESnorkelerText::TeamWhite), Frame.score_white,
+			Frame.score_black, SnkText(ESnorkelerText::TeamBlack),
+			*TimeStr, *SpeedStr)
+		: FString::Printf(TEXT("%s  |  %s %d - %d %s  |  %s  |  %s  |  %s"),
+			*SetupTitle,
+			SnkText(ESnorkelerText::TeamWhite), Frame.score_white,
+			Frame.score_black, SnkText(ESnorkelerText::TeamBlack),
+			*TimeStr, *SpeedStr, *StateStr);
+
+	DrawUiText(FitUiText(Line1, 13.f, true, BannerW - Pt(16.f)), CentreX, TopY + BannerH * 0.5f, 13.f, true,
+		UiTextColor, 0.5f, 0.5f, true);
+
+	const FString& Notice = Replay->GetLegacyNotice();
+	if (!Notice.IsEmpty())
+	{
+		const float NoticeY = TopY + BannerH + Pt(4.f);
+		const float NoticeH = Pt(24.f);
+		DrawRect(FLinearColor(0.28f, 0.16f, 0.03f, 0.82f), BannerX, NoticeY, BannerW, NoticeH);
+		DrawUiText(FitUiText(Notice, 10.5f, false, BannerW - Pt(14.f)), CentreX, NoticeY + NoticeH * 0.5f, 10.5f, false,
+			FLinearColor(1.f, 0.90f, 0.65f, 1.f), 0.5f, 0.5f, true);
+	}
+
+	const bool bHasTouchRow = PC && PC->GetTouchState().bCoachControls;
+	const float BarH = Pt(44.f);
+	const float BottomPad = bHasTouchRow ? Pt(76.f) : Pt(26.f);
+	const float BarBottom = Canvas->ClipY - SafeAreaBottom - BottomPad;
+	const float BarTop = BarBottom - BarH;
+	const float AreaLeft = SafeAreaLeft + Pt(16.f);
+	const float AreaRight = Canvas->ClipX - SafeAreaRight - Pt(16.f);
+	const float EventW = Pt(118.f);
+	const float Gap = Pt(10.f);
+	const float ScrubLeft = AreaLeft;
+	const float ScrubRight = FMath::Max(ScrubLeft + Pt(120.f), AreaRight - EventW - Gap);
+	const float ScrubW = ScrubRight - ScrubLeft;
+
+	DrawRect(FLinearColor(0.03f, 0.09f, 0.14f, 0.72f), ScrubLeft, BarTop, ScrubW, BarH);
+	const float TrackPad = Pt(14.f);
+	const float TrackLeft = ScrubLeft + TrackPad;
+	const float TrackW = FMath::Max(1.f, ScrubW - 2.f * TrackPad);
+	const float TrackY = BarTop + BarH * 0.5f;
+	const float TrackH = Pt(6.f);
+	DrawRect(FLinearColor(0.35f, 0.45f, 0.52f, 0.8f), TrackLeft, TrackY - TrackH * 0.5f, TrackW, TrackH);
+
+	const double Dur = FMath::Max(0.001, Replay->GetPlaybackDuration());
+	const double StartT = Replay->GetPlaybackStartTime();
+	const float Frac = static_cast<float>(FMath::Clamp((Replay->GetPlaybackTime() - StartT) / Dur, 0.0, 1.0));
+	DrawRect(FLinearColor(0.22f, 0.78f, 0.96f, 0.95f), TrackLeft, TrackY - TrackH * 0.5f, TrackW * Frac, TrackH);
+
+	for (const UwhReplay::ReplayEvent& Ev : Data.events)
+	{
+		const float EF = static_cast<float>(FMath::Clamp((Ev.t - StartT) / Dur, 0.0, 1.0));
+		const float EX = TrackLeft + TrackW * EF;
+		const FLinearColor EvCol = (Ev.kind == "goal")
+			? FLinearColor(1.0f, 0.82f, 0.18f, 0.95f)
+			: FLinearColor(1.0f, 0.45f, 0.20f, 0.95f);
+		DrawRect(EvCol, EX - Pt(2.f), TrackY - Pt(10.f), Pt(4.f), Pt(20.f));
+	}
+
+	const float KnobX = TrackLeft + TrackW * Frac;
+	DrawRect(FLinearColor(1.f, 1.f, 1.f, 1.f), KnobX - Pt(4.f), TrackY - Pt(12.f), Pt(8.f), Pt(24.f));
+
+	const float EvLeft = ScrubRight + Gap;
+	const bool bHasEvents = !Data.events.empty();
+	DrawRect(bHasEvents ? FLinearColor(0.10f, 0.34f, 0.46f, 0.88f) : FLinearColor(0.08f, 0.14f, 0.18f, 0.55f),
+		EvLeft, BarTop, EventW, BarH);
+	DrawUiText(FitUiText(SnkText(ESnorkelerText::HudReplayNextEvent), 11.5f, true, EventW - Pt(10.f)),
+		EvLeft + EventW * 0.5f, BarTop + BarH * 0.5f, 11.5f, true,
+		bHasEvents ? UiTextColor : SnorkelerHudFade(UiTextColor, 0.45f), 0.5f, 0.5f, true);
+
+	if (PC)
+	{
+		PC->ReplayScrubRect = FBox2D(FVector2D(TrackLeft, BarTop), FVector2D(TrackLeft + TrackW, BarBottom));
+		PC->ReplayEventBtnRect = FBox2D(FVector2D(EvLeft, BarTop), FVector2D(EvLeft + EventW, BarBottom));
+	}
 }
 
 void ASnorkelerHUD::DrawCoachOverlay(UFont* InFont, float InUiScale)
