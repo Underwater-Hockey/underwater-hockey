@@ -68,4 +68,29 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 
 ## What applies now vs. what waits for #26
 
-- **Applied now**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `P
+- **Applied now**: `r.ScreenPercentage`, `r.MobileContentScaleFactor`, `t.MaxFPS`, `sg.ShadowQuality`, `sg.GlobalIlluminationQuality`, `sg.ReflectionQuality`, `sg.PostProcessQuality` (hard-floored at `>= 1`), `sg.AntiAliasingQuality`, phone `sg.*` groups, `r.VolumetricFog` (PC), sun `LightFunctionMaterial` for `CausticLightFunction` (PC, cached and restored), `PawnDetailMultiplier` (scales `ASnorkelerCharacter::UpdateDetailLod` distances and `UpdateSkinnedBody` Tier 1/2 Hz caps — visual-only), and `Scenery` (`Minimal` hides venue deck kit, outdoor trees/fence/changing block, indoor spectator stand and banners, beach palms/canopies, painted deck markings, and the two table officials, while keeping structural indoor hall walls/floor/roof, beach sand/sea, and the scoreboard table visible; **visibility only — collision is left untouched** so a graphics setting never changes what a player can walk into or what a puck or swimmer can hit; restores every hidden component identically even across venue changes).
+- **Stored and reported, no-op until #26**: **`Water`** (`simple`/`full`) and **`LightShaftSamples`** (`0`/`8`/`16`) are persisted in `GameUserSettings.ini` and logged by `Graphics`, but do not alter `M_Water` or `PP_Underwater` until #26 introduces `MPC_Quality`.
+
+## Persistence & console commands
+
+- Ini section: `[/Script/PoolSnorkeler.SnorkelerGraphicsSettings]` in `GameUserSettings.ini`.
+- Keys: `Preset` (`auto`, `low`, `medium`, `high`, `ultra`, `custom`) plus only those toggle keys that differ from the active base preset. Unknown or malformed keys are ignored safely; `PostProcessQuality < 1` clamps to `1`.
+- Console commands (`ASnorkelerPlayerController`):
+  - `Graphics` — log current preset, resolved settings, and active CVar values with their `SetBy` owners.
+  - `Graphics low|medium|high|ultra|auto` — switch preset live and save.
+  - `GraphicsScale <value>` — override render scale (`0.75` or `75` on PC; `1.5` or `0` native on phones), mark `custom` if differing from preset, save, and apply live.
+  - `GraphicsFps <fps>` — override frame cap (`0` = display rate, `30`, `60`, ...), mark `custom` if differing from preset, save, and apply live.
+
+## PC verification measurements (not real-phone numbers)
+
+60 s rendered offscreen 6v6 (`-game -RenderOffScreen -unattended -nosplash -nosound`, same fixed camera across all presets, `stat dumpframe -ms=0` at `t = 30 s`):
+
+| Renderer (PC) | Preset | Frame cap | Wall median (ms) | Wall mean (ms) | RHI draws | RenderViewFamily (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop (`1280×720`) | Low | 30 | `33.271` | `33.568` | `732` | `1.507` |
+| Desktop (`1280×720`) | Medium | 60 | `16.646` | `16.804` | `870` | `2.508` |
+| Desktop (`1280×720`) | High | 60 | `16.662` | `16.878` | `897` | `2.305` |
+| Desktop (`1280×720`) | Ultra | 0 (uncapped) | `4.970` | `5.342` | `913` | `2.448` |
+| ES3.1 (`1748×804`, PC preview) | Low | 30 | `33.304` | `33.640` | `624` | `1.342` |
+| ES3.1 (`1748×804`, PC preview) | Medium | 60 | `16.612` | `16.850` | `679` | `2.604` |
+| ES3.1 (`1748×804`, PC preview) | High | 60 | `16.623` | `16.808` | `762` | `1.927` |
