@@ -114,7 +114,8 @@ of their own, and nothing is heard from above the surface.
 
 * **Their fin strokes**: one whoosh per kick cycle (every second leg stroke; one per leg ran together
   into a wash with three swimmers close by), read from that swimmer's own `KickPhase`, so it is in
-  time with the fins you see. The same band-passed noise as the player's stroke at 0.8 of its gain,
+  time with the fins you see (a swimmer drawn with the optional mannequin has a frozen `KickPhase` and
+  makes no stroke sound). The same band-passed noise as the player's stroke at 0.8 of its gain,
   starting lower (350 Hz at arm's length, 230 Hz at the limit) and with no sprint layer.
 * **Their bubbles**: a short cluster of 380-1400 Hz bubbles every `NearbyBubbleIntervalMin`..`Max`
   (2-4.5 s) per swimmer. These are on their own timer, not tied to the bubbles drawn on screen.

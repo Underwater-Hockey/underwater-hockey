@@ -55,6 +55,8 @@ struct FSnorkelerWaterParams
 	// ---- other swimmers heard under water (local swimmer only) ----------------------------------
 	// A small ring of one-shot events: the game thread fills slot (NearbySeq % NearbySlots) and then
 	// bumps NearbySeq; the audio thread plays every slot it has not played yet. One writer, one reader.
+	// If the writer laps the reader (more than NearbySlots events in one audio buffer) the reader skips
+	// to the newest NearbySlots, and may at worst play one event with fields from two: a single odd grain.
 	static constexpr uint32 NearbySlots = 8;
 	std::atomic<uint32> NearbySeq{ 0 };
 	/** 0 = a fin stroke, 1 = a few exhaled bubbles. */
