@@ -164,6 +164,77 @@ int main()
 		Check(!HOver.bHit, "high flick > 32 cm must pass cleanly over body");
 	}
 
+	// 7. Replay TickSlide's exact per-frame sub-step sequence (hit split, PushInEpsilon nudge,
+	//    restart from nudged point) across 30/60/120 Hz and jittered clocks and verify it matches
+	//    UwhStepSlideWithWallRebounds(..., Dt=1e6) prediction within 0.5 cm.
+	{
+		const FUwhArenaBox2D Arena{ 10.0, 4990.0, 10.0, 2490.0 };
+		FUwhWallReboundParams WP;
+		const double Decel = 200.0;
+		const double X0 = 4750.0, Y0 = 2250.0, Speed0 = 600.0;
+		const double DirX = 0.72, DirY = std::sqrt(1.0 - 0.72 * 0.72);
+		const FUwhSlideReboundResult Pred = UwhStepSlideWithWallRebounds(
+			X0, Y0, DirX, DirY, Speed0, Decel, 1e6, Arena, WP);
+
+		auto ReplayActor = [&](const std::vector<double>& Dts) {
+			double X = X0, Y = Y0, Dx = DirX, Dy = DirY, Spd = Speed0;
+			size_t Di = 0;
+			for (double SimT = 0.0; SimT < 6.0 && Spd >= 1.0; )
+			{
+				double RemDt = Dts[Di % Dts.size()];
+				++Di;
+				SimT += RemDt;
+				for (int B = 0; B < 6 && RemDt > 1e-6 && Spd >= 1.0; ++B)
+				{
+					const double TimeToStop = Spd / Decel;
+					const double Step = std::min(RemDt, TimeToStop);
+					const double Travel = Spd * Step - 0.5 * Decel * Step * Step;
+					const double Nx = X + Dx * Travel;
+					const double Ny = Y + Dy * Travel;
+					const FUwhWallHit2D Hit = UwhFindFirstWallHit2D(X, Y, Nx, Ny, Arena);
+					if (!Hit.bHit)
+					{
+						X = std::clamp(Nx, Arena.MinX, Arena.MaxX);
+						Y = std::clamp(Ny, Arena.MinY, Arena.MaxY);
+						Spd = std::max(0.0, Spd - Decel * Step);
+						if (Spd < 1.0) { Spd = 0.0; }
+						break;
+					}
+					const double HitDist = Travel * Hit.TimeU;
+					const double Disc = std::max(0.0, Spd * Spd - 2.0 * Decel * HitDist);
+					const double VHit = std::sqrt(Disc);
+					const double HitDt = std::clamp((Spd - VHit) / Decel, 0.0, Step);
+					double Rvx = 0.0, Rvy = 0.0;
+					UwhReflectWallVelocity2D(Dx * VHit, Dy * VHit, Hit, WP, Rvx, Rvy);
+					const double NewV = std::hypot(Rvx, Rvy);
+					if (NewV < WP.MinReboundSpeed)
+					{
+						X = Hit.HitX; Y = Hit.HitY; Spd = 0.0;
+						break;
+					}
+					Dx = Rvx / NewV; Dy = Rvy / NewV; Spd = NewV;
+					X = std::clamp(Hit.HitX + Hit.NormalX * WP.PushInEpsilon, Arena.MinX, Arena.MaxX);
+					Y = std::clamp(Hit.HitY + Hit.NormalY * WP.PushInEpsilon, Arena.MinY, Arena.MaxY);
+					RemDt = std::max(0.0, RemDt - HitDt);
+				}
+			}
+			return std::pair<double, double>{ X, Y };
+		};
+
+		const std::vector<std::vector<double>> Clocks = {
+			{ 1.0 / 30.0 },
+			{ 1.0 / 60.0 },
+			{ 1.0 / 120.0 },
+			{ 0.008, 0.055, 0.017, 0.041, 0.011, 0.033 },
+		};
+		for (const auto& Clk : Clocks)
+		{
+			const auto [Rx, Ry] = ReplayActor(Clk);
+			const double Err = std::hypot(Rx - Pred.EndX, Ry - Pred.EndY);
+			Check(Err <= 0.5, "actor substep replay matches Dt=1e6 wall prediction within 0.5 cm");
+		}
+	}
+
 	if (GFailures == 0)
 	{
 		std::printf("PASS: all wall rebound, corner, prediction, and body deflection tests passed\n");

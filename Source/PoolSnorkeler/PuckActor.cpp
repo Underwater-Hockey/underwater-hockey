@@ -1163,10 +1163,9 @@ void APuckActor::TickSlide(float DeltaSeconds)
 			}
 
 			bLandingSkid = false;
-			EdgeBlend = 0.f;
 			MotionDir = FVector(Rvx / NewV, Rvy / NewV, 0.0).GetSafeNormal();
 			SlideSpeed = static_cast<float>(NewV);
-			SetActorRotation(PuckFlatOrientation(MotionDir));
+			UpdateEdgeOrientation(HitDt, 0.f, FlickSettleTime);
 			const FVector Nudged(
 				FMath::Clamp(HitPt.X + WallHit.NormalX * WParams.PushInEpsilon, Arena.MinX, Arena.MaxX),
 				FMath::Clamp(HitPt.Y + WallHit.NormalY * WParams.PushInEpsilon, Arena.MinY, Arena.MaxY),
