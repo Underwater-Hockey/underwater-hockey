@@ -348,12 +348,21 @@ are taken in-engine at 2868 x 1320 on the 16 Pro (see "hands-free capture" below
   `Saved/Screenshots/IOS`, keep the log); **`Scripts/mac_photo_shot_local.sh <shot>`** runs the
   same in the game on the Mac (no build / install loop; desktop renderer, so lighting and sky differ
   from the phone, and it runs at a few fps at this resolution, so it is for framing, not timing).
-- **Sky on iOS**: the mobile renderer draws the SkyAtmosphere only through a sky mesh, so the phone
-  had a black sky. `ASnorkelerVenue::BeginPlay` now spawns the engine's `SM_SkySphere` with
-  `SkyAtmosphere_MaterialSkyDome` (an IsSky material, so the sky follows the atmosphere and the red
-  mobile warning is gone) whenever the world runs the mobile renderer (`DirectoriesToAlwaysCook=/Engine/EngineSky`;
-  it replaced a `BP_Sky_Sphere` first fix, 2026-09-17).
-  Desktop keeps the atmosphere. This is a game fix, not just a screenshot fix.
+- **Sky on phones**: the mobile renderer draws the SkyAtmosphere only through a sky mesh with an
+  IsSky material, so the first phone captures had a black sky. The level carries that mesh:
+  `Scripts/build_level.py` builds `M_SkySphere` (unlit, IsSky, emissive = the atmosphere's view
+  luminance) and puts it on a dome round the pool. `ASnorkelerVenue::BeginPlay` uses that dome when
+  the world runs the mobile renderer and only spawns one of its own (same material) for a level
+  without it. It used to add a second, larger dome with the engine's `SkyAtmosphere_MaterialSkyDome`,
+  whose emissive is multiplied by a parameter that defaults to black: under the mobile renderer that
+  dome hid the level's and the outdoor and beach sky came out near black overhead (seen in a desktop
+  `-featureleveles31` run; no capture from a phone with that dome exists in the repo). The first
+  fix of all was `BP_Sky_Sphere` (2026-09-16), in the same commit as the store captures in
+  `Store/raw/` (their sky has its painted clouds). Desktop draws the atmosphere itself and is
+  unchanged. The volumetric clouds are a desktop feature, so under the mobile renderer `M_SkySphere`
+  draws its own flat cloud layer from the generated `T_Clouds` map (`_SKY_CLOUD_HLSL` in
+  `Scripts/build_level.py`); the sky light captures the dome, so those clouds also whiten the
+  ambient light a little, in every venue.
 - **`mac_build_ios.sh dist`** runs `gen_store_assets.py check --build` before archiving.
 - **Signing note**: automatic signing now uses the wildcard development profile (App ID prefix
   `Z59P7WSAM2`); the Store profile carries `X34Z46H22Q`. A dev install over a build with the other

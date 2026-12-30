@@ -107,6 +107,7 @@ def import_all():
     tex["caustics"] = import_file("T_Caustics.png", TEX_PATH, srgb=False)
     tex["grass_d"] = import_file("T_Grass_D.png", TEX_PATH)
     tex["water_n"] = import_file("T_Water_N.png", TEX_PATH, is_normal=True)
+    tex["clouds"] = import_file("T_Clouds.png", TEX_PATH, srgb=False)
     import_file("S_AmbientSurface.wav", AUD_PATH)
     import_file("S_AmbientUnderwater.wav", AUD_PATH)
     return tex
@@ -1944,7 +1945,36 @@ def build_water_material(tex):
     return mat
 
 
-def build_sky_material():
+# The phone sky's clouds. The mobile renderer does not draw the level's VolumetricCloud, so without
+# this the sky on a phone is an empty gradient. One flat layer: the view ray is carried out to a
+# plane overhead (d.xy / d.z, with the horizon pulled in so the layer curves down toward it), the
+# tileable density map T_Clouds is read at two scales drifting at different speeds, and a threshold
+# turns the sum into separate patches. They are lit like fair-weather cumulus: near-white from the
+# sun's illuminance (mostly desaturated, because a low sun would turn them tan), with a grey
+# underside where the layer is thick. Toward the horizon they thin out and blend into the haze.
+# Two texture reads and a few ALU ops on sky pixels only.
+_SKY_CLOUD_HLSL = r"""
+float3 d = normalize(-Cam);
+float up = d.z;
+float2 p = d.xy / max(up + 0.18, 0.05);
+float2 uv1 = p * CloudScale + Time * float2(0.0021, 0.0009) * CloudDrift;
+float2 uv2 = p * CloudScale * 2.9 + Time * float2(0.0034, -0.0013) * CloudDrift;
+float n1 = Texture2DSample(Tex, TexSampler, uv1).r;
+float n2 = Texture2DSample(Tex, TexSampler, uv2).r;
+float n = n1 * 0.72 + n2 * 0.28;
+float edge = 1.0 - CloudCoverage;
+float cov = smoothstep(edge, edge + CloudSoftness, n);
+float thick = smoothstep(edge + CloudSoftness, edge + CloudSoftness + 0.22, n);
+float horizon = smoothstep(0.015, 0.20, up);
+float grey = dot(Illum, float3(0.30, 0.50, 0.20));
+float3 white = lerp(float3(grey, grey, grey), Illum, 0.2) * CloudBrightness;
+float3 lit = lerp(white, white * CloudShade * float3(0.84, 0.90, 1.0), thick);
+float3 hazed = lerp(Lum * 1.15, lit, lerp(0.55, 1.0, horizon));
+return lerp(Lum, hazed, cov * horizon * CloudOpacity);
+"""
+
+
+def build_sky_material(tex=None):
     """M_SkySphere: the sky dome material the mobile renderer needs.
 
     On desktop, SkyAtmosphere paints the background by itself. The mobile renderer (iOS, Android)
@@ -1952,6 +1982,10 @@ def build_sky_material():
     and the screen says "SkyAtmosphere needs a mesh with an IsSky material on mobile". This is the
     engine's own recipe: unlit, two-sided, emissive = SkyAtmosphereViewLuminance. On desktop the
     dome draws the same atmosphere, so both look alike.
+
+    The ES3.1 branch adds a flat cloud layer (_SKY_CLOUD_HLSL) when T_Clouds is there, because the
+    volumetric clouds the desktop sky has are not drawn on mobile. The desktop branch is the bare
+    atmosphere, as before.
     """
     mat = new_material("M_SkySphere")
     set_props(mat, [("shading_model", unreal.MaterialShadingModel.MSM_UNLIT),
@@ -1959,8 +1993,30 @@ def build_sky_material():
                     ("is_sky", True),
                     ("used_with_static_lighting", False)], "M_SkySphere")
     lum = node(mat, unreal.MaterialExpressionSkyAtmosphereViewLuminance, -400, 0)
-    connect_prop(lum, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    MEL.recompile_material(mat)
+    out = lum
+    cloud_tex = (tex or {}).get("clouds")
+    if cloud_tex:
+        cam = node(mat, unreal.MaterialExpressionCameraVectorWS, -900, 200)
+        illum = node(mat, unreal.MaterialExpressionSkyAtmosphereLightIlluminance, -900, 300)
+        ttime = node(mat, unreal.MaterialExpressionTime, -900, 400)
+        tobj = node(mat, unreal.MaterialExpressionTextureObject, -900, 500, texture=cloud_tex)
+        names = ["CloudScale", "CloudCoverage", "CloudSoftness", "CloudBrightness", "CloudShade",
+                 "CloudOpacity", "CloudDrift"]
+        clouds = custom_node(mat, -500, 300, _SKY_CLOUD_HLSL, ["Lum", "Cam", "Illum", "Tex", "Time"] + names,
+                             "CMOT_FLOAT3", "PhoneClouds")
+        for i, (name, default) in enumerate(zip(names, [0.14, 0.50, 0.10, 0.14, 0.74, 0.95, 0.5])):
+            p = node(mat, unreal.MaterialExpressionScalarParameter, -900, 600 + 90 * i, parameter_name=name,
+                     default_value=default)
+            connect(p, "", clouds, name)
+        for src, pin in [(lum, "Lum"), (cam, "Cam"), (illum, "Illum"), (tobj, "Tex"), (ttime, "Time")]:
+            connect(src, "", clouds, pin)
+        out = mobile_switch(mat, -150, 150, lum, clouds, "M_SkySphere clouds")
+        # The drift multiplies Time, which loses its fraction in half precision within minutes.
+        use_full_precision(mat, "M_SkySphere")
+    else:
+        warn("M_SkySphere: no T_Clouds texture, the phone sky is built without clouds")
+    connect_prop(out, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat, instanced=False)
     return mat
 
 
@@ -1984,7 +2040,7 @@ def build_materials(tex):
                      ("pp", lambda: build_underwater_pp(tex)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex)),
                      ("water", lambda: build_water_material(tex)),
-                     ("sky", build_sky_material)]:
+                     ("sky", lambda: build_sky_material(tex))]:
         try:
             mats[name] = fn()
         except Exception as e:
