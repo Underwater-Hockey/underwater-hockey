@@ -8,9 +8,14 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/GameUserSettings.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMisc.h"
+#include "HAL/PlatformTime.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "UObject/SoftObjectPath.h"
@@ -66,6 +71,12 @@ namespace
 
 	TWeakObjectPtr<UMaterialParameterCollection> GSnkQualityMpc;
 	bool GSnkQualityMpcMissingWarned = false;
+
+	// Pending PC resolution confirmation (reverts automatically if not confirmed within deadline).
+	bool GSnkResConfirmPending = false;
+	double GSnkResConfirmDeadline = 0.0;
+	FIntPoint GSnkPendingPrevRes = FIntPoint::ZeroValue;
+	EWindowMode::Type GSnkPendingPrevMode = EWindowMode::Windowed;
 
 	struct FSnkWorldGraphicsState
 	{
@@ -412,6 +423,7 @@ namespace
 
 		if (World->WorldType == EWorldType::PIE)
 		{
+			if (GSnkResConfirmPending) { USnorkelerGraphicsSettings::RevertPendingResolution(); }
 			const int32 Restored = RestoreSavedCVars();
 			GSnkActivePawnDetailMultiplier = 1.0f;
 			GSnkActiveSceneryMinimal = false;
@@ -476,11 +488,86 @@ UwhGraphics::Preset USnorkelerGraphicsSettings::GetEffectivePreset(const UWorld*
 	return UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar());
 }
 
+bool USnorkelerGraphicsSettings::IsPcAutoPassthrough(const UWorld* World)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	return !UwhGraphics::IsPhone(Plat)
+		&& GetDefaultQualityCvar() < 0
+		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+		&& !GSnkGraphicsSaved.HasAnyOverride();
+}
+
 UwhGraphics::Settings USnorkelerGraphicsSettings::GetResolvedSettings(const UWorld* World)
 {
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
 	return UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar());
+}
+
+UwhGraphics::Settings USnorkelerGraphicsSettings::GetActiveSettings(const UWorld* World)
+{
+	if (!IsPcAutoPassthrough(World))
+	{
+		return GetResolvedSettings(World);
+	}
+
+	// PC Auto passthrough: report the actual CVars and scene state currently in use, not the Ultra table.
+	UwhGraphics::Settings S = UwhGraphics::PresetSettings(UwhGraphics::Platform::Desktop, UwhGraphics::Preset::Ultra);
+	auto ReadInt = [](const TCHAR* Name, int32 Fallback) -> int32
+	{
+		if (const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			return Var->GetInt();
+		}
+		return Fallback;
+	};
+	auto ReadFloat = [](const TCHAR* Name, float Fallback) -> float
+	{
+		if (const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			return Var->GetFloat();
+		}
+		return Fallback;
+	};
+
+	const float RawSp = ReadFloat(TEXT("r.ScreenPercentage"), 0.f);
+	S.ScreenPercentage = (RawSp <= 0.f) ? 100.f : UwhGraphics::SanitizeRenderScale(UwhGraphics::Platform::Desktop, RawSp);
+	const float RawFps = ReadFloat(TEXT("t.MaxFPS"), 0.f);
+	S.FrameCap = (RawFps <= 0.5f) ? 0 : UwhGraphics::SanitizeFrameCap(FMath::RoundToInt(RawFps));
+	S.ShadowQuality             = FMath::Clamp(ReadInt(TEXT("sg.ShadowQuality"), S.ShadowQuality), 0, 3);
+	S.GlobalIlluminationQuality = FMath::Clamp(ReadInt(TEXT("sg.GlobalIlluminationQuality"), S.GlobalIlluminationQuality), 0, 3);
+	S.ReflectionQuality         = FMath::Clamp(ReadInt(TEXT("sg.ReflectionQuality"), S.ReflectionQuality), 0, 3);
+	S.PostProcessQuality        = FMath::Clamp(ReadInt(TEXT("sg.PostProcessQuality"), S.PostProcessQuality), 1, 3);
+	S.AntiAliasingQuality       = FMath::Clamp(ReadInt(TEXT("sg.AntiAliasingQuality"), S.AntiAliasingQuality), 0, 3);
+	S.VolumetricFog             = (ReadInt(TEXT("r.VolumetricFog"), 1) != 0);
+
+	if (const IConsoleVariable* AaMethod = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
+	{
+		const int32 Method = AaMethod->GetInt();
+		if (Method == 0)      { S.AntiAliasingQuality = 0; }
+		else if (Method == 1) { S.AntiAliasingQuality = 1; }
+	}
+
+	if (World)
+	{
+		if (UMaterialParameterCollection* Mpc = GSnkQualityMpc.Get())
+		{
+			if (UMaterialParameterCollectionInstance* Inst = const_cast<UWorld*>(World)->GetParameterCollectionInstance(Mpc))
+			{
+				float WaterVal = 1.f;
+				float ShaftsVal = 16.f;
+				Inst->GetScalarParameterValue(SnkMpcWaterQualityName, WaterVal);
+				Inst->GetScalarParameterValue(SnkMpcLightShaftSamplesName, ShaftsVal);
+				S.Water = (WaterVal >= 0.5f) ? UwhGraphics::WaterQuality::Full : UwhGraphics::WaterQuality::Simple;
+				S.LightShaftSamples = FMath::RoundToInt(ShaftsVal);
+			}
+		}
+	}
+
+	S.PawnDetailMultiplier = GSnkActivePawnDetailMultiplier;
+	S.Scenery = GSnkActiveSceneryMinimal ? UwhGraphics::SceneryQuality::Minimal : UwhGraphics::SceneryQuality::Full;
+	return S;
 }
 
 float USnorkelerGraphicsSettings::GetActivePawnDetailMultiplier()
@@ -546,6 +633,9 @@ void USnorkelerGraphicsSettings::Apply(UWorld* World)
 		SetCVarInt(TEXT("sg.GlobalIlluminationQuality"), S.GlobalIlluminationQuality);
 		SetCVarInt(TEXT("sg.ReflectionQuality"), S.ReflectionQuality);
 		SetCVarInt(TEXT("r.VolumetricFog"), S.VolumetricFog ? 1 : 0);
+		// Map AntiAliasingQuality to UE AA method on PC: 0=Off, 1=FXAA, 2/3=TSR (UE 5.8 default).
+		const int32 AaMethod = (S.AntiAliasingQuality <= 0) ? 0 : (S.AntiAliasingQuality == 1 ? 1 : 4);
+		SetCVarInt(TEXT("r.AntiAliasingMethod"), AaMethod);
 		ApplyCausticLightFunction(World, S.CausticLightFunction);
 	}
 
@@ -605,13 +695,21 @@ void USnorkelerGraphicsSettings::SetPreset(UWorld* World, UwhGraphics::Preset Ne
 	Apply(World);
 }
 
+static void SeedCustomIfPcAuto(const UWorld* World)
+{
+	if (USnorkelerGraphicsSettings::IsPcAutoPassthrough(World))
+	{
+		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+		GSnkGraphicsSaved = UwhGraphics::SeedCustomFromActive(Plat, USnorkelerGraphicsSettings::GetActiveSettings(World));
+	}
+}
+
 void USnorkelerGraphicsSettings::SetRenderScale(UWorld* World, float RawScale, bool bSaveChoice)
 {
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
-
+	SeedCustomIfPcAuto(World);
 	GSnkGraphicsSaved.RenderScale = UwhGraphics::SanitizeRenderScale(Plat, RawScale);
-
 	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
 	Apply(World);
 }
@@ -620,11 +718,264 @@ void USnorkelerGraphicsSettings::SetFrameCap(UWorld* World, int32 RawFps, bool b
 {
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
-
+	SeedCustomIfPcAuto(World);
 	GSnkGraphicsSaved.FrameCap = UwhGraphics::SanitizeFrameCap(RawFps);
-
 	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
 	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetShadowQuality(UWorld* World, int32 Quality, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	GSnkGraphicsSaved.ShadowQuality = FMath::Clamp(Quality, 0, UwhGraphics::IsPhone(Plat) ? 2 : 3);
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetWaterQuality(UWorld* World, UwhGraphics::WaterQuality Water, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	GSnkGraphicsSaved.Water = Water;
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetPawnDetailMultiplier(UWorld* World, float Multiplier, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	GSnkGraphicsSaved.PawnDetailMultiplier = FMath::Clamp(Multiplier, 0.25f, 2.0f);
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetSceneryQuality(UWorld* World, UwhGraphics::SceneryQuality Scenery, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	GSnkGraphicsSaved.Scenery = Scenery;
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetLumenEnabled(UWorld* World, bool bEnabled, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	if (UwhGraphics::IsPhone(Plat)) { return; }
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	const int32 Level = bEnabled ? 2 : 0;
+	GSnkGraphicsSaved.GlobalIlluminationQuality = Level;
+	GSnkGraphicsSaved.ReflectionQuality = Level;
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+
+void USnorkelerGraphicsSettings::SetAntiAliasingQuality(UWorld* World, int32 Quality, bool bSaveChoice)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	LoadGraphicsOnce(Plat);
+	SeedCustomIfPcAuto(World);
+	GSnkGraphicsSaved.AntiAliasingQuality = FMath::Clamp(Quality, 0, UwhGraphics::IsPhone(Plat) ? 2 : 3);
+	if (bSaveChoice) { SaveGraphicsToIni(Plat); }
+	Apply(World);
+}
+TArray<int32> USnorkelerGraphicsSettings::GetSupportedFrameRates(const UWorld* World)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	const int32 MaxHz = FPlatformMisc::GetMaxRefreshRate();
+	const std::vector<int> StdRates = UwhGraphics::SupportedFrameRatesForDisplay(Plat, MaxHz);
+	TArray<int32> Out;
+	Out.Reserve(static_cast<int32>(StdRates.size()));
+	for (int Rate : StdRates) { Out.Add(Rate); }
+	return Out;
+}
+
+USnorkelerGameUserSettings::USnorkelerGameUserSettings(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	bEnableScalabilitySettings = false;
+}
+
+void USnorkelerGameUserSettings::LoadSettings(bool bForceReload)
+{
+	// If a player already has [/Script/Engine.GameUserSettings] from before this
+	// subclass existed and no subclass section yet, seed from the base section first.
+	if (GConfig && !GConfig->DoesSectionExist(*GetClass()->GetPathName(), GGameUserSettingsIni)
+		&& GConfig->DoesSectionExist(TEXT("/Script/Engine.GameUserSettings"), GGameUserSettingsIni))
+	{
+		LoadConfig(UGameUserSettings::StaticClass(), *GGameUserSettingsIni);
+	}
+	Super::LoadSettings(bForceReload);
+	bEnableScalabilitySettings = false;
+}
+
+void USnorkelerGameUserSettings::SaveSettings()
+{
+	// While a resolution confirmation is open, write the last confirmed resolution and
+	// window mode to disk while leaving the live object on the unconfirmed preview mode.
+	// That way VSync/WindowMode saves or engine shutdown (PreExit) never persist an
+	// unconfirmed mode, and pressing KEEP still saves what is currently on screen.
+	if (GSnkResConfirmPending && GSnkPendingPrevRes.X > 0 && GSnkPendingPrevRes.Y > 0)
+	{
+		const FIntPoint LiveRes = GetScreenResolution();
+		const EWindowMode::Type LiveMode = GetFullscreenMode();
+		SetScreenResolution(GSnkPendingPrevRes);
+		SetFullscreenMode(GSnkPendingPrevMode);
+		Super::SaveSettings();
+		SetScreenResolution(LiveRes);
+		SetFullscreenMode(LiveMode);
+		return;
+	}
+	Super::SaveSettings();
+}
+
+bool USnorkelerGraphicsSettings::GetVSyncEnabled()
+{
+	const UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	return GUS ? GUS->IsVSyncEnabled() : false;
+}
+
+void USnorkelerGraphicsSettings::SetVSyncEnabled(bool bEnable)
+{
+	if (!ShouldApplyGraphics()) { return; }
+	UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (!GUS) { return; }
+	GUS->SetVSyncEnabled(bEnable);
+	FString ConfigSection = TEXT("SystemSettings");
+#if WITH_EDITOR
+	if (GIsEditor) { ConfigSection = TEXT("SystemSettingsEditor"); }
+#endif
+	int32 UnusedVSync = 0;
+	if (!GConfig || !GConfig->GetInt(*ConfigSection, TEXT("r.Vsync"), UnusedVSync, GEngineIni))
+	{
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync")))
+		{
+			Var->Set(bEnable ? 1 : 0, ECVF_SetByGameSetting);
+		}
+	}
+	GUS->SaveSettings();
+}
+
+EWindowMode::Type USnorkelerGraphicsSettings::GetWindowMode()
+{
+	const UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	return GUS ? GUS->GetFullscreenMode() : EWindowMode::Windowed;
+}
+
+void USnorkelerGraphicsSettings::SetWindowMode(EWindowMode::Type Mode)
+{
+	if (!ShouldApplyGraphics()) { return; }
+	UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (!GUS) { return; }
+	GUS->SetFullscreenMode(Mode);
+	GUS->ApplyResolutionSettings(false);
+	if (!GSnkResConfirmPending)
+	{
+		GUS->ConfirmVideoMode();
+	}
+	GUS->SaveSettings();
+}
+
+FIntPoint USnorkelerGraphicsSettings::GetScreenResolution()
+{
+	const UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (GUS)
+	{
+		const FIntPoint Res = GUS->GetScreenResolution();
+		if (Res.X > 0 && Res.Y > 0) { return Res; }
+	}
+	return FIntPoint(1280, 720);
+}
+
+TArray<FIntPoint> USnorkelerGraphicsSettings::GetSupportedResolutions()
+{
+	TArray<FIntPoint> Raw;
+	UKismetSystemLibrary::GetSupportedFullscreenResolutions(Raw);
+	TArray<FIntPoint> Filtered;
+	for (const FIntPoint& Res : Raw)
+	{
+		if (Res.X >= 1280 && Res.Y >= 720 && !Filtered.Contains(Res)) { Filtered.Add(Res); }
+	}
+	if (Filtered.Num() == 0)
+	{
+		Filtered = { FIntPoint(1280, 720), FIntPoint(1600, 900), FIntPoint(1920, 1080), FIntPoint(2560, 1440), FIntPoint(3840, 2160) };
+	}
+	const FIntPoint Current = GetScreenResolution();
+	if (Current.X > 0 && Current.Y > 0 && !Filtered.Contains(Current)) { Filtered.Add(Current); }
+	Filtered.Sort([](const FIntPoint& A, const FIntPoint& B) { return (A.X != B.X) ? (A.X < B.X) : (A.Y < B.Y); });
+	return Filtered;
+}
+
+void USnorkelerGraphicsSettings::SetScreenResolutionPending(FIntPoint NewResolution, float ConfirmSeconds)
+{
+	if (!ShouldApplyGraphics() || NewResolution.X <= 0 || NewResolution.Y <= 0) { return; }
+	UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (!GUS) { return; }
+	if (!GSnkResConfirmPending)
+	{
+		GSnkPendingPrevRes = GetScreenResolution();
+		GSnkPendingPrevMode = GUS->GetFullscreenMode();
+		GUS->ConfirmVideoMode();
+	}
+	GUS->SetScreenResolution(NewResolution);
+	GUS->ApplyResolutionSettings(false);
+	GSnkResConfirmPending = true;
+	GSnkResConfirmDeadline = FPlatformTime::Seconds() + FMath::Max(3.0, static_cast<double>(ConfirmSeconds));
+}
+
+void USnorkelerGraphicsSettings::ConfirmPendingResolution()
+{
+	if (!GSnkResConfirmPending) { return; }
+	GSnkResConfirmPending = false;
+	GSnkResConfirmDeadline = 0.0;
+	if (UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr)
+	{
+		GUS->ConfirmVideoMode();
+		GUS->SaveSettings();
+	}
+}
+
+void USnorkelerGraphicsSettings::RevertPendingResolution()
+{
+	if (!GSnkResConfirmPending) { return; }
+	GSnkResConfirmPending = false;
+	GSnkResConfirmDeadline = 0.0;
+	if (UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr)
+	{
+		if (GSnkPendingPrevRes.X > 0 && GSnkPendingPrevRes.Y > 0)
+		{
+			GUS->SetScreenResolution(GSnkPendingPrevRes);
+			GUS->SetFullscreenMode(GSnkPendingPrevMode);
+			GUS->ApplyResolutionSettings(false);
+			GUS->ConfirmVideoMode();
+			GUS->SaveSettings();
+		}
+	}
+}
+
+bool USnorkelerGraphicsSettings::IsResolutionConfirmPending() { return GSnkResConfirmPending; }
+
+float USnorkelerGraphicsSettings::GetResolutionConfirmRemainingSeconds()
+{
+	return GSnkResConfirmPending ? static_cast<float>(FMath::Max(0.0, GSnkResConfirmDeadline - FPlatformTime::Seconds())) : 0.f;
+}
+
+bool USnorkelerGraphicsSettings::TickResolutionConfirm()
+{
+	if (!GSnkResConfirmPending) { return false; }
+	if (FPlatformTime::Seconds() >= GSnkResConfirmDeadline)
+	{
+		RevertPendingResolution();
+		return true;
+	}
+	return false;
 }
 
 void USnorkelerGraphicsSettings::ApplySceneryToWorld(UWorld* World, bool bVenueJustReset)
