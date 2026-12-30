@@ -54,6 +54,14 @@ reasons for this design:
 * The iOS config renders **no dynamic point lights at all** (`r.MobileNumDynamicPointLights=0`).
 * A roof that shadowed the hall would leave its lighting to one mobile shadow cascade.
 
+### What each venue sounds like
+
+The level's surface bed is outdoor air (wind, lapping, birds), so it stays with the OUTDOOR POOL.
+The INDOOR POOL plays a hall bed (ventilation, reverberant laps and far splashes) and the BEACH POOL
+a shore bed (surf, a far roar, a breeze) in its place, at the same level and through the same
+above / below water fade. Both are synthesised at run time; `snorkeler.VenueAmbience 0` turns them
+off. Design and measurements: `docs/audio.md` "Venue ambience".
+
 ### THE POOL DECK: the kit every pool has (all three venues)
 
 `BuildDeck`, built with whichever venue is chosen first and shown in every venue. Placed round what

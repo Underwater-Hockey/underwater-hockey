@@ -127,6 +127,59 @@ A teleport (a move longer than `TeleportDistance` 250 cm in one tick) fires noth
     `SurfaceAmbienceMuffledCutoff` 350 Hz.
 * **Without the voice**, the old crossfade applies unchanged.
 
+## Venue ambience
+
+`S_AmbientSurface` is outdoor air: wind and birds. It is right for the OUTDOOR POOL and wrong inside a
+hall or beside the sea, so `ASnorkelerVenue` (`docs/venues.md`) swaps the sound on the swimmer's
+surface-ambience voice while one of the other venues is chosen:
+
+| Venue | Bed | What is in it |
+|---|---|---|
+| OUTDOOR POOL | the level's `S_AmbientSurface` | unchanged |
+| INDOOR POOL | hall | ventilation rumble (38-150 Hz) and a broader rush of air, a faint 87 Hz fan note, laps and a few far splashes through a 2.8 s reverberation, the gutter's trickle. No voices, whistles, wind or birds. |
+| BEACH POOL | shore | four waves in 30 s, each a 3 s swell, a break and a hiss back down the sand, none the same size or gap, over a far roar and a light breeze |
+
+Only the sound changes. The swimmer's own `UpdateAmbience` still sets the volume and the low-pass, so
+every venue's bed has the same level at the surface, closes down the same way as the camera goes
+under, and is silent on the bottom.
+
+* **No assets.** `SnorkelerVenueAmbienceDsp.h` (plain C++17, no Unreal types) renders each bed once,
+  the first time its venue is chosen, into a 30 s stereo loop at 22.05 kHz (2.6 MB as 16-bit).
+  `SnorkelerVenueAmbience.cpp` plays it through a `USoundWaveProcedural` that is handed the next half
+  second of the loop whenever the mixer runs short. Rendering took 93-128 ms on the development PC;
+  it has not been timed on a phone.
+* **No seam.** Nothing is crossfaded: every noise source is filtered round the loop (one settling pass,
+  then the pass that is kept), every slow modulation has a whole number of cycles in 30 s, the fan
+  note is snapped to a whole number of cycles, the reverberation is run round the loop the same way,
+  and every splash or wave that runs past the end wraps to the start.
+* **Level.** Both beds are normalised to the RMS of `S_AmbientSurface` (-21.1 dBFS) and soft-limited
+  (linear to 0.5, a tanh shoulder toward 0.9; peaks are 0.52 and 0.76).
+* **Where it is heard.** Wherever the level's bed is: with the camera above the water, i.e. third
+  person at the surface and on the deck. In the mask view the eye rides 10 cm under the surface, so
+  the surface bed is already faded out there and stays so.
+* **Off switch.** `snorkeler.VenueAmbience 0` (or `bVenueAmbience` on the venue actor) puts the
+  level's bed back in every venue, live. `IndoorAmbienceVolume` / `BeachAmbienceVolume`
+  (`Venue|Sound`) scale a bed; they are read when the bed is first rendered.
+* **Inert** under `-nullrhi` and `-nosound`, and when the level's bed is missing (the swimmer then
+  plays no surface bed at all, and the venue leaves that alone).
+
+Checked without the engine by `python3 tests/test_venue_ambience.py` (loop seam, level against the
+outdoor bed, clipping, DC, stereo width, same output on every run, hall steadier and duller than
+surf; `--wav DIR` writes both beds to listen to). Checked in the engine by recording the master
+output through the non-realtime renderer (`-DeterministicAudio`, which opens no sound device), in
+third person at the surface, through a dive, on the bottom and back up:
+
+| | OUTDOOR | INDOOR | BEACH |
+|---|---|---|---|
+| At the surface, RMS (water voice muted) | -39.8 dBFS | -40.3 dBFS | -40.4 dBFS |
+| On the bottom | below -95 dBFS | below -95 dBFS | below -95 dBFS |
+| Share of energy above 4 kHz | -15.2 dB | -17.1 dB | -10.3 dB |
+
+With the water voice on the three venues measure -38.7 / -39.1 / -39.3 dBFS, and with
+`snorkeler.VenueAmbience 0` all three record the outdoor bed's spectrum. The recording ran through
+the loop seam in each venue with no gap and no step larger than the signal's own. **Nobody has listened to these beds on a device**: what is known is how they measure,
+not how they sound.
+
 ## Levels (offline render, 48 kHz, 10 s of each steady state)
 
 "Mix" includes kicks, laps, breathing and trickles. "Bed" mutes every event, so it is only what plays
