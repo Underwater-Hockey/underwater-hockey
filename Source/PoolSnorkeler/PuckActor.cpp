@@ -5,6 +5,7 @@
 #include "UwhPlaybookSubsystem.h"
 #include "UwhPuckSkid.h"
 #include "UwhPuckIntercept.h"
+#include "UwhPuckRebound.h"
 #include "UwhGoalActor.h"
 #include "Components/BoxComponent.h"
 #include "HAL/IConsoleManager.h"
@@ -34,6 +35,28 @@ static TAutoConsoleVariable<int32> CVarSnorkelerPuckIntercept(
 bool APuckActor::IsPuckInterceptEnabled()
 {
 	return CVarSnorkelerPuckIntercept.GetValueOnGameThread() != 0;
+}
+
+static TAutoConsoleVariable<int32> CVarSnorkelerPuckWallRebound(
+	TEXT("snorkeler.PuckWallRebound"),
+	1,
+	TEXT("Enable deterministic split-step wall rebounds for sliding and flying pucks (0 = disabled, exact pre-rebound behaviour)."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarSnorkelerPuckBodyDeflect(
+	TEXT("snorkeler.PuckBodyDeflect"),
+	1,
+	TEXT("Enable gameplay-capsule swimmer body deflections for sliding and low-flying pucks (0 = disabled)."),
+	ECVF_Default);
+
+bool APuckActor::IsPuckWallReboundEnabled()
+{
+	return CVarSnorkelerPuckWallRebound.GetValueOnGameThread() != 0;
+}
+
+bool APuckActor::IsPuckBodyDeflectEnabled()
+{
+	return CVarSnorkelerPuckBodyDeflect.GetValueOnGameThread() != 0;
 }
 
 namespace
@@ -494,6 +517,7 @@ void APuckActor::ResetTo(const FVector& NewLocation)
 	LastLauncher = nullptr;
 	LastLaunchWorldTime = -1000.0;
 	InterceptLockUntil = -1000.0;
+	BodyDeflectLockUntil = -1000.0;
 
 	FVector L = NewLocation;
 	L.Z = GetRestZ();
@@ -577,6 +601,67 @@ bool APuckActor::ClampToWater(FVector& InOutLocation) const
 FVector APuckActor::GetPredictedRestLocation() const
 {
 	FVector L = GetActorLocation();
+	if (IsPuckWallReboundEnabled() && bHasWaterBox && (Motion == EPuckMotion::Sliding || Motion == EPuckMotion::Flying))
+	{
+		const FBox Basin = WaterBox.ExpandBy(FVector(-WallInset, -WallInset, 0.f));
+		const FUwhArenaBox2D Arena{ Basin.Min.X, Basin.Max.X, Basin.Min.Y, Basin.Max.Y };
+		FUwhWallReboundParams WParams;
+		WParams.NormalRestitution = static_cast<double>(WallNormalRestitution);
+		WParams.TangentRetention  = static_cast<double>(WallTangentRetention);
+		WParams.MinReboundSpeed   = static_cast<double>(WallMinReboundSpeed);
+
+		if (Motion == EPuckMotion::Sliding)
+		{
+			const double Decel = static_cast<double>(FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration));
+			const FUwhSlideReboundResult Res = UwhStepSlideWithWallRebounds(
+				L.X, L.Y, MotionDir.X, MotionDir.Y, static_cast<double>(SlideSpeed), Decel, 1e6, Arena, WParams);
+			return FVector(Res.EndX, Res.EndY, static_cast<double>(GetRestZ()));
+		}
+		else
+		{
+			// Check if the flight hits a wall mid-air before touchdown.
+			const FVector Touchdown = FlightOrigin + MotionDir * static_cast<double>(FlightRange);
+			const FUwhWallHit2D FHit = UwhFindFirstWallHit2D(FlightOrigin.X, FlightOrigin.Y, Touchdown.X, Touchdown.Y, Arena);
+			if (FHit.bHit)
+			{
+				FUwhPuckStepSpeed FSpd;
+				FSpd.Kind = EUwhPuckStepKind::Flying;
+				FSpd.FlightRange = static_cast<double>(FlightRange);
+				FSpd.FlightDuration = static_cast<double>(FlightDuration);
+				FSpd.WaterDrag = static_cast<double>(FlickWaterDrag);
+				FSpd.Along0 = 0.0;
+				FSpd.Along1 = 1.0;
+				const double VHit = UwhPuckSpeedAtU(FSpd, FHit.TimeU);
+				double Rvx = 0.0, Rvy = 0.0;
+				UwhReflectWallVelocity2D(MotionDir.X * VHit, MotionDir.Y * VHit, FHit, WParams, Rvx, Rvy);
+				const double NewV = std::hypot(Rvx, Rvy);
+				if (NewV < WParams.MinReboundSpeed)
+				{
+					return FVector(FHit.HitX, FHit.HitY, static_cast<double>(GetRestZ()));
+				}
+				const double BounceV = std::min(NewV, static_cast<double>(FlickWallMaxBounceSpeed));
+				const FUwhSlideReboundResult Res = UwhStepSlideWithWallRebounds(
+					FHit.HitX + FHit.NormalX * WParams.PushInEpsilon,
+					FHit.HitY + FHit.NormalY * WParams.PushInEpsilon,
+					Rvx / NewV, Rvy / NewV, BounceV, static_cast<double>(FMath::Max(1.f, SlideDeceleration)), 1e6, Arena, WParams);
+				return FVector(Res.EndX, Res.EndY, static_cast<double>(GetRestZ()));
+			}
+			const FUwhPuckSkid Skid = SnorkelerPuckLandingSkid(FlightRange, FlightDuration, FlickWaterDrag,
+				LandingSlideDistance, LandingSlideSeconds);
+			if (Skid.Distance > 0.f && Skid.Decel > 0.f)
+			{
+				const FUwhSlideReboundResult Res = UwhStepSlideWithWallRebounds(
+					Touchdown.X, Touchdown.Y, MotionDir.X, MotionDir.Y,
+					static_cast<double>(Skid.Speed), static_cast<double>(Skid.Decel), 1e6, Arena, WParams);
+				return FVector(Res.EndX, Res.EndY, static_cast<double>(GetRestZ()));
+			}
+			FVector Out = Touchdown;
+			Out.Z = GetRestZ();
+			ClampToWater(Out);
+			return Out;
+		}
+	}
+
 	if (Motion == EPuckMotion::Sliding)
 	{
 		const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
@@ -720,10 +805,15 @@ void APuckActor::UpdateEdgeOrientation(float DeltaSeconds, float TargetBlend, fl
 
 bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const FUwhPuckStepSpeed& StepSpeed)
 {
-	if (!IsPuckInterceptEnabled()) { return false; }
+	const bool bBladeEnabled = IsPuckInterceptEnabled();
+	const bool bBodyEnabled  = IsPuckBodyDeflectEnabled();
+	if (!bBladeEnabled && !bBodyEnabled) { return false; }
 	UWorld* World = GetWorld();
 	if (!World) { return false; }
-	if (World->GetTimeSeconds() < InterceptLockUntil) { return false; }
+	const double NowCheck = World->GetTimeSeconds();
+	const bool bCanBlade = bBladeEnabled && (NowCheck >= InterceptLockUntil);
+	const bool bCanBody  = bBodyEnabled  && (NowCheck >= BodyDeflectLockUntil);
+	if (!bCanBlade && !bCanBody) { return false; }
 
 	// Only live play: respect PuckReturn and every dead ball.
 	if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
@@ -759,9 +849,23 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 	Params.FacingTakeSpeedCmPerSec = static_cast<double>(FMath::Max(0.f, InterceptFacingTakeSpeed));
 	Params.MinFacingDot            = static_cast<double>(InterceptMinFacingDot);
 
+	FUwhBodyDeflectParams BodyParams;
+	BodyParams.CapsuleRadiusCm       = static_cast<double>(FMath::Max(1.f, BodyCapsuleRadius));
+	BodyParams.FrontExtentCm         = static_cast<double>(FMath::Max(0.f, BodyFrontExtent));
+	BodyParams.BackExtentCm          = static_cast<double>(FMath::Max(0.f, BodyBackExtent));
+	BodyParams.MaxHeightAboveFloorCm = static_cast<double>(FMath::Max(0.f, BodyMaxHeight));
+	BodyParams.NormalRestitution     = static_cast<double>(BodyNormalRestitution);
+	BodyParams.TangentRetention      = static_cast<double>(BodyTangentRetention);
+	BodyParams.MinDeflectSpeed       = static_cast<double>(BodyMinDeflectSpeed);
+	BodyParams.PushOutClearanceCm    = static_cast<double>(BodyPushOutClearance);
+
 	ASnorkelerCharacter* BestSwimmer = nullptr;
 	FUwhInterceptHit BestHit;
 	BestHit.TimeU = 2.0;
+
+	ASnorkelerCharacter* BestBodySwimmer = nullptr;
+	FUwhBodyDeflectHit BestBodyHit;
+	BestBodyHit.TimeU = 2.0;
 
 	const ASnorkelerCharacter* Launcher = LastLauncher.Get();
 	const ASnorkelerCharacter* Victim = StealVictim.Get();
@@ -789,31 +893,106 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 			if (Playbook->IsPassReservedAgainst(Swimmer)) { continue; }
 		}
 
-		const FVector B0 = Swimmer->GetPrevStickPoint();
-		const FVector B1 = Swimmer->GetStickPoint();
-		const FVector Fwd = Swimmer->GetStickPushDirection();
-		const FUwhInterceptHit Hit = UwhSweptBladeIntercept(
-			VP0, VP1,
-			FUwhVec3{ B0.X, B0.Y, B0.Z },
-			FUwhVec3{ B1.X, B1.Y, B1.Z },
-			RestZ,
-			StepSpeed,
-			Fwd.X, Fwd.Y,
-			Params);
-		if (!Hit.bHit) { continue; }
-
-		const bool bEarlier = (Hit.TimeU < BestHit.TimeU - 1e-6);
-		const bool bSameTimeCloser = (FMath::Abs(Hit.TimeU - BestHit.TimeU) <= 1e-6)
-			&& (Hit.DistXY < BestHit.DistXY - 1e-4
-				|| (FMath::Abs(Hit.DistXY - BestHit.DistXY) <= 1e-4 && BestSwimmer && Swimmer->GetName() < BestSwimmer->GetName()));
-		if (!BestSwimmer || bEarlier || bSameTimeCloser)
+		if (bCanBlade)
 		{
-			BestSwimmer = Swimmer;
-			BestHit = Hit;
+			const FVector B0 = Swimmer->GetPrevStickPoint();
+			const FVector B1 = Swimmer->GetStickPoint();
+			const FVector Fwd = Swimmer->GetStickPushDirection();
+			const FUwhInterceptHit Hit = UwhSweptBladeIntercept(
+				VP0, VP1,
+				FUwhVec3{ B0.X, B0.Y, B0.Z },
+				FUwhVec3{ B1.X, B1.Y, B1.Z },
+				RestZ,
+				StepSpeed,
+				Fwd.X, Fwd.Y,
+				Params);
+			if (Hit.bHit)
+			{
+				const bool bEarlier = (Hit.TimeU < BestHit.TimeU - 1e-6);
+				const bool bSameTimeCloser = (FMath::Abs(Hit.TimeU - BestHit.TimeU) <= 1e-6)
+					&& (Hit.DistXY < BestHit.DistXY - 1e-4
+						|| (FMath::Abs(Hit.DistXY - BestHit.DistXY) <= 1e-4 && BestSwimmer && Swimmer->GetName() < BestSwimmer->GetName()));
+				if (!BestSwimmer || bEarlier || bSameTimeCloser)
+				{
+					BestSwimmer = Swimmer;
+					BestHit = Hit;
+				}
+			}
+		}
+
+		if (bCanBody)
+		{
+			// Gameplay-space torso+thighs capsule from actor location & heading (matches headless & rendered).
+			const FVector Loc = Swimmer->GetActorLocation();
+			FVector BFwd = Swimmer->GetActorForwardVector().GetSafeNormal2D();
+			if (BFwd.IsNearlyZero()) { BFwd = FVector::ForwardVector; }
+			FUwhBodyCapsule2D Cap;
+			Cap.Ax = Loc.X - BFwd.X * BodyParams.BackExtentCm;
+			Cap.Ay = Loc.Y - BFwd.Y * BodyParams.BackExtentCm;
+			Cap.Bx = Loc.X + BFwd.X * BodyParams.FrontExtentCm;
+			Cap.By = Loc.Y + BFwd.Y * BodyParams.FrontExtentCm;
+			Cap.Radius = BodyParams.CapsuleRadiusCm;
+
+			const FUwhBodyDeflectHit BHit = UwhSweptBodyDeflect(VP0, VP1, Cap, RestZ, StepSpeed, BodyParams);
+			if (BHit.bHit)
+			{
+				const bool bEarlier = (BHit.TimeU < BestBodyHit.TimeU - 1e-6);
+				const bool bTieName = (FMath::Abs(BHit.TimeU - BestBodyHit.TimeU) <= 1e-6)
+					&& BestBodySwimmer && Swimmer->GetName() < BestBodySwimmer->GetName();
+				if (!BestBodySwimmer || bEarlier || bTieName)
+				{
+					BestBodySwimmer = Swimmer;
+					BestBodyHit = BHit;
+				}
+			}
 		}
 	}
 
-	if (!BestSwimmer || EarliestGoalU <= BestHit.TimeU) { return false; }
+	const double EarliestContactU = FMath::Min(BestHit.TimeU, BestBodyHit.TimeU);
+	if ((!BestSwimmer && !BestBodySwimmer) || EarliestGoalU <= EarliestContactU) { return false; }
+
+	// If a body deflection happens strictly earlier than any blade interception, handle body deflection.
+	if (BestBodySwimmer && (!BestSwimmer || BestBodyHit.TimeU < BestHit.TimeU - 1e-6))
+	{
+		const float HitHeightAboveFloor = static_cast<float>(FMath::Max(0.0, BestBodyHit.OutPos.Z - RestZ));
+		FVector SafeLoc(BestBodyHit.OutPos.X, BestBodyHit.OutPos.Y, RestZ);
+		ClampToWater(SafeLoc);
+		MoveKinematic(SafeLoc);
+		if (Motion != EPuckMotion::Sliding && Motion != EPuckMotion::Flying) { return true; }
+
+		const float HitSpeed = static_cast<float>(BestBodyHit.SpeedAtHit);
+		PlayStickHitSound(FMath::Clamp(HitSpeed / 260.f, 0.35f, 0.85f) * 0.55f);
+
+		BodyDeflectLockUntil = Now + static_cast<double>(FMath::Max(0.02f, BodyDeflectCooldown));
+		UE_LOG(LogPuck, Log, TEXT("[BodyDeflect] by=%s from=%s in_v=%.1f out_v=%.1f u=%.3f at=%s"),
+			*BestBodySwimmer->GetName(), Launcher ? *Launcher->GetName() : TEXT("none"),
+			HitSpeed, static_cast<float>(BestBodyHit.OutSpeed), BestBodyHit.TimeU, *SafeLoc.ToCompactString());
+
+		if (BestBodyHit.bStopped)
+		{
+			EnterResting();
+		}
+		else
+		{
+			bLandingSkid = false;
+			Motion = EPuckMotion::Sliding;
+			MotionDir = FVector(BestBodyHit.OutDirX, BestBodyHit.OutDirY, 0.0).GetSafeNormal();
+			SlideSpeed = static_cast<float>(BestBodyHit.OutSpeed);
+			FlightTime = 0.f;
+			FlightDuration = 0.f;
+			EdgeBlend = 0.f;
+			SetActorRotation(PuckFlatOrientation(MotionDir));
+			ResetVisualPresentation();
+		}
+		if (FApp::CanEverRender() && PuckVisualMesh && HitHeightAboveFloor > 0.25f)
+		{
+			KnockdownVisualZOffset = HitHeightAboveFloor;
+			KnockdownVisualAge = 0.f;
+			PuckVisualMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			PuckVisualMesh->SetWorldLocation(GetActorLocation() + FVector(0.0, 0.0, static_cast<double>(KnockdownVisualZOffset)));
+		}
+		return true;
+	}
 
 	FVector HitLoc(BestHit.PuckPos.X, BestHit.PuckPos.Y, RestZ);
 	ClampToWater(HitLoc);
@@ -874,8 +1053,8 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 		{
 			KnockdownVisualZOffset = HitHeightAboveFloor;
 			KnockdownVisualAge = 0.f;
-			PuckVisualMesh->SetRelativeLocationAndRotation(
-				FVector(0.0, 0.0, static_cast<double>(KnockdownVisualZOffset)), FRotator::ZeroRotator);
+			PuckVisualMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			PuckVisualMesh->SetWorldLocation(GetActorLocation() + FVector(0.0, 0.0, static_cast<double>(KnockdownVisualZOffset)));
 		}
 		UE_LOG(LogPuck, Log, TEXT("[Intercept] kind=knockdown role=%s by=%s from=%s speed=%.1f d=%.1f u=%.3f at=%s dir=(%.2f,%.2f)"),
 			InterceptRole, *BestSwimmer->GetName(), Launcher ? *Launcher->GetName() : TEXT("none"),
@@ -886,6 +1065,118 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 
 void APuckActor::TickSlide(float DeltaSeconds)
 {
+	if (IsPuckWallReboundEnabled() && bHasWaterBox)
+	{
+		const FBox Basin = WaterBox.ExpandBy(FVector(-WallInset, -WallInset, 0.f));
+		const FUwhArenaBox2D Arena{ Basin.Min.X, Basin.Max.X, Basin.Min.Y, Basin.Max.Y };
+		FUwhWallReboundParams WParams;
+		WParams.NormalRestitution = static_cast<double>(WallNormalRestitution);
+		WParams.TangentRetention  = static_cast<double>(WallTangentRetention);
+		WParams.MinReboundSpeed   = static_cast<double>(WallMinReboundSpeed);
+
+		float RemDt = DeltaSeconds;
+		for (int32 Bounce = 0; Bounce < 6 && RemDt > 1e-6f && SlideSpeed > 0.f; ++Bounce)
+		{
+			const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
+			const float TimeToStop = SlideSpeed / Decel;
+			const float Step = FMath::Min(RemDt, TimeToStop);
+			const float Travel = FMath::Max(0.f, SlideSpeed * Step - 0.5f * Decel * Step * Step);
+
+			const FVector P0 = GetActorLocation();
+			FVector Cand = P0 + MotionDir * Travel;
+			Cand.Z = GetRestZ();
+
+			const FUwhWallHit2D WallHit = UwhFindFirstWallHit2D(P0.X, P0.Y, Cand.X, Cand.Y, Arena);
+			if (!WallHit.bHit)
+			{
+				if (bLandingSkid)
+				{
+					SkidTravelled += Travel;
+					SkidTime += Step;
+					const float Progress = (SkidTotal > KINDA_SMALL_NUMBER) ? FMath::Clamp(SkidTravelled / SkidTotal, 0.f, 1.f) : 1.f;
+					const float BounceShare = 0.45f;
+					if (Progress < BounceShare)
+					{
+						Cand.Z += static_cast<double>(FMath::Max(0.f, LandingBounceHeight) * FMath::Sin(UE_PI * Progress / BounceShare));
+					}
+					const float TipShare = FMath::Clamp(LandingTipOverFraction, 0.05f, 1.f);
+					EdgeBlend = FMath::Clamp((1.f - Progress) / TipShare, 0.f, 1.f);
+					const float Wobble = LandingWobbleDegrees * (1.f - Progress)
+						* FMath::Sin(2.f * UE_PI * FMath::Max(0.f, LandingWobbleHz) * SkidTime);
+					const FVector Fwd = MotionDir.GetSafeNormal2D();
+					const float TiltDeg = 90.f * EdgeBlend + Wobble * EdgeBlend;
+					SetActorRotation((FQuat(Fwd.IsNearlyZero() ? FVector::ForwardVector : Fwd, FMath::DegreesToRadians(TiltDeg))
+						* PuckFlatOrientation(MotionDir)).GetNormalized());
+				}
+
+				FUwhPuckStepSpeed StepSpeed;
+				StepSpeed.Kind = EUwhPuckStepKind::Sliding;
+				StepSpeed.Speed0 = static_cast<double>(SlideSpeed);
+				StepSpeed.Decel = static_cast<double>(Decel);
+				StepSpeed.Travel = static_cast<double>(Travel);
+				if (TrySweptIntercept(P0, Cand, StepSpeed)) { return; }
+				MoveKinematic(Cand);
+				if (Motion != EPuckMotion::Sliding) { return; }
+
+				SlideSpeed = FMath::Max(0.f, SlideSpeed - Decel * Step);
+				if (SlideSpeed < 1.f) { SlideSpeed = 0.f; }
+				if (!bLandingSkid) { UpdateEdgeOrientation(Step, 0.f, FlickSettleTime); }
+				RemDt = 0.f;
+				break;
+			}
+
+			// Split step cleanly at the exact wall hit time.
+			const double HitDist = WallHit.TimeU * static_cast<double>(Travel);
+			const double VHit = std::sqrt(std::max(0.0, static_cast<double>(SlideSpeed) * static_cast<double>(SlideSpeed) - 2.0 * static_cast<double>(Decel) * HitDist));
+			const float HitDt = static_cast<float>(std::clamp((static_cast<double>(SlideSpeed) - VHit) / static_cast<double>(Decel), 0.0, static_cast<double>(Step)));
+			const FVector HitPt(WallHit.HitX, WallHit.HitY, static_cast<double>(GetRestZ()));
+
+			FUwhPuckStepSpeed SubStepSpeed;
+			SubStepSpeed.Kind = EUwhPuckStepKind::Sliding;
+			SubStepSpeed.Speed0 = static_cast<double>(SlideSpeed);
+			SubStepSpeed.Decel = static_cast<double>(Decel);
+			SubStepSpeed.Travel = HitDist;
+			if (TrySweptIntercept(P0, HitPt, SubStepSpeed)) { return; }
+			MoveKinematic(HitPt);
+			// If moving to the end wall entered a goal trough, the goal already fired and won!
+			if (Motion != EPuckMotion::Sliding) { return; }
+
+			double Rvx = 0.0, Rvy = 0.0;
+			UwhReflectWallVelocity2D(MotionDir.X * VHit, MotionDir.Y * VHit, WallHit, WParams, Rvx, Rvy);
+			const double NewV = std::hypot(Rvx, Rvy);
+			PlayStickHitSound(FMath::Clamp(static_cast<float>(VHit) / 260.f, 0.35f, 0.85f) * 0.55f);
+
+			if (NewV < WParams.MinReboundSpeed)
+			{
+				UE_LOG(LogPuck, Log, TEXT("Puck stopped against the wall at %s"), *HitPt.ToCompactString());
+				EnterResting();
+				return;
+			}
+
+			bLandingSkid = false;
+			EdgeBlend = 0.f;
+			MotionDir = FVector(Rvx / NewV, Rvy / NewV, 0.0).GetSafeNormal();
+			SlideSpeed = static_cast<float>(NewV);
+			SetActorRotation(PuckFlatOrientation(MotionDir));
+			const FVector Nudged(
+				FMath::Clamp(HitPt.X + WallHit.NormalX * WParams.PushInEpsilon, Arena.MinX, Arena.MaxX),
+				FMath::Clamp(HitPt.Y + WallHit.NormalY * WParams.PushInEpsilon, Arena.MinY, Arena.MaxY),
+				static_cast<double>(GetRestZ()));
+			MoveKinematic(Nudged);
+			if (Motion != EPuckMotion::Sliding) { return; }
+
+			UE_LOG(LogPuck, Log, TEXT("[WallRebound] kind=slide in_v=%.1f out_v=%.1f corner=%d at=%s"),
+				static_cast<float>(VHit), SlideSpeed, (WallHit.bHitX && WallHit.bHitY) ? 1 : 0, *HitPt.ToCompactString());
+			RemDt = FMath::Max(0.f, RemDt - HitDt);
+		}
+
+		if (SlideSpeed <= 0.f)
+		{
+			EnterResting();
+		}
+		return;
+	}
+
 	const float Decel = FMath::Max(1.f, bLandingSkid ? SkidDecel : SlideDeceleration);
 	const float TimeToStop = SlideSpeed / Decel;
 	const float Step = FMath::Min(DeltaSeconds, TimeToStop);
@@ -969,7 +1260,79 @@ void APuckActor::TickFlight(float DeltaSeconds)
 	FVector L = FlightOrigin + MotionDir * static_cast<double>(FlightRange * Along1);
 	L.Z = static_cast<double>(GetRestZ() + FlightPeak * SnorkelerPuckFlickHeight(U, FlickApexFraction, FlickSinkExponent));
 
-	if (ClampToWater(L))
+	if (IsPuckWallReboundEnabled() && bHasWaterBox)
+	{
+		const FBox Basin = WaterBox.ExpandBy(FVector(-WallInset, -WallInset, 0.f));
+		const FUwhArenaBox2D Arena{ Basin.Min.X, Basin.Max.X, Basin.Min.Y, Basin.Max.Y };
+		const FUwhWallHit2D WallHit = UwhFindFirstWallHit2D(P0.X, P0.Y, L.X, L.Y, Arena);
+		if (WallHit.bHit)
+		{
+			const FVector HitPt(
+				WallHit.HitX,
+				WallHit.HitY,
+				FMath::Lerp(P0.Z, L.Z, WallHit.TimeU));
+			FUwhPuckStepSpeed SubStepSpeed;
+			SubStepSpeed.Kind = EUwhPuckStepKind::Flying;
+			SubStepSpeed.FlightRange = static_cast<double>(FlightRange);
+			SubStepSpeed.FlightDuration = static_cast<double>(FlightDuration);
+			SubStepSpeed.WaterDrag = static_cast<double>(FlickWaterDrag);
+			SubStepSpeed.Along0 = static_cast<double>(Along0);
+			SubStepSpeed.Along1 = FMath::Lerp(static_cast<double>(Along0), static_cast<double>(Along1), WallHit.TimeU);
+			if (TrySweptIntercept(P0, HitPt, SubStepSpeed)) { return; }
+
+			// Check goal overlap at the wall contact before reflecting (a flick into a goal trough scores).
+			MoveKinematic(HitPt);
+			if (Motion != EPuckMotion::Flying) { return; }
+
+			FUwhWallReboundParams WParams;
+			WParams.NormalRestitution = static_cast<double>(WallNormalRestitution);
+			WParams.TangentRetention  = static_cast<double>(WallTangentRetention);
+			WParams.MinReboundSpeed   = static_cast<double>(WallMinReboundSpeed);
+
+			const double VHit = UwhPuckSpeedAtU(SubStepSpeed, 1.0);
+			double Rvx = 0.0, Rvy = 0.0;
+			UwhReflectWallVelocity2D(MotionDir.X * VHit, MotionDir.Y * VHit, WallHit, WParams, Rvx, Rvy);
+			const double NewV = std::hypot(Rvx, Rvy);
+			PlayStickHitSound(FMath::Clamp(static_cast<float>(VHit) / 260.f, 0.35f, 0.85f) * 0.55f);
+
+			const float HitHeightAboveFloor = static_cast<float>(FMath::Max(0.0, HitPt.Z - static_cast<double>(GetRestZ())));
+			const FVector FloorPt(
+				FMath::Clamp(HitPt.X + WallHit.NormalX * WParams.PushInEpsilon, Arena.MinX, Arena.MaxX),
+				FMath::Clamp(HitPt.Y + WallHit.NormalY * WParams.PushInEpsilon, Arena.MinY, Arena.MaxY),
+				static_cast<double>(GetRestZ()));
+			MoveKinematic(FloorPt);
+			if (Motion != EPuckMotion::Flying) { return; }
+
+			if (NewV < WParams.MinReboundSpeed)
+			{
+				UE_LOG(LogPuck, Log, TEXT("Flick hit the wall at %s"), *FloorPt.ToCompactString());
+				EnterResting();
+			}
+			else
+			{
+				bLandingSkid = false;
+				Motion = EPuckMotion::Sliding;
+				MotionDir = FVector(Rvx / NewV, Rvy / NewV, 0.0).GetSafeNormal();
+				SlideSpeed = static_cast<float>(std::min(NewV, static_cast<double>(FlickWallMaxBounceSpeed)));
+				FlightTime = 0.f;
+				FlightDuration = 0.f;
+				EdgeBlend = 0.f;
+				SetActorRotation(PuckFlatOrientation(MotionDir));
+				ResetVisualPresentation();
+				UE_LOG(LogPuck, Log, TEXT("[WallRebound] kind=flick in_v=%.1f out_v=%.1f z=%.1f at=%s"),
+					static_cast<float>(VHit), SlideSpeed, HitHeightAboveFloor, *FloorPt.ToCompactString());
+			}
+			if (FApp::CanEverRender() && PuckVisualMesh && HitHeightAboveFloor > 0.25f)
+			{
+				KnockdownVisualZOffset = HitHeightAboveFloor;
+				KnockdownVisualAge = 0.f;
+				PuckVisualMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			PuckVisualMesh->SetWorldLocation(GetActorLocation() + FVector(0.0, 0.0, static_cast<double>(KnockdownVisualZOffset)));
+			}
+			return;
+		}
+	}
+	else if (ClampToWater(L))
 	{
 		// Into the basin wall mid-air: drop straight down where it hit and stop.
 		L.Z = GetRestZ();
@@ -1163,13 +1526,14 @@ void APuckActor::UpdateVisualPresentation(float DeltaSeconds)
 	// Presentation-only ease-down after knocking down a flying puck so it does not pop to the floor in one frame.
 	if (KnockdownVisualZOffset > 0.f && (Motion == EPuckMotion::Sliding || Motion == EPuckMotion::Resting))
 	{
-		constexpr float KnockdownEaseDur = 0.10f;
+		const float KnockdownEaseDur = FMath::Clamp(0.10f + 0.0025f * KnockdownVisualZOffset, 0.10f, 0.24f);
 		if (DeltaSeconds > 0.f) { KnockdownVisualAge += DeltaSeconds; }
 		if (KnockdownVisualAge < KnockdownEaseDur)
 		{
 			const float U = FMath::SmoothStep(0.f, 1.f, KnockdownVisualAge / KnockdownEaseDur);
 			const double ZOff = static_cast<double>(KnockdownVisualZOffset * (1.f - U));
-			PuckVisualMesh->SetRelativeLocationAndRotation(FVector(0.0, 0.0, ZOff), FRotator::ZeroRotator);
+			PuckVisualMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			PuckVisualMesh->SetWorldLocation(GetActorLocation() + FVector(0.0, 0.0, ZOff));
 			return;
 		}
 		KnockdownVisualZOffset = 0.f;
