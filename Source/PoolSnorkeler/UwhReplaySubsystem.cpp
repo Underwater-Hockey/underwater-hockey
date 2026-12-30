@@ -796,7 +796,22 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const 
 
 	if (OutSavedFilename) { *OutSavedFilename = BaseName; }
 
-	auto RunSave = [Job]()
+	TWeakObjectPtr<UUwhReplaySubsystem> WeakSelf(this);
+	auto ClearFailedLastMatch = [WeakSelf, FailedName = BaseName]()
+	{
+		AsyncTask(ENamedThreads::GameThread, [WeakSelf, FailedName]()
+		{
+			if (UUwhReplaySubsystem* Self = WeakSelf.Get())
+			{
+				if (Self->LastMatchReplay.Filename.Equals(FailedName, ESearchCase::IgnoreCase))
+				{
+					Self->LastMatchReplay = FUwhLastMatchReplay{};
+				}
+			}
+		});
+	};
+
+	auto RunSave = [Job, ClearFailedLastMatch]()
 	{
 		const double BgStart = FPlatformTime::Seconds();
 		UwhReplay::ReplayData Data;
@@ -882,6 +897,7 @@ bool UUwhReplaySubsystem::StopAndSaveRecording(FString* OutSavedFilename, const 
 		{
 			IFileManager::Get().Delete(*TmpPath, false, true, true);
 			UE_LOG(LogSnorkeler, Warning, TEXT("[Replay] Failed to save replay file %s"), *Job->BaseName);
+			ClearFailedLastMatch();
 			return;
 		}
 
