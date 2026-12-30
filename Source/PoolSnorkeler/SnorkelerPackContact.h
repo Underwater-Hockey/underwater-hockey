@@ -231,7 +231,10 @@ struct FSnkDiveSurfaceState
 struct FSnkPoseStepState
 {
 	FVector PrevActorLoc = FVector::ZeroVector;
-	FQuat PrevRot[2] = { FQuat::Identity, FQuat::Identity };
+	FQuat PrevRot[6] = {
+		FQuat::Identity, FQuat::Identity, FQuat::Identity,
+		FQuat::Identity, FQuat::Identity, FQuat::Identity
+	};
 	FQuat PrevOffset[6] = {
 		FQuat::Identity, FQuat::Identity, FQuat::Identity,
 		FQuat::Identity, FQuat::Identity, FQuat::Identity
@@ -379,7 +382,9 @@ public:
 		float BottomWeight,
 		bool bPackActive,
 		float EffectiveRoll,
-		float PoseDt);
+		float PoseDt,
+		int32 DetailTier = 0,
+		uint8 CutFlags = 0);
 
 	/** Visual-only final angular step limiter for drawn Pelvis/Spine/Hips/Knees (smooths layer handovers and
 	    keeps ordinary swimming/turning hips & pelvis <= 3 deg/frame at 30 fps while allowing dive's 295 deg/s
