@@ -26,6 +26,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float FinBubbleRateAtSprint = 38.0f;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float SurfaceWakeInterval = 0.36f;
 	UPROPERTY(EditAnywhere, Category = "VFX|Water") float BubbleScaleMultiplier = 1.55f;
+	UPROPERTY(EditAnywhere, Category = "VFX|Water") float DesktopCullDistance = 3200.0f;
+	UPROPERTY(EditAnywhere, Category = "VFX|Water") float MobileCullDistance = 1600.0f;
+	UPROPERTY(EditAnywhere, Category = "VFX|Water") float AlwaysSpawnNearDistance = 400.0f;
+	UPROPERTY(EditAnywhere, Category = "VFX|Water") float ViewCullCosAngle = 0.20f;
 
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "VFX|Water") TObjectPtr<UInstancedStaticMeshComponent> BubbleISM;
@@ -64,13 +68,16 @@ private:
 		float WakeTimer = 0.2f;
 	};
 
+	int32 ResolveEffectiveQuality() const;
+	bool IsPointInView(const FVector& Point, const FVector& CamLoc, const FVector& CamFwd, bool bHasCam, float CullDistSq) const;
+	void TrimPoolsToLimit(int32 BubbleLimit, int32 RingLimit);
 	void ResolveAssets();
-	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife);
-	void SpawnDiveBurst(const ASnorkelerCharacter* Swimmer);
-	void SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer);
-	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale);
-	void SpawnFinBubble(const USceneComponent* FootComp, const FVector& SwimmerVel);
-	void SpawnSplashRing(float X, float Y, float StartDiam, float EndDiam, float Duration);
+	void SpawnBubble(const FVector& Pos, const FVector& Vel, float Radius, float MaxLife, int32 BubbleLimit, bool bPriority);
+	void SpawnDiveBurst(const ASnorkelerCharacter* Swimmer, float BurstScale, int32 BubbleLimit, int32 RingLimit);
+	void SpawnSurfaceBurst(const ASnorkelerCharacter* Swimmer, float BurstScale, int32 BubbleLimit, int32 RingLimit);
+	void SpawnExhalePlume(const ASnorkelerCharacter* Swimmer, float CountScale, int32 MinPlumeCount, int32 BubbleLimit);
+	void SpawnFinBubble(const USceneComponent* FootComp, const FVector& SwimmerVel, int32 BubbleLimit);
+	void SpawnSplashRing(float X, float Y, float StartDiam, float EndDiam, float Duration, int32 RingLimit, bool bPriority);
 
 	float WaterZ = -10.0f;
 	FBox WaterBounds = FBox(FVector(0.0f, 0.0f, -300.0f), FVector(5000.0f, 2500.0f, -10.0f));
