@@ -1,6 +1,7 @@
 #include "SnorkelerVenue.h"
 #include "PoolSnorkeler.h"
 #include "SnorkelerLocalization.h"
+#include "SnorkelerGraphicsSettings.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -256,6 +257,7 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 	ShowParts(IndoorParts, NewVenue == EUwhVenue::Indoor);
 	ShowParts(BeachParts, NewVenue == EUwhVenue::Beach);
 	ApplyWorldLook(NewVenue);
+	USnorkelerGraphicsSettings::ApplySceneryToWorld(GetWorld(), true);
 
 	UE_LOG(LogSnorkeler, Log, TEXT("[Venue] %s (%d indoor parts, %d beach parts)"),
 		GetVenueToken(NewVenue), IndoorParts.Num(), BeachParts.Num());

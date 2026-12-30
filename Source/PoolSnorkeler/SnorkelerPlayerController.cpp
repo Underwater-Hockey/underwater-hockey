@@ -9,6 +9,7 @@
 #include "SnorkelerPlayerProfile.h"
 #include "SnorkelerVenue.h"
 #include "SnorkelerSettings.h"
+#include "SnorkelerGraphicsSettings.h"
 #include "CoachCameraPawn.h"
 #include "UwhPlaybookSubsystem.h"
 #include "PuckActor.h"
@@ -157,6 +158,7 @@ void ASnorkelerPlayerController::BeginPlay()
 	if (IsLocalController())
 	{
 		USnorkelerPlayerProfile::ApplyGameSpeed(this);
+		USnorkelerGraphicsSettings::Apply(GetWorld());
 	}
 #if !UE_BUILD_SHIPPING
 	// Store-screenshot automation (docs/app_store_assets.md 5.2): a one-line trigger file dropped
@@ -2220,6 +2222,55 @@ void ASnorkelerPlayerController::GameSpeed(const FString& SpeedText)
 	}
 	USnorkelerPlayerProfile::SetGameSpeed(this, FCString::Atof(*Text), true);
 	if (MenuState.bOpen) { UpdateMenuState(); }
+}
+
+void ASnorkelerPlayerController::Graphics(const FString& PresetName)
+{
+	const FString Wanted = PresetName.TrimStartAndEnd();
+	if (Wanted.IsEmpty())
+	{
+		USnorkelerGraphicsSettings::LogStatus(GetWorld());
+		return;
+	}
+	UwhGraphics::Preset Parsed = UwhGraphics::Preset::Auto;
+	if (!UwhGraphics::ParsePresetToken(std::string(TCHAR_TO_UTF8(*Wanted)), Parsed) || Parsed == UwhGraphics::Preset::Custom)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("Graphics: unknown '%s' - use low, medium, high, ultra or auto"), *PresetName);
+		return;
+	}
+	USnorkelerGraphicsSettings::SetPreset(GetWorld(), Parsed, true);
+}
+
+void ASnorkelerPlayerController::GraphicsScale(const FString& ScaleText)
+{
+	const FString Text = ScaleText.TrimStartAndEnd();
+	if (Text.IsEmpty())
+	{
+		USnorkelerGraphicsSettings::LogStatus(GetWorld());
+		return;
+	}
+	if (!Text.IsNumeric())
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("GraphicsScale: '%s' is not a number - e.g. 0.75 (PC) or 1.5 (phone, 0 = native)"), *ScaleText);
+		return;
+	}
+	USnorkelerGraphicsSettings::SetRenderScale(GetWorld(), FCString::Atof(*Text), true);
+}
+
+void ASnorkelerPlayerController::GraphicsFps(const FString& FpsText)
+{
+	const FString Text = FpsText.TrimStartAndEnd();
+	if (Text.IsEmpty())
+	{
+		USnorkelerGraphicsSettings::LogStatus(GetWorld());
+		return;
+	}
+	if (!Text.IsNumeric())
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("GraphicsFps: '%s' is not a number - use 0 (display rate), 30, 60, ..."), *FpsText);
+		return;
+	}
+	USnorkelerGraphicsSettings::SetFrameCap(GetWorld(), FCString::Atoi(*Text), true);
 }
 
 void ASnorkelerPlayerController::EndGame()

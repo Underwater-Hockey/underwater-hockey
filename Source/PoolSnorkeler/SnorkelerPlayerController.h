@@ -476,6 +476,9 @@ public:
 	UFUNCTION(Exec) void Language(const FString& LanguageName);
 	/** Console: `GameSpeed 0.5` (or `x0.5`): slow motion down to 0.25, up to 1.5, 1 is normal. Saved. */
 	UFUNCTION(Exec) void GameSpeed(const FString& SpeedText);
+	UFUNCTION(Exec) void Graphics(const FString& PresetName = TEXT(""));
+	UFUNCTION(Exec) void GraphicsScale(const FString& ScaleText = TEXT(""));
+	UFUNCTION(Exec) void GraphicsFps(const FString& FpsText = TEXT(""));
 	/** Console, Development builds only (docs/app_store_assets.md 5.2): `PhotoMode dive|mask|flick|six|goal|venues|player|setup`
 	    stages one store-screenshot moment - game setup, venue, a scenario through USimScenarioLibrary
 	    (bots placed, the puck on the human's stick), the human's spot and view, slow motion - and

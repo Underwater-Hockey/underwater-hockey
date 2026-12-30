@@ -8,6 +8,7 @@
 #include "SnorkelerStickMesh.h"
 #include "SnorkelerGearMesh.h"
 #include "SnorkelerPackContact.h"
+#include "SnorkelerGraphicsSettings.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -1432,10 +1433,12 @@ void ASnorkelerCharacter::UpdateDetailLod(float DeltaSeconds)
 
 	// Hysteresis: a pawn hovering on a threshold must come DetailTierHysteresis back inside before
 	// the coarser tier is given up, so parts cannot flicker in and out every quarter second.
-	float T1 = DetailTier1Distance;
-	float T2 = FMath::Max(DetailTier2Distance, DetailTier1Distance);
-	if (CurrentDetailTier >= 1) { T1 -= DetailTierHysteresis; }
-	if (CurrentDetailTier >= 2) { T2 -= DetailTierHysteresis; }
+	const float DetailMult = FMath::Clamp(USnorkelerGraphicsSettings::GetActivePawnDetailMultiplier(), 0.25f, 2.0f);
+	const float Hyst = DetailTierHysteresis * FMath::Min(DetailMult, 1.f);
+	float T1 = DetailTier1Distance * DetailMult;
+	float T2 = FMath::Max(DetailTier2Distance, DetailTier1Distance) * DetailMult;
+	if (CurrentDetailTier >= 1) { T1 -= Hyst; }
+	if (CurrentDetailTier >= 2) { T2 -= Hyst; }
 
 	const float Distance = static_cast<float>(FVector::Dist(CamMgr->GetCameraLocation(), GetActorLocation()));
 	const int32 Tier = (Distance > T2) ? 2 : ((Distance > T1) ? 1 : 0);
@@ -1443,7 +1446,7 @@ void ASnorkelerCharacter::UpdateDetailLod(float DeltaSeconds)
 
 	// Very near the lens the skin itself gets the denser mesh. In the mask view the camera sits inside
 	// this pawn's own head, and what it shows is the arms and hands, so that counts as near too.
-	const float CloseUp = CloseUpMeshDistance + (bCloseUpMesh ? CloseUpMeshHysteresis : 0.f);
+	const float CloseUp = CloseUpMeshDistance * DetailMult + (bCloseUpMesh ? (CloseUpMeshHysteresis * FMath::Min(DetailMult, 1.f)) : 0.f);
 	SetCloseUp((Tier == 0) && Distance < CloseUp);
 }
 
@@ -1722,7 +1725,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	SkinUpdateAge += DeltaSeconds;
 	if (!bSkinPoseDirty && SampleMode < 2)
 	{
-		const float Interval = (CurrentDetailTier >= 2) ? (1.f / 15.f) : ((CurrentDetailTier == 1) ? (1.f / 30.f) : 0.f);
+		const float DetailMult = FMath::Clamp(USnorkelerGraphicsSettings::GetActivePawnDetailMultiplier(), 0.25f, 2.0f);
+		const float Interval = (CurrentDetailTier >= 2) ? (1.f / (15.f * DetailMult)) : ((CurrentDetailTier == 1) ? (1.f / (30.f * DetailMult)) : 0.f);
 		if (SkinUpdateAge < Interval) { return; }
 		if (SkinUpdateAge < 0.25f && !SkinnedBody->WasRecentlyRendered(0.25f)) { return; }
 	}
