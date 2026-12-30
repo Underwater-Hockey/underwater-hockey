@@ -118,12 +118,17 @@ FString FUwhScenarioEditorUI::GetOwnPlaybookDir()
 	return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Playbook"));
 }
 
+FString FUwhScenarioEditorUI::GetRunSpecDir()
+{
+	return FPaths::Combine(GetOwnPlaybookDir(), TEXT("specs"));
+}
+
 FString FUwhScenarioEditorUI::GetShippedPlaybookDir()
 {
 	return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Playbook"));
 }
 
-bool FUwhScenarioEditorUI::WriteOwnFileAtomic(const FString& SafeFilename, const FString& Content,
+bool FUwhScenarioEditorUI::WriteFileAtomicInDir(const FString& Dir, const FString& SafeFilename, const FString& Content,
 	FString& OutFullPath, FString& OutError)
 {
 	OutFullPath.Reset();
@@ -134,10 +139,9 @@ bool FUwhScenarioEditorUI::WriteOwnFileAtomic(const FString& SafeFilename, const
 		OutError = TEXT("invalid play filename");
 		return false;
 	}
-	const FString Dir = GetOwnPlaybookDir();
 	if (!IFileManager::Get().MakeDirectory(*Dir, true))
 	{
-		OutError = TEXT("could not create Saved/Playbook directory");
+		OutError = TEXT("could not create playbook directory");
 		return false;
 	}
 	const FString FinalPath = FPaths::Combine(Dir, SafeFilename);
@@ -158,6 +162,12 @@ bool FUwhScenarioEditorUI::WriteOwnFileAtomic(const FString& SafeFilename, const
 	return true;
 }
 
+bool FUwhScenarioEditorUI::WriteOwnFileAtomic(const FString& SafeFilename, const FString& Content,
+	FString& OutFullPath, FString& OutError)
+{
+	return WriteFileAtomicInDir(GetOwnPlaybookDir(), SafeFilename, Content, OutFullPath, OutError);
+}
+
 bool FUwhScenarioEditorUI::DeleteOwnPlayFile(const FString& Filename, FString& OutError)
 {
 	OutError.Reset();
@@ -167,6 +177,28 @@ bool FUwhScenarioEditorUI::DeleteOwnPlayFile(const FString& Filename, FString& O
 		return false;
 	}
 	const FString FullPath = FPaths::Combine(GetOwnPlaybookDir(), Filename);
+	if (!IFileManager::Get().FileExists(*FullPath))
+	{
+		OutError = TEXT("file not found");
+		return false;
+	}
+	if (!IFileManager::Get().Delete(*FullPath, false, true, true))
+	{
+		OutError = TEXT("could not delete file");
+		return false;
+	}
+	return true;
+}
+
+bool FUwhScenarioEditorUI::DeleteRunSpecFile(const FString& Filename, FString& OutError)
+{
+	OutError.Reset();
+	if (!UwhScenario::IsSafePlayFilename(FToStd(Filename)))
+	{
+		OutError = TEXT("unsafe filename");
+		return false;
+	}
+	const FString FullPath = FPaths::Combine(GetRunSpecDir(), Filename);
 	if (!IFileManager::Get().FileExists(*FullPath))
 	{
 		OutError = TEXT("file not found");
@@ -335,14 +367,34 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 
 	FString Trimmed = RawName.TrimStartAndEnd();
 	if (Trimmed.IsEmpty()) { Trimmed = SuggestSaveName(); }
-	const std::string SafeFile = UwhScenario::SanitizePlayFilename(FToStd(Trimmed));
-	const std::string Slug = SafeFile.substr(0, SafeFile.size() - 5);
+	std::string SafeFile = UwhScenario::SanitizePlayFilename(FToStd(Trimmed));
+	std::string Slug = SafeFile.substr(0, SafeFile.size() - 5);
 
+	// Never silently overwrite a DIFFERENT existing own play: pick the first free <slug>-N name.
+	const FString OwnDir = GetOwnPlaybookDir();
+	const bool bIsSameOwnFile = !Editor.IsShipped() && !Editor.SourceFilename().empty() && SafeFile == Editor.SourceFilename();
+	if (!bIsSameOwnFile && IFileManager::Get().FileExists(*FPaths::Combine(OwnDir, StdToF(SafeFile))))
+	{
+		const std::string BaseSlug = Slug;
+		for (int32 Suffix = 2; Suffix <= 999; ++Suffix)
+		{
+			const std::string Cand = UwhScenario::SanitizePlayFilename(BaseSlug + "-" + std::to_string(Suffix));
+			if (!IFileManager::Get().FileExists(*FPaths::Combine(OwnDir, StdToF(Cand))))
+			{
+				SafeFile = Cand;
+				Slug = SafeFile.substr(0, SafeFile.size() - 5);
+				break;
+			}
+		}
+	}
+
+	const std::string PrevName = Editor.GetState().name;
 	Editor.SetName(Slug);
 
 	std::string JsonStd, ErrStd;
 	if (!Editor.SaveToJson(JsonStd, ErrStd))
 	{
+		Editor.SetName(PrevName);
 		OutError = StdToF(ErrStd);
 		return false;
 	}
@@ -353,12 +405,14 @@ bool FUwhScenarioEditorUI::SaveCurrentWithName(const FString& RawName, FString& 
 	TArray<FString> LoadErrors;
 	if (!FUwhPlayLoader::Load(JsonF, CheckedPlay, LoadErrors))
 	{
+		Editor.SetName(PrevName);
 		OutError = LoadErrors.Num() > 0 ? LoadErrors[0] : TEXT("validation failed");
 		return false;
 	}
 
 	if (!WriteOwnFileAtomic(StdToF(SafeFile), JsonF, OutSavedPath, OutError))
 	{
+		Editor.SetName(PrevName);
 		return false;
 	}
 	Editor.MarkSaved(SafeFile);
@@ -409,7 +463,7 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	FJsonSerializer::Serialize(Spec.ToSharedRef(), Writer);
 
 	const std::string SpecFile = UwhScenario::SanitizePlayFilename(Stem + "-spec");
-	if (!WriteOwnFileAtomic(StdToF(SpecFile), SpecJson, OutSpecPath, OutError))
+	if (!WriteFileAtomicInDir(GetRunSpecDir(), StdToF(SpecFile), SpecJson, OutSpecPath, OutError))
 	{
 		SetStatusMessage(OutError, true);
 		return false;

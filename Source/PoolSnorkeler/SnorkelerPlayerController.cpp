@@ -1633,8 +1633,7 @@ void ASnorkelerPlayerController::ScanCoachPlays()
 			if (CoachPlays.Num() > SnorkelerMenuAction_PlayLast - SnorkelerMenuAction_PlayFirst) { break; }
 			if (bIsOwn)
 			{
-				// Skip exported run specs and enforce strict filename + size safety on user files.
-				if (FileName.EndsWith(TEXT("-spec.json"), ESearchCase::IgnoreCase)) { continue; }
+				// Enforce strict filename + size safety on user files.
 				const std::string StdName(TCHAR_TO_UTF8(*FileName));
 				if (!UwhScenario::IsSafePlayFilename(StdName)) { continue; }
 			}
@@ -3854,6 +3853,7 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 		int32 PassCount = 0;
 		int32 FailCount = 0;
 		TArray<FString> CreatedFiles;
+		TArray<FString> CreatedSpecFiles;
 		TArray<UwhScenario::Swimmer> ExpectedSwimmers;
 		double ExpectedPuckU = 0.5;
 		double ExpectedPuckV = 0.5;
@@ -4068,7 +4068,7 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 			S->Check(bSpec, FString::Printf(TEXT("exported run spec via BuildRunSpec (%s)"), bSpec ? *SpecPath : *SpecErr));
 			if (bSpec)
 			{
-				S->CreatedFiles.Add(FPaths::GetCleanFilename(SpecPath));
+				S->CreatedSpecFiles.Add(FPaths::GetCleanFilename(SpecPath));
 			}
 
 			// Snapshot expected layout, then reload from disk to verify round-trip.
@@ -4204,6 +4204,12 @@ void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
 					FString DelErr;
 					const bool bDel = FUwhScenarioEditorUI::DeleteOwnPlayFile(FName, DelErr);
 					S->Check(bDel, FString::Printf(TEXT("deleted own smoke file %s"), *FName));
+				}
+				for (const FString& FName : S->CreatedSpecFiles)
+				{
+					FString DelErr;
+					const bool bDel = FUwhScenarioEditorUI::DeleteRunSpecFile(FName, DelErr);
+					S->Check(bDel, FString::Printf(TEXT("deleted own smoke spec %s"), *FName));
 				}
 			}
 

@@ -29,12 +29,18 @@ class FUwhScenarioEditorUI
 public:
 	/** Folder for user-authored plays (works in packaged phone builds; Content/Playbook is read-only). */
 	static FString GetOwnPlaybookDir();
+	/** Folder for exported sim-harness run specs (disjoint from user plays so *-spec plays are never hidden). */
+	static FString GetRunSpecDir();
 	/** Folder for shipped read-only plays. */
 	static FString GetShippedPlaybookDir();
+	/** Safe atomic write (write .tmp then rename) inside the given playbook folder. */
+	static bool WriteFileAtomicInDir(const FString& Dir, const FString& SafeFilename, const FString& Content, FString& OutFullPath, FString& OutError);
 	/** Safe atomic write (write .tmp then rename) inside Saved/Playbook/. Never writes outside it. */
 	static bool WriteOwnFileAtomic(const FString& SafeFilename, const FString& Content, FString& OutFullPath, FString& OutError);
 	/** Delete an own play inside Saved/Playbook/ only. Validates filename strictly. */
 	static bool DeleteOwnPlayFile(const FString& Filename, FString& OutError);
+	/** Delete an exported run spec inside Saved/Playbook/specs/ only. Validates filename strictly. */
+	static bool DeleteRunSpecFile(const FString& Filename, FString& OutError);
 
 	// ---- Session lifecycle --------------------------------------------------
 	void OpenNew(ASnorkelerPlayerController* PC);
