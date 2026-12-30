@@ -1163,13 +1163,22 @@ _WATER_DESKTOP_TRANSMIT_HLSL = """
 return exp(-max(SceneZ - PixelZ, 0.0) / max(Clarity, 1.0));
 """
 
-# Uniform runtime quality branch for front-face sun glitter (MPC_Quality.WaterQuality):
+# Uniform runtime quality branch for desktop front-face sun glitter (MPC_Quality.WaterQuality):
 # Full (>= 0.5) evaluates the specular sparkle lobe; Simple (< 0.5) skips it completely.
 _WATER_GLITTER_HLSL = """
 [branch] if (WaterQuality < 0.5)
 {
     return float3(0.0, 0.0, 0.0);
 }
+float3 sunN = normalize(SunDir);
+float s = pow(saturate(dot(Refl, sunN)), GlitterSharpness);
+float vis = lerp(0.15, 1.0, Graze);
+return SunColor * (s * GlitterStrength * vis);
+"""
+
+# ES3.1 front-face sun glitter: kept active in both Full and Simple so the default phone preset
+# (Medium / Simple) keeps the same look as main today with zero runtime branch overhead on mobile.
+_WATER_GLITTER_MOBILE_HLSL = """
 float3 sunN = normalize(SunDir);
 float s = pow(saturate(dot(Refl, sunN)), GlitterSharpness);
 float vis = lerp(0.15, 1.0, Graze);
@@ -1823,16 +1832,26 @@ def build_water_material(tex, quality_mpc=None):
                   default_value=unreal.LinearColor(1.0, 0.96, 0.88, 1))
     suncol3 = node(mat, unreal.MaterialExpressionComponentMask, 1180, 1580, r=True, g=True, b=True, a=False)
     connect(suncol, "", suncol3, "Input")
-    gcol = custom_node(mat, 1240, 1470, _WATER_GLITTER_HLSL,
-                       ["WaterQuality", "Refl", "SunDir", "GlitterSharpness", "GlitterStrength", "Graze", "SunColor"],
-                       "CMOT_FLOAT3", "WaterGlitter")
-    connect(water_q, "", gcol, "WaterQuality")
-    connect(refl, "", gcol, "Refl")
-    connect(sundir3, "", gcol, "SunDir")
-    connect(gsharp, "", gcol, "GlitterSharpness")
-    connect(gstr, "", gcol, "GlitterStrength")
-    connect(graze, "", gcol, "Graze")
-    connect(suncol3, "", gcol, "SunColor")
+    gcol_desk = custom_node(mat, 1240, 1470, _WATER_GLITTER_HLSL,
+                            ["WaterQuality", "Refl", "SunDir", "GlitterSharpness", "GlitterStrength", "Graze", "SunColor"],
+                            "CMOT_FLOAT3", "WaterGlitter")
+    connect(water_q, "", gcol_desk, "WaterQuality")
+    connect(refl, "", gcol_desk, "Refl")
+    connect(sundir3, "", gcol_desk, "SunDir")
+    connect(gsharp, "", gcol_desk, "GlitterSharpness")
+    connect(gstr, "", gcol_desk, "GlitterStrength")
+    connect(graze, "", gcol_desk, "Graze")
+    connect(suncol3, "", gcol_desk, "SunColor")
+    gcol_mob = custom_node(mat, 1240, 1580, _WATER_GLITTER_MOBILE_HLSL,
+                           ["Refl", "SunDir", "GlitterSharpness", "GlitterStrength", "Graze", "SunColor"],
+                           "CMOT_FLOAT3", "WaterGlitterMobile")
+    connect(refl, "", gcol_mob, "Refl")
+    connect(sundir3, "", gcol_mob, "SunDir")
+    connect(gsharp, "", gcol_mob, "GlitterSharpness")
+    connect(gstr, "", gcol_mob, "GlitterStrength")
+    connect(graze, "", gcol_mob, "Graze")
+    connect(suncol3, "", gcol_mob, "SunColor")
+    gcol = mobile_switch(mat, 1340, 1490, gcol_desk, gcol_mob, "M_Water front glitter")
 
     # ----------------------------------------------------------------- front face, desktop: fresnel + clarity
     # Reflection and transmission from the physics (see _WATER_*_HLSL): Schlick fresnel of the rippled
