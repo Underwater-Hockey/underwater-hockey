@@ -129,7 +129,7 @@ A receiver has to be a teammate who is **down or diving**, not himself nearly ou
 **safe lane**. The aim point leads him: his blade tip, plus `PassAimAhead` (60 cm) along his own
 blade direction, plus his velocity × `PassLeadSeconds` (0.5 s).
 
-**Lane safety** (`IsLaneSafe`) samples `PassLaneSamples` (5) points from my blade to the target point.
+**Lane safety** (`IsLaneSafe`) samples `PassLaneSamples` (5) points from my blade to the target point. With swept pass interception enabled (`snorkeler.PuckIntercept 1`, `UwhPuckIntercept.h`), a defender or intended receiver on the bottom whose blade intersects a `Sliding` or low `Flying` puck (within `InterceptRadius` 26 cm horizontally and `InterceptMaxHeight` 22 cm above the floor) now stops or takes it mid-travel rather than letting it pass through until `Resting` (slow/facing pucks are taken cleanly; faster pucks are knocked down loose near the blade). `IsLaneSafe`'s 61 cm opponent clearance already keeps passers clear of most contested lanes without an AI rewrite.
 Each sample *i* is at fraction f = i/(n−1) along the lane and at time `t = f × laneLength /
 PassSpeedEstimate` (175 cm/s ≈ a bump's launch speed). Every opponent's blade is predicted forward to
 that point over `t` with the same closing model as (C). The lane fails if any predicted blade comes

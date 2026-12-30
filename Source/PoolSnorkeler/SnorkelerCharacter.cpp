@@ -649,6 +649,12 @@ void ASnorkelerCharacter::Tick(float DeltaSeconds)
 		UpdateAmbience(DeltaSeconds);
 	}
 	UpdatePuckInteraction(DeltaSeconds);
+	const FVector CurStickPt = GetStickPoint();
+	const float MaxBladeStep = FMath::Max(150.f, 600.f * FMath::Max(DeltaSeconds, 0.f));
+	PrevStickPoint = (bHasPrevStickPoint && FVector::DistSquared(CurStickPt, LastStickPoint) <= FMath::Square(MaxBladeStep))
+		? LastStickPoint : CurStickPt;
+	LastStickPoint = CurStickPt;
+	bHasPrevStickPoint = true;
 }
 
 // ---------------------------------------------------------------------------

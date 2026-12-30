@@ -219,6 +219,14 @@ public:
 
 	/** World point in front of the swimmer where the stick meets the floor. */
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetStickPoint() const;
+	/** Stick point from the previous tick, for swept puck-vs-blade interception. */
+	FVector GetPrevStickPoint() const
+	{
+		if (!bHasPrevStickPoint) { return GetStickPoint(); }
+		const FVector Cur = GetStickPoint();
+		if (FVector::DistSquared(Cur, PrevStickPoint) > FMath::Square(250.f)) { return Cur; }
+		return PrevStickPoint;
+	}
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsAtPoolBottom() const;
 	/** Horizontal push direction of the stick: capsule centre -> blade tip, falling back to the
 	    travel direction and then to the actor's forward vector. Always unit length. */
@@ -803,6 +811,9 @@ protected:
 	float FlickVisualPower = 1.f;
 	float FlickVisualLoadAtRelease = 0.f;
 	TWeakObjectPtr<APuckActor> FlickVisualPuck;
+	FVector PrevStickPoint = FVector::ZeroVector;
+	FVector LastStickPoint = FVector::ZeroVector;
+	bool bHasPrevStickPoint = false;
 	FVector LastDrawnBladeCradleWorld = FVector::ZeroVector;
 	/** World-space palm and finger lower bounds, then elbows, shoulders and knees in left/right order. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation|Visual")
