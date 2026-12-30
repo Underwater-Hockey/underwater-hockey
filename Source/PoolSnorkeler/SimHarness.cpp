@@ -437,8 +437,11 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	// In-app callers (Coach Mode restage, Scenario Editor TRY IT) omit "court" and keep the active court.
 	{
 		FString CmdSpecPath;
+		FString CmdServeDir;
 		const bool bHasCourtField = Spec->HasField(TEXT("court"));
-		const bool bHeadlessBatch = FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), CmdSpecPath) && !CmdSpecPath.IsEmpty();
+		const bool bHeadlessBatch =
+			(FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), CmdSpecPath) && !CmdSpecPath.IsEmpty())
+			|| (FParse::Value(FCommandLine::Get(), TEXT("SimServe="), CmdServeDir) && !CmdServeDir.IsEmpty());
 		if (bHasCourtField || bHeadlessBatch)
 		{
 			const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"), TEXT("standard"));
