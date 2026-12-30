@@ -63,6 +63,17 @@ static TAutoConsoleVariable<int32> CVarSnorkelerPawnDetail(
 	TEXT("   2: tier 1 with the coarsest body and head (15 draws)"),
 	ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarSnorkelerFlickAnim(
+	TEXT("snorkeler.FlickAnim"),
+	1,
+	TEXT("Visual-only puck flick & bump arm/wrist/stick/puck animation (1 = on, 0 = off). Works in 3P and FPV; inert under -nullrhi."),
+	ECVF_Default);
+
+bool ASnorkelerCharacter::IsFlickAnimEnabled()
+{
+	return FApp::CanEverRender() && CVarSnorkelerFlickAnim.GetValueOnGameThread() != 0;
+}
+
 static TAutoConsoleVariable<int32> CVarSnorkelerPuckCurl(
 	TEXT("snorkeler.PuckCurl"),
 	1,
@@ -1790,7 +1801,6 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		PackSepState.Reset();
 		BottomPostureState.Reset();
 		DiveSurfaceState.Reset();
-		SetStickVisualParent(false);
 		for (int32 Bone = 1; Bone < NumBones; ++Bone)
 		{
 			BoneBody[Bone] = UnrolledBody[Bone];
@@ -2799,13 +2809,359 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		{
 			HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
 		}
-		const bool bStickDiveVisual = (!bReferee && !bHoldSignalPose && !DiveSurfaceState.IsNearlyZero(0.02f) && StickRoot);
-		SetStickVisualParent(bStickDiveVisual);
-		if (bStickDiveVisual && StickVisualRoot && StickRoot)
+	}
+
+	// ---- Visual-only flick & bump animation (3P and FPV; inert under -nullrhi or snorkeler.FlickAnim 0) ----
+	bool bFlickVisualActive = false;
+	bLastFlickSnapActive = false;
+	LastDrawnFlickPuckBladeErrCm = 0.f;
+	LastDrawnFlickWristDeg = 0.f;
+	const bool bCanFlickAnim = IsFlickAnimEnabled() && !bReferee && !bHoldSignalPose
+		&& State != ESwimState::None && SwimBlend > 0.01f && StickRoot != nullptr;
+	if (!bCanFlickAnim)
+	{
+		FlickVisualLoad = 0.f;
+		FlickVisualMode = 0;
+		FlickVisualAge = 100.f;
+		if (APuckActor* Held = CarriedPuck.Get()) { Held->ClearVisualBladeFollow(); }
+		FlickVisualPuck = nullptr;
+	}
+	else
+	{
+		const float FlickDt = FMath::Clamp(UnclampedSkinDt, 0.f, 0.05f);
+		const float TargetLoad = (bFlickPrimed && CarriedPuck.IsValid()) ? GetFlickPower() : 0.f;
+		FlickVisualLoad = FMath::FInterpTo(FlickVisualLoad, TargetLoad, FlickDt, 11.f);
+		if (FlickVisualLoad < 0.002f && TargetLoad == 0.f) { FlickVisualLoad = 0.f; }
+		if (FlickVisualMode != 0)
 		{
-			const FTransform DrawnHand = BoneBody[static_cast<int32>(StickHandB)];
-			StickVisualRoot->SetRelativeTransform(StickRoot->GetRelativeTransform() * DrawnHand);
+			FlickVisualAge += FlickDt;
 		}
+
+		float WLoad = 0.f, WDrive = 0.f, WSnap = 0.f, WFollow = 0.f, WBump = 0.f;
+		float BladeRollU = 0.f;
+		bool bDrivePuckFollow = false;
+		const float P = FMath::Lerp(0.55f, 1.f, FMath::Clamp(FlickVisualPower, 0.f, 1.f));
+
+		if (FlickVisualMode == 1)
+		{
+			const float t = FlickVisualAge;
+			if (t < 0.065f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, t / 0.065f);
+				WLoad = FlickVisualLoadAtRelease * (1.f - u);
+				WDrive = u * P;
+				WSnap = FMath::SmoothStep(0.f, 1.f, (t - 0.030f) / 0.045f) * P;
+				BladeRollU = u;
+				bDrivePuckFollow = true;
+			}
+			else if (t < 0.120f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, (t - 0.065f) / 0.055f);
+				WDrive = (1.f - 0.30f * u) * P;
+				WSnap = (1.f - 0.18f * u) * P;
+				WFollow = u * P;
+				BladeRollU = 1.f;
+			}
+			else if (t < 0.240f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, (t - 0.120f) / 0.120f);
+				WDrive = 0.70f * (1.f - 0.40f * u) * P;
+				WSnap = 0.82f * (1.f - 0.45f * u) * P;
+				WFollow = P;
+				BladeRollU = 1.f;
+			}
+			else if (t < 0.500f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, (t - 0.240f) / 0.260f);
+				const float k = 1.f - u;
+				WDrive = 0.42f * P * k;
+				WSnap = 0.45f * P * k;
+				WFollow = P * k;
+				BladeRollU = 1.f;
+			}
+			else
+			{
+				FlickVisualMode = 0;
+				FlickVisualPuck = nullptr;
+			}
+		}
+		else if (FlickVisualMode == 2)
+		{
+			const float t = FlickVisualAge;
+			const float BP = FMath::Lerp(0.55f, 0.90f, FMath::Clamp(FlickVisualPower, 0.f, 1.f));
+			if (t < 0.032f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, t / 0.032f);
+				WLoad = 0.58f * BP * u;
+				bDrivePuckFollow = true;
+			}
+			else if (t < 0.090f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, (t - 0.032f) / 0.058f);
+				WLoad = 0.58f * BP * (1.f - u);
+				WDrive = 0.88f * BP * u;
+				WSnap = FMath::SmoothStep(0.f, 1.f, (t - 0.050f) / 0.040f) * 0.88f * BP;
+				BladeRollU = u;
+				bDrivePuckFollow = (t < 0.065f);
+			}
+			else if (t < 0.190f)
+			{
+				const float u = FMath::SmoothStep(0.f, 1.f, (t - 0.090f) / 0.100f);
+				WDrive = 0.88f * BP * (1.f - 0.45f * u);
+				WSnap = 0.88f * BP * (1.f - 0.40f * u);
+				WFollow = 0.80f * BP;
+				BladeRollU = 1.f;
+			}
+			else if (t < 0.380f)
+			{
+				const float k = 1.f - FMath::SmoothStep(0.f, 1.f, (t - 0.190f) / 0.190f);
+				WDrive = 0.48f * BP * k;
+				WSnap = 0.53f * BP * k;
+				WFollow = 0.80f * BP * k;
+				BladeRollU = 1.f;
+			}
+			else
+			{
+				FlickVisualMode = 0;
+				FlickVisualPuck = nullptr;
+			}
+		}
+		else if (FlickVisualMode == 3)
+		{
+			const float t = FlickVisualAge;
+			if (t < 0.075f) { WBump = FMath::SmoothStep(0.f, 1.f, t / 0.075f); }
+			else if (t < 0.260f) { WBump = 1.f - FMath::SmoothStep(0.f, 1.f, (t - 0.075f) / 0.185f); }
+			else { FlickVisualMode = 0; }
+		}
+		else
+		{
+			WLoad = FlickVisualLoad;
+		}
+
+		const float TotalW = FMath::Max(FMath::Max(WLoad, WDrive), FMath::Max3(WSnap, WFollow, WBump));
+		if (TotalW > 0.005f)
+		{
+			bFlickVisualActive = true;
+			bLastFlickSnapActive = (WSnap > 0.05f);
+			const float Side = bLeftStick ? -1.f : 1.f;
+			const int32 ChIdx = static_cast<int32>(ESnkBodyBone::Chest);
+			const int32 StSh = static_cast<int32>(bLeftStick ? ESnkBodyBone::ShoulderL : ESnkBodyBone::ShoulderR);
+			const int32 StEl = static_cast<int32>(bLeftStick ? ESnkBodyBone::ElbowL : ESnkBodyBone::ElbowR);
+			const int32 StHa = static_cast<int32>(StickHandB);
+			const int32 FrSh = static_cast<int32>(bLeftStick ? ESnkBodyBone::ShoulderR : ESnkBodyBone::ShoulderL);
+			const int32 FrEl = static_cast<int32>(bLeftStick ? ESnkBodyBone::ElbowR : ESnkBodyBone::ElbowL);
+			const int32 FrHa = static_cast<int32>(FreeHandB);
+
+			if (bSwimPose)
+			{
+				const float ChestYawDeg = Side * (10.f * WLoad - 7.f * (WDrive + 0.5f * WFollow));
+				const float ChestPitchDeg = -5.f * WLoad + 2.f * WFollow;
+				const FQuat ChestAdd = (FQuat(FVector::UpVector, FMath::DegreesToRadians(ChestYawDeg))
+					* FQuat(FVector::RightVector, FMath::DegreesToRadians(ChestPitchDeg))).GetNormalized();
+				BoneLocal[ChIdx].SetRotation((ChestAdd * BoneLocal[ChIdx].GetRotation()).GetNormalized());
+				BoneBody[ChIdx] = BoneLocal[ChIdx] * BoneBody[static_cast<int32>(ESnkBodyBone::Spine)];
+				BoneBody[static_cast<int32>(ESnkBodyBone::Neck)] = BoneLocal[static_cast<int32>(ESnkBodyBone::Neck)] * BoneBody[ChIdx];
+				BoneBody[static_cast<int32>(ESnkBodyBone::Head)] = BoneLocal[static_cast<int32>(ESnkBodyBone::Head)] * BoneBody[static_cast<int32>(ESnkBodyBone::Neck)];
+				if (bHeadOnVisualRoot && HeadVisualRoot)
+				{
+					HeadVisualRoot->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::Head)]);
+				}
+				BoneBody[StSh] = BoneLocal[StSh] * BoneBody[ChIdx];
+				BoneBody[StEl] = BoneLocal[StEl] * BoneBody[StSh];
+				BoneBody[StHa] = BoneLocal[StHa] * BoneBody[StEl];
+				if (WLoad > 0.01f)
+				{
+					const FQuat FrShAdd = FQuat(FVector::RightVector, FMath::DegreesToRadians(16.f * WLoad));
+					const FQuat FrElAdd = FQuat(FVector::RightVector, FMath::DegreesToRadians(20.f * WLoad));
+					BoneLocal[FrSh].SetRotation((FrShAdd * BoneLocal[FrSh].GetRotation()).GetNormalized());
+					BoneLocal[FrEl].SetRotation((FrElAdd * BoneLocal[FrEl].GetRotation()).GetNormalized());
+				}
+				BoneBody[FrSh] = BoneLocal[FrSh] * BoneBody[ChIdx];
+				BoneBody[FrEl] = BoneLocal[FrEl] * BoneBody[FrSh];
+				BoneBody[FrHa] = BoneLocal[FrHa] * BoneBody[FrEl];
+				if (SnorkelerMovement && SnorkelerMovement->bHasWater)
+				{
+					const double FloorMinZ = SnorkelerMovement->WaterBounds.Min.Z + 5.5;
+					const FVector FrHaW = BodyWorld.TransformPosition(BoneBody[FrHa].GetLocation());
+					if (FrHaW.Z < FloorMinZ)
+					{
+						const double Lift = FloorMinZ - FrHaW.Z;
+						BoneBody[FrHa].AddToTranslation(BodyWorld.InverseTransformVectorNoScale(FVector(0.0, 0.0, Lift)));
+					}
+				}
+			}
+
+			FVector FwdW = GetActorForwardVector();
+			FwdW.Z = 0.0;
+			FwdW = FwdW.GetSafeNormal();
+			if (FwdW.IsNearlyZero()) { FwdW = FVector::ForwardVector; }
+			const FVector RightW = FVector::CrossProduct(FVector::UpVector, FwdW).GetSafeNormal() * static_cast<double>(Side);
+			const FVector FwdB   = BodyWorld.InverseTransformVectorNoScale(FwdW).GetSafeNormal();
+			const FVector RightB = BodyWorld.InverseTransformVectorNoScale(RightW).GetSafeNormal();
+			const FVector UpB    = BodyWorld.InverseTransformVectorNoScale(FVector::UpVector).GetSafeNormal();
+
+			const FVector ShPos = BoneBody[StSh].GetLocation();
+			const FVector BaseHandPos = BoneBody[StHa].GetLocation();
+			const double L1 = (UnrolledBody[StEl].GetLocation() - UnrolledBody[StSh].GetLocation()).Size();
+			const double L2 = (UnrolledBody[StHa].GetLocation() - UnrolledBody[StEl].GetLocation()).Size();
+
+			FVector HandOffsetB = FVector::ZeroVector;
+			HandOffsetB += FwdB   * static_cast<double>(-22.f * WLoad + 12.f * WDrive + 14.f * WFollow + 8.0f * WBump);
+			HandOffsetB += RightB * static_cast<double>(  6.0f * WLoad -  2.5f * WDrive -  2.0f * WFollow);
+			HandOffsetB += UpB    * static_cast<double>(-11.0f * WLoad +  5.0f * WDrive + 12.5f * WFollow - 3.0f * WBump);
+
+			FVector TargetHandPos = BaseHandPos + HandOffsetB;
+
+			if (bFirstPerson && FirstPersonCamera)
+			{
+				FVector HandW = BodyWorld.TransformPosition(TargetHandPos);
+				const FVector CamPos = FirstPersonCamera->GetComponentLocation();
+				const FVector CamFwd = FirstPersonCamera->GetForwardVector();
+				const double AlongCam = FVector::DotProduct(HandW - CamPos, CamFwd);
+				if (AlongCam < 24.0)
+				{
+					HandW += CamFwd * (24.0 - AlongCam);
+				}
+				if (HandW.Z > CamPos.Z - 6.0)
+				{
+					HandW.Z = CamPos.Z - 6.0;
+				}
+				TargetHandPos = BodyWorld.InverseTransformPosition(HandW);
+			}
+
+			const FQuat BaseHandRot = BoneBody[StHa].GetRotation();
+			// Right-hand rule about RightB (+Y for RH): negative angle pitches the forward stick tip UP (+Z) along the flight.
+			const float ForearmRollDeg = Side * (-32.f * WSnap - 18.f * WFollow);
+			const float BladePitchDeg  = 12.f * WLoad - 34.f * WSnap - 36.f * WFollow - 14.f * WBump;
+			const float BladeYawDeg    = Side * (10.f * WLoad - 14.f * WSnap - 8.f * WFollow);
+			// Pitch axis is always world +Right (RightB * Side) so negative BladePitchDeg lifts the blade UP for both hands.
+			const FVector PitchAxisB = RightB * static_cast<double>(Side);
+			const FQuat HandAddB = (
+				FQuat(FwdB,       FMath::DegreesToRadians(ForearmRollDeg)) *
+				FQuat(PitchAxisB, FMath::DegreesToRadians(BladePitchDeg)) *
+				FQuat(UpB,        FMath::DegreesToRadians(BladeYawDeg))
+			).GetNormalized();
+			const FQuat TargetHandRot = (HandAddB * BaseHandRot).GetNormalized();
+
+			auto SolveFlickArmIK = [&](const FVector& GoalPos, const FQuat& GoalRot)
+			{
+				const FVector ToGoal = GoalPos - ShPos;
+				const double MaxReach = FMath::Max(1.0, (L1 + L2) * 0.985);
+				const double MinReach = FMath::Max(4.0, FMath::Abs(L1 - L2) + 2.0);
+				const double Dist = FMath::Clamp(ToGoal.Size(), MinReach, MaxReach);
+				const FVector Dir = ToGoal.GetSafeNormal();
+				if (Dir.IsNearlyZero()) { return; }
+				FVector Pole = (RightB * 0.80 - UpB * 0.45 - FwdB * 0.35);
+				Pole -= Dir * FVector::DotProduct(Pole, Dir);
+				Pole = Pole.GetSafeNormal();
+				if (Pole.IsNearlyZero()) { Pole = FVector::CrossProduct(Dir, UpB).GetSafeNormal(); }
+
+				const double CosA = FMath::Clamp((L1 * L1 + Dist * Dist - L2 * L2) / (2.0 * L1 * Dist), -1.0, 1.0);
+				const double SinA = FMath::Sqrt(FMath::Max(0.0, 1.0 - CosA * CosA));
+				const FVector ElbowPos = ShPos + Dir * (L1 * CosA) + Pole * (L1 * SinA);
+				const FVector ClampedHand = ShPos + Dir * Dist;
+
+				const FVector UDir = (ElbowPos - ShPos).GetSafeNormal();
+				const FVector LDir = (ClampedHand - ElbowPos).GetSafeNormal();
+				const FQuat BaseShQ = BoneBody[StSh].GetRotation();
+				const FVector CurU = BaseShQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+				const FQuat ShQ = (FQuat::FindBetweenNormals(CurU, UDir) * BaseShQ).GetNormalized();
+
+				const FVector CurL = ShQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+				const FQuat ElQ = (FQuat::FindBetweenNormals(CurL, LDir) * ShQ).GetNormalized();
+
+				FQuat HaQ = GoalRot;
+				const FVector HAxis = HaQ.RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+				const float WristDeg = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(LDir, HAxis), -1.0, 1.0))));
+				const float WristCap = bLastFlickSnapActive ? 58.f : 44.5f;
+				if (WristDeg > WristCap && WristDeg > 0.1f)
+				{
+					const FQuat AlignQ = FQuat::FindBetweenNormals(HAxis, LDir);
+					const float Pull = (WristDeg - WristCap) / WristDeg;
+					HaQ = (FQuat::Slerp(FQuat::Identity, AlignQ, Pull) * HaQ).GetNormalized();
+				}
+
+				BoneBody[StSh] = FTransform(ShQ, ShPos);
+				BoneBody[StEl] = FTransform(ElQ, ElbowPos);
+				BoneBody[StHa] = FTransform(HaQ, ClampedHand);
+				BoneLocal[StSh] = BoneBody[StSh].GetRelativeTransform(BoneBody[ChIdx]);
+				BoneLocal[StEl] = BoneBody[StEl].GetRelativeTransform(BoneBody[StSh]);
+				BoneLocal[StHa] = BoneBody[StHa].GetRelativeTransform(BoneBody[StEl]);
+			};
+
+			SolveFlickArmIK(TargetHandPos, TargetHandRot);
+
+			const float BasinFloorZ = (SnorkelerMovement && SnorkelerMovement->bHasWater)
+				? static_cast<float>(SnorkelerMovement->WaterBounds.Min.Z) : -300.f;
+			const TArray<FVector>& HullPts = SnorkelerStickMesh::GetMK1HullPoints();
+			if (HullPts.Num() > 0)
+			{
+				const FTransform DrawnStickW = StickRoot->GetRelativeTransform() * BoneBody[StHa] * BodyWorld;
+				const double MirrorY = bLeftStick ? -1.0 : 1.0;
+				double MinZ = TNumericLimits<double>::Max();
+				for (const FVector& Pt : HullPts)
+				{
+					const FVector W = DrawnStickW.TransformPosition(FVector(Pt.X, Pt.Y * MirrorY, Pt.Z));
+					MinZ = FMath::Min(MinZ, W.Z);
+				}
+				const double TargetMinZ = static_cast<double>(BasinFloorZ) + 1.5;
+				if (MinZ < TargetMinZ)
+				{
+					TargetHandPos += UpB * (TargetMinZ - MinZ);
+					SolveFlickArmIK(TargetHandPos, TargetHandRot);
+				}
+			}
+
+			const FVector FinalLDir = (BoneBody[StHa].GetLocation() - BoneBody[StEl].GetLocation()).GetSafeNormal();
+			const FVector FinalHAxis = BoneBody[StHa].GetRotation().RotateVector(FVector(0.0, 0.0, -1.0)).GetSafeNormal();
+			LastDrawnFlickWristDeg = (!FinalLDir.IsNearlyZero() && !FinalHAxis.IsNearlyZero())
+				? static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(FinalLDir, FinalHAxis), -1.0, 1.0))))
+				: 0.f;
+
+			const FTransform FinalStickW = StickRoot->GetRelativeTransform() * BoneBody[StHa] * BodyWorld;
+			const float AlongStick = FMath::Lerp(PuckCarryAlongStick - 4.0f, PuckCarryAlongStick + 9.5f, BladeRollU);
+			const FVector ContactW = FinalStickW.TransformPosition(FVector(AlongStick, 0.0, 0.0));
+			FVector AlongW = FinalStickW.GetUnitAxis(EAxis::X);
+			AlongW.Z = 0.0;
+			FVector FrontW = FVector::CrossProduct(FVector::UpVector, AlongW).GetSafeNormal();
+			if (FVector::DotProduct(FrontW, FwdW) < 0.0) { FrontW = -FrontW; }
+			if (FrontW.IsNearlyZero()) { FrontW = FwdW; }
+			LastDrawnBladeCradleWorld = ContactW + FrontW * static_cast<double>(PuckCarryStandoff);
+
+			if (APuckActor* Held = CarriedPuck.Get())
+			{
+				if (WLoad > 0.005f)
+				{
+					Held->SetVisualBladeFollowPosition(LastDrawnBladeCradleWorld, false);
+					LastDrawnFlickPuckBladeErrCm = static_cast<float>(FVector::Distance(
+						Held->GetDrawnPuckWorldLocation(), LastDrawnBladeCradleWorld));
+				}
+				else
+				{
+					Held->ClearVisualBladeFollow();
+				}
+			}
+			else if (bDrivePuckFollow)
+			{
+				if (APuckActor* RelPuck = FlickVisualPuck.Get())
+				{
+					RelPuck->SetVisualBladeFollowPosition(LastDrawnBladeCradleWorld, true);
+				}
+			}
+		}
+		else if (APuckActor* Held = CarriedPuck.Get())
+		{
+			Held->ClearVisualBladeFollow();
+		}
+	}
+
+	const bool bStickDiveVisual = (bSwimPose && !bReferee && !bHoldSignalPose && !DiveSurfaceState.IsNearlyZero(0.02f) && StickRoot);
+	const bool bUseStickVisualRoot = (bStickDiveVisual || bFlickVisualActive) && StickRoot != nullptr;
+	SetStickVisualParent(bUseStickVisualRoot);
+	if (bUseStickVisualRoot && StickVisualRoot && StickRoot)
+	{
+		const FTransform DrawnHand = BoneBody[static_cast<int32>(StickHandB)];
+		StickVisualRoot->SetRelativeTransform(StickRoot->GetRelativeTransform() * DrawnHand);
 	}
 
 	if (bSwimPose)
@@ -3966,6 +4322,14 @@ void ASnorkelerCharacter::ReleasePuckWithStickAlong(bool bFlickIt, float WantedR
 		const FVector SwimVel = GetVelocity();
 		const float ForwardSpeed = bAimed ? 0.f : FMath::Max(0.f, static_cast<float>(SwimVel.X * Dir.X + SwimVel.Y * Dir.Y));
 		Held->Flick(Dir, Range, Peak, ForwardSpeed);
+		if (IsFlickAnimEnabled() && !bReferee)
+		{
+			FlickVisualMode = bAiPawn ? 2 : 1;
+			FlickVisualAge = 0.f;
+			FlickVisualPower = FMath::Clamp(RangeFraction, 0.1f, 1.f);
+			FlickVisualLoadAtRelease = bAiPawn ? 0.f : FMath::Max(FlickVisualLoad, 0.25f * FlickVisualPower);
+			FlickVisualPuck = Held;
+		}
 		UE_LOG(LogSnorkeler, Log, TEXT("Flick %.0f cm (peak %.0f cm, power %.0f%%) along %s [%s]"),
 			Range, Peak, RangeFraction * 100.f, *Dir.ToCompactString(), *Skills.Name);
 	}
@@ -3974,6 +4338,14 @@ void ASnorkelerCharacter::ReleasePuckWithStickAlong(bool bFlickIt, float WantedR
 		float Range = (Skills.BumpDistance > 0.f) ? Skills.BumpDistance : Held->BumpDistance;
 		if (WantedRange >= 0.f) { Range = FMath::Clamp(WantedRange, 30.f, Range); }
 		Held->Bump(Dir, Range);
+		if (IsFlickAnimEnabled() && !bReferee)
+		{
+			FlickVisualMode = 3;
+			FlickVisualAge = 0.f;
+			FlickVisualPower = 1.f;
+			FlickVisualLoadAtRelease = 0.f;
+			FlickVisualPuck = nullptr;
+		}
 		UE_LOG(LogSnorkeler, Log, TEXT("Bump %.0f cm along %s [%s]"),
 			Range, *Dir.ToCompactString(), *Skills.Name);
 	}

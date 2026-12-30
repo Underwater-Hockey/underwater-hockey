@@ -172,6 +172,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetPredictedRestLocation() const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckMesh;
+	/** Visual-only child mesh for presentation-only flick cradle offset and in-flight axle spin.
+	    PuckMesh stays the untouched RootComponent for all gameplay transforms and overlaps. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckVisualMesh;
+
+	/** Presentation-only: place the drawn puck on the drawn blade during flick load/drive (never moves actor). */
+	void SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive);
+	void ClearVisualBladeFollow();
+	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetDrawnPuckWorldLocation() const;
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualOffsetCm() const;
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinDeg() const { return VisualSpinDeg; }
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinRateDegPerSec() const { return VisualSpinRateDegPerSec; }
 
 protected:
 	virtual void BeginPlay() override;
@@ -249,4 +260,16 @@ protected:
 	/** Basin bounds. A loose puck has no carrier to ask, so they are cached while it is carried. */
 	FBox WaterBox = FBox(ForceInit);
 	bool bHasWaterBox = false;
+
+	// ---- visual-only flick presentation (never read by gameplay, inert under -nullrhi) ----
+	void UpdateVisualPresentation(float DeltaSeconds);
+	void ResetVisualPresentation();
+	float VisualSpinDeg = 0.f;
+	float VisualSpinRateDegPerSec = 0.f;
+	float VisualCatchupTime = 100.f;
+	bool bHasVisualBladeTarget = false;
+	bool bVisualBladeTargetFromDrive = false;
+	FVector VisualBladeTargetWorld = FVector::ZeroVector;
+	FVector VisualCatchupStartOffset = FVector::ZeroVector;
+	bool bVisualCatchupLatched = false;
 };
