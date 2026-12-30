@@ -405,8 +405,8 @@ builds, it just does not get the mobile saving. Manual recipe, if you see that w
   draw calls for floor, walls, coping, grates, deck, lane markings, ropes, blocks, flags, touchpads
   and ladders. This is already the right shape; leave it alone.
 * **Lane ropes** (`AOlympicPoolActor::BuildLaneRopes`, off by default via `bLaneRopes = false`) now use
-  the runtime-generated procedural ribbed disc float (`UwhLaneFloatMesh.*`: 196 tris LOD 0 with hub,
-  hollow rim ring and 10 radial vanes; 28 tris 8-sided cylinder LOD 1; engine cylinder fallback).
+  the runtime-generated procedural ribbed disc float (`UwhLaneFloatMesh.*`: 368 tris LOD 0 with 16-sided slim hub,
+  3 thin circular discs with open gaps and 8 radial vanes; 28 tris 8-sided cylinder LOD 1; engine cylinder fallback).
   With the defaults (`LaneCount` 10 → 9 ropes, `LaneRopeFloatDiameter` 12 cm, `LaneRopeFloatLength`
   10 cm, court gap X 1250–3750):
 
@@ -416,7 +416,7 @@ builds, it just does not get the mobile saving. Manual recipe, if you see that w
   + 18 cable segments + 18 hooks                                           = 2,286 instances (6 active ISMs)
   ```
 
-  Down from **972,288 triangles** with the 512-tri engine cylinder to **459,432 triangles** at LOD 0
+  Down from **972,288 triangles** with the 512-tri engine cylinder to **846,432 triangles** at LOD 0
   and **81,432 triangles** at LOD 1, with the exact same draw calls (and 0 draw calls / 0 triangles
   when `bLaneRopes = false`).
   Not done here — the pool actor is out of this change's blast radius.
