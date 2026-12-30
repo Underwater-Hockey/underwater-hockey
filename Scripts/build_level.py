@@ -696,18 +696,21 @@ def build_goal_material():
 # The pitch barrier (M_Kerb). Everything below is read off the world position, so the four long
 # boxes build_uwh_court lays down need no extra meshes, UVs or draw calls. Shared by the colour and
 # the roughness node: `along` runs the length of the barrier face being shaded, `h` is the height
-# above the pool floor. Seams sit half a section off the grid so none lands on a corner.
+# above the pool floor. Joints sit at odd multiples of half a section (X or Y = 125, 375, ...), so
+# none lands on a side line (Y 500 / 2000) or a corner. The side-line boxes own the corners and lie
+# outside CourtY0..CourtY1, which is how a point on a top face knows which way its barrier runs.
 _KERB_COMMON_HLSL = r"""
 float3 an = abs(N);
 float h = WPos.z - FloorZ;
 float sx = WPos.x / SectionLength + 0.5;
 float sy = WPos.y / SectionLength + 0.5;
-// distance (cm) to the nearest section joint along the face; the top face tests both axes
-float dx = abs(frac(sx) - 0.5) * SectionLength;
-float dy = abs(frac(sy) - 0.5) * SectionLength;
-float dj = an.z > 0.5 ? min(dx, dy) : (an.x > an.y ? dy : dx);
-float sec = an.x > an.y ? floor(sy) : floor(sx);
+// does this barrier run along X? Side faces know from their normal, top faces from where they are.
 float side = 1.0 - step(0.5, an.z);
+float alongX = side > 0.5 ? step(an.x, an.y) : max(step(WPos.y, CourtY0), step(CourtY1, WPos.y));
+// distance (cm) to the nearest section joint along the barrier; floor(s) changes at each joint
+float s = alongX > 0.5 ? sx : sy;
+float dj = (0.5 - abs(frac(s) - 0.5)) * SectionLength;
+float sec = floor(s);
 float joint = 1.0 - smoothstep(0.15, 0.45, dj);
 // two shallow grooves along the extrusion, and a rubber seal against the tile
 float g1 = 1.0 - smoothstep(0.25, 0.7, abs(h - Height * 0.34));
@@ -725,7 +728,7 @@ _KERB_COLOR_HLSL = _KERB_COMMON_HLSL + r"""
 // each section a touch lighter or darker than its neighbours, as separate anodised lengths are
 float tone = 0.94 + 0.12 * frac(sin(sec * 12.9898) * 43758.5453);
 // faint brushing along the length
-float along = an.x > an.y ? WPos.y : WPos.x;
+float along = alongX > 0.5 ? WPos.x : WPos.y;
 float brush = 0.97 + 0.03 * sin(h * 9.0 + sin(along * 0.05) * 2.0);
 float3 c = Metal * tone * brush;
 c *= 1.0 - 0.45 * groove;
@@ -745,7 +748,7 @@ return r;
 """
 
 
-def build_kerb_material(floor_z=FLOOR_Z, height=40.0):
+def build_kerb_material(floor_z=FLOOR_Z, height=40.0, court_y0=500.0, court_y1=2000.0):
     """M_Kerb: the barrier round the pitch as sections of anodised aluminium.
 
     Where a side line is not a pool wall the sport uses a low barrier, and the portable ones are
@@ -766,10 +769,11 @@ def build_kerb_material(floor_z=FLOOR_Z, height=40.0):
     connect(seal, "", seal3, "Input")
     scalars = {}
     for i, (name, value) in enumerate((("FloorZ", floor_z), ("Height", height), ("SectionLength", 250.0),
-                                       ("SealHeight", 2.5), ("Roughness", 0.42))):
+                                       ("SealHeight", 2.5), ("CourtY0", court_y0), ("CourtY1", court_y1),
+                                       ("Roughness", 0.42))):
         scalars[name] = node(mat, unreal.MaterialExpressionScalarParameter, -900, 600 + i * 90,
                              parameter_name=name, default_value=value)
-    shared = ["WPos", "N", "FloorZ", "Height", "SectionLength", "SealHeight"]
+    shared = ["WPos", "N", "FloorZ", "Height", "SectionLength", "SealHeight", "CourtY0", "CourtY1"]
 
     def wire(n):
         connect(wpos, "", n, "WPos")
