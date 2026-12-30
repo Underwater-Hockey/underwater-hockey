@@ -318,7 +318,8 @@ namespace
 		}
 
 		LoadBenchmarkOnce();
-		if (!bForceRerun && GSnkBenchmarkValid)
+		const bool bHadValidBefore = GSnkBenchmarkValid;
+		if (!bForceRerun && bHadValidBefore)
 		{
 			return true;
 		}
@@ -327,6 +328,11 @@ namespace
 		UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
 		if (!GUS)
 		{
+			if (bForceRerun && bHadValidBefore)
+			{
+				UE_LOG(LogSnorkeler, Warning, TEXT("[Graphics] forced benchmark rerun skipped (no GameUserSettings); keeping previous valid score %.2f"), GSnkBenchmarkGpuScore);
+				return false;
+			}
 			GSnkBenchmarkValid = false;
 			GSnkBenchmarkSessionFallbackHigh = true;
 			SaveBenchmarkToIni(false);
@@ -367,6 +373,14 @@ namespace
 				USnorkelerGraphicsSettings::Apply(World);
 			}
 			return true;
+		}
+
+		if (bForceRerun && bHadValidBefore)
+		{
+			UE_LOG(LogSnorkeler, Warning,
+				TEXT("[Graphics] forced benchmark rerun failed (gpu=%.2f cpu=%.2f elapsed=%.1fms); keeping previous valid score %.2f"),
+				GpuScore, CpuScore, ElapsedMs, GSnkBenchmarkGpuScore);
+			return false;
 		}
 
 		GSnkBenchmarkValid = false;

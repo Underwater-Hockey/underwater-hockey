@@ -2151,7 +2151,8 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 			Check(HasItem(SnorkelerMenuAction_GraphicsVSync) == !bPhone, TEXT("vsync_pc_only"));
 			Check(HasItem(SnorkelerMenuAction_GraphicsWindowMode) == !bPhone, TEXT("window_mode_pc_only"));
 			Check(HasItem(SnorkelerMenuAction_GraphicsResolution) == !bPhone, TEXT("resolution_pc_only"));
-			Check(HasItem(SnorkelerMenuAction_GraphicsRerunBenchmark) == !bPhone, TEXT("rerun_benchmark_pc_only"));
+			const bool bExpectBenchRow = !bPhone && !USnorkelerGraphicsSettings::IsPcEditorOrPie(World);
+			Check(HasItem(SnorkelerMenuAction_GraphicsRerunBenchmark) == bExpectBenchRow, TEXT("rerun_benchmark_pc_only"));
 
 			// Test PC Auto -> Custom starts from live active values, NOT Ultra.
 			if (!bPhone)
@@ -3870,7 +3871,8 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 		}
 		CursorY += RowH + Gap;
 
-		// --- Row 5 (PC only): RERUN BENCHMARK ---
+		// --- Row 5 (PC standalone/game only; hidden in editor/PIE where benchmarks never run): RERUN BENCHMARK ---
+		if (!USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
 		{
 			FSnorkelerMenuItem BenchItem;
 			BenchItem.Style = ESnorkelerMenuItemStyle::Row;
@@ -3890,10 +3892,6 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 				const UwhGraphics::Preset Picked = USnorkelerGraphicsSettings::GetPcAutoResolvedPreset(World);
 				BenchItem.Detail = USnorkelerLocalization::Format(ESnorkelerText::GraphicsAutoPickedDetail, { PresetShortText(Picked) });
 			}
-			else if (USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
-			{
-				BenchItem.Detail = SnkText(ESnorkelerText::GraphicsAutoEditorDetail);
-			}
 			else
 			{
 				BenchItem.Detail = SnkText(ESnorkelerText::GraphicsAutoPcDetail);
@@ -3901,8 +3899,8 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 			BenchItem.HalfSize = FVector2D(AreaWidth * 0.5f, BenchRowH * 0.5f);
 			BenchItem.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + BenchRowH * 0.5f);
 			MenuState.Items.Add(BenchItem);
+			CursorY += BenchRowH + Gap;
 		}
-		CursorY += BenchRowH + Gap;
 
 		if (bConfirmPending)
 		{
@@ -4346,7 +4344,7 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 			USnorkelerGraphicsSettings::RevertPendingResolution();
 			break;
 		case SnorkelerMenuAction_GraphicsRerunBenchmark:
-			if (!bPhone && !bGraphicsBenchmarkPending)
+			if (!bPhone && !USnorkelerGraphicsSettings::IsPcEditorOrPie(World) && !bGraphicsBenchmarkPending)
 			{
 				bGraphicsBenchmarkPending = true;
 				GraphicsBenchmarkDelayFrames = 2;
