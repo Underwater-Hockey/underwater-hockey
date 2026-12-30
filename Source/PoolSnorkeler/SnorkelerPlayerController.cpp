@@ -707,6 +707,13 @@ void ASnorkelerPlayerController::OnTouchBegin(ETouchIndex::Type FingerIndex, FVe
 {
 	if (ScenarioEditor.IsOpen())
 	{
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastMenuMousePressSeconds < SnorkelerMenuDuplicatePressSeconds)
+		{
+			LastMenuMousePressSeconds = -1.0;
+			return;
+		}
+		LastMenuTouchPressSeconds = Now;
 		ScenarioEditor.HandlePointerDown(this, TouchToViewport(Location), true, static_cast<int32>(FingerIndex));
 		return;
 	}
@@ -7202,6 +7209,13 @@ void ASnorkelerPlayerController::OnMenuMouseClick()
 {
 	if (ScenarioEditor.IsOpen())
 	{
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastMenuTouchPressSeconds < SnorkelerMenuDuplicatePressSeconds)
+		{
+			LastMenuTouchPressSeconds = -1.0;
+			return;
+		}
+		LastMenuMousePressSeconds = Now;
 		float MX = 0.f, MY = 0.f;
 		if (GetMousePosition(MX, MY))
 		{
