@@ -347,7 +347,7 @@ void AOlympicPoolActor::BuildLaneRopes(UMaterialInterface* Plastic, UMaterialInt
 	const float FL = FMath::Clamp(LaneRopeFloatLength, 4.f, 20.f);
 	const float LaneW = GetLaneWidth();
 
-	// Procedural ribbed wave-quelling float (196 tris LOD 0, 28 tris LOD 1), with the engine cylinder as fallback.
+	// Procedural ribbed wave-quelling float (368 tris LOD 0, 28 tris LOD 1), with the engine cylinder as fallback.
 	UStaticMesh* FloatMesh = UwhLaneFloatMesh::Get();
 	if (!FloatMesh) { FloatMesh = CylinderMesh; }
 

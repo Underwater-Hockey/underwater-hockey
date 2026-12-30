@@ -419,7 +419,6 @@ builds, it just does not get the mobile saving. Manual recipe, if you see that w
   Down from **972,288 triangles** with the 512-tri engine cylinder to **846,432 triangles** at LOD 0
   and **81,432 triangles** at LOD 1, with the exact same draw calls (and 0 draw calls / 0 triangles
   when `bLaneRopes = false`).
-  Not done here — the pool actor is out of this change's blast radius.
 * **`build_uwh_court`** makes **78 `StaticMeshActor`s** (boundary and centre lines, goal and penalty
   arcs, corner arcs, spots, two goal troughs) — 78 draw calls, all `NoCollision` cubes and cylinders
   in two materials. Fine for now; the obvious fix is two ISM components on one actor, which would
