@@ -129,6 +129,48 @@ public:
 	/** Clearance kept from the basin walls while the puck is loose (cm). */
 	UPROPERTY(EditAnywhere, Category = "Puck|Motion") float WallInset = 10.f;
 
+	// ---- swept pass interception (UwhPuckIntercept.h; gated by snorkeler.PuckIntercept) ----
+	/** Horizontal blade+puck capture radius (cm). Close to real blade size, not ArmReach / StealRadius. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptRadius = 26.f;
+	/** Max height above floor rest Z (cm) a bottom swimmer's blade can cover; higher flicks pass over. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptMaxHeight = 22.f;
+	/** Puck speed (cm/s) at or below which any blade contact is a clean take. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptCleanTakeSpeed = 100.f;
+	/** Puck speed (cm/s) at or below which a facing blade takes the puck cleanly; faster shots knock down. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptFacingTakeSpeed = 170.f;
+	/** Minimum dot(BladeForward2D, -PuckDir2D) for a facing clean take. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptMinFacingDot = 0.35f;
+	/** Grace time (s) after launching during which the passer cannot intercept their own pass. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptPasserGraceSeconds = 0.35f;
+	/** Short residual slide speed (cm/s) after a fast shot is knocked down loose near the blade. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Intercept") float InterceptKnockdownSpeed = 45.f;
+	static bool IsPuckInterceptEnabled();
+
+	// ---- wall rebounds & body deflections (UwhPuckRebound.h; gated by separate cvars) ----
+	/** Fraction of normal (into-wall) speed kept after wall reflection (0.25..0.40). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallNormalRestitution = 0.32f;
+	/** Fraction of tangential (along-wall) speed kept after wall reflection (0.70..0.85). */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallTangentRetention = 0.78f;
+	/** Below this post-reflection speed (cm/s), the puck stops against the wall. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float WallMinReboundSpeed = 35.f;
+	/** Maximum post-wall horizontal bounce speed (cm/s) when a flying flick hits a wall. */
+	UPROPERTY(EditAnywhere, Category = "Puck|Rebound") float FlickWallMaxBounceSpeed = 140.f;
+	/** Gameplay body capsule radius (cm) for prone bottom swimmers (torso/thighs + puck). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyCapsuleRadius = 22.f;
+	/** Gameplay body capsule extent forward/backward from actor center along forward axis (cm). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyFrontExtent = 35.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyBackExtent = 55.f;
+	/** Max puck height above floor rest Z (cm) blocked by a prone bottom swimmer's body. */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyMaxHeight = 32.f;
+	/** Strong speed loss on body deflection (0.20..0.35). */
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyNormalRestitution = 0.25f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyTangentRetention = 0.35f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyMinDeflectSpeed = 20.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyPushOutClearance = 2.f;
+	UPROPERTY(EditAnywhere, Category = "Puck|BodyDeflect") float BodyDeflectCooldown = 0.12f;
+	static bool IsPuckWallReboundEnabled();
+	static bool IsPuckBodyDeflectEnabled();
+
 	UFUNCTION(BlueprintCallable, Category = "Puck") void SetCarrier(ASnorkelerCharacter* NewCarrier);
 	UFUNCTION(BlueprintCallable, Category = "Puck") void ClearCarrier();
 	/** Take the puck off whoever is holding it and give it to NewCarrier (a steal). Both sides of the
@@ -172,6 +214,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetPredictedRestLocation() const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckMesh;
+	/** Visual-only child mesh for presentation-only flick cradle offset and in-flight axle spin.
+	    PuckMesh stays the untouched RootComponent for all gameplay transforms and overlaps. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Puck") TObjectPtr<UStaticMeshComponent> PuckVisualMesh;
+
+	/** Presentation-only: place the drawn puck on the drawn blade during flick load/drive (never moves actor). */
+	void SetVisualBladeFollowPosition(const FVector& DrawnWorldPos, bool bFromDrive, float InDriveDur = 0.065f);
+	void ClearVisualBladeFollow();
+	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetDrawnPuckWorldLocation() const;
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualOffsetCm() const;
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinDeg() const { return VisualSpinDeg; }
+	UFUNCTION(BlueprintPure, Category = "Puck") float GetVisualSpinRateDegPerSec() const { return VisualSpinRateDegPerSec; }
 
 protected:
 	virtual void BeginPlay() override;
@@ -205,6 +258,8 @@ protected:
 	FVector BeginLaunch(const FVector& Direction);
 	void TickSlide(float DeltaSeconds);
 	void TickFlight(float DeltaSeconds);
+	/** Swept blade-vs-puck interception with goal-first ordering inside one step. Returns true if intercepted. */
+	bool TrySweptIntercept(const FVector& P0, const FVector& P1, const struct FUwhPuckStepSpeed& StepSpeed);
 	/** Come to rest here and arm the pick-up cooldown. */
 	void EnterResting();
 	/** Blend the puck between lying flat and standing on its edge across MotionDir. */
@@ -245,8 +300,29 @@ protected:
 	/** The player the puck was last stolen from; blocked from re-grabbing until StealProtectUntil.
 		Plain members: GetTimeSeconds() is a double in 5.8 and none of this needs reflecting. */
 	TWeakObjectPtr<ASnorkelerCharacter> StealVictim;
+	TWeakObjectPtr<ASnorkelerCharacter> LastLauncher;
+	double LastLaunchWorldTime = -1000.0;
+	double InterceptLockUntil = -1000.0;
+	double BodyDeflectLockUntil = -1000.0;
 	double StealProtectUntil = -1000.0;
 	/** Basin bounds. A loose puck has no carrier to ask, so they are cached while it is carried. */
 	FBox WaterBox = FBox(ForceInit);
 	bool bHasWaterBox = false;
+	TArray<TWeakObjectPtr<class AUwhGoalActor>> CachedGoals;
+	bool bGoalsCached = false;
+
+	// ---- visual-only flick presentation (never read by gameplay, inert under -nullrhi) ----
+	void UpdateVisualPresentation(float DeltaSeconds);
+	void ResetVisualPresentation();
+	float VisualSpinDeg = 0.f;
+	float VisualSpinRateDegPerSec = 0.f;
+	float VisualCatchupTime = 100.f;
+	float VisualDriveDuration = 0.065f;
+	float KnockdownVisualZOffset = 0.f;
+	float KnockdownVisualAge = 100.f;
+	bool bHasVisualBladeTarget = false;
+	bool bVisualBladeTargetFromDrive = false;
+	FVector VisualBladeTargetWorld = FVector::ZeroVector;
+	FVector VisualCatchupStartOffset = FVector::ZeroVector;
+	bool bVisualCatchupLatched = false;
 };

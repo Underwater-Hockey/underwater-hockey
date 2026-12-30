@@ -83,6 +83,8 @@ struct FSnorkelerWaterParams
 class FSnorkelerWaterDsp
 {
 public:
+	static constexpr float SnorkelClearDelaySec = 0.18f;
+public:
 	static constexpr int32 BlockSize = 32;       // control-rate update interval (frames)
 	static constexpr int32 MaxGrains = 14;       // filtered-noise voices (splashes, whooshes, breaths)
 	static constexpr int32 MaxBubbles = 28;      // sine bubble voices
@@ -308,7 +310,7 @@ private:
 		if (Clear > 0.05f)
 		{
 			const float C = Clear * P.SplashGain.load();
-			const float Delay = 0.18f;
+			const float Delay = SnorkelClearDelaySec;
 			// Snorkel-clearing blast: a forceful "pfff" (band-passed breath through the tube) with the
 			// water slug sputtering out of the top as a gated spray hiss, and a low "thup" as it leaves.
 			if (FGrain* G = SpawnGrain(EBus::Direct, EMode::BandPass, 1500.f, 1100.f, 0.3f, 0.9f,
