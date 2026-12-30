@@ -285,12 +285,36 @@ def make_water_normal(size=512, name="T_Water_N"):
     save_rgb(height_to_normal(h, 2.4), name + ".png")
 
 
+# ---------------------------------------------------------------- fair-weather clouds (tileable density map)
+def make_clouds(size=512, name="T_Clouds"):
+    # A seamless density field for the phone sky's flat cloud layer (the mobile renderer does not
+    # draw the level's volumetric clouds). Periodic power-law noise from a 2D FFT, so it tiles
+    # exactly; the sky material thresholds it into separate cumulus patches and samples it at two
+    # scales, so one small greyscale texture is enough.
+    r = np.random.default_rng(41)
+    fx = np.fft.fftfreq(size) * size
+    fy = np.fft.fftfreq(size) * size
+    kx, ky = np.meshgrid(fx, fy)
+    k = np.sqrt(kx * kx + ky * ky)
+    spec = np.zeros((size, size), np.complex64)
+    mask = (k >= 2.0) & (k <= 96.0)
+    amp = np.zeros_like(k, dtype=np.float32)
+    amp[mask] = k[mask] ** -1.75
+    phase = r.uniform(0.0, 2.0 * np.pi, size=(size, size)).astype(np.float32)
+    spec[mask] = amp[mask] * np.exp(1j * phase[mask])
+    h = np.fft.ifft2(spec).real.astype(np.float32)
+    lo, hi = np.percentile(h, 1.0), np.percentile(h, 99.0)
+    h = np.clip((h - lo) / max(1e-6, float(hi - lo)), 0.0, 1.0)
+    save_rgb(np.stack([h] * 3, -1), name + ".png")
+
+
 if __name__ == "__main__":
     make_tile()
     make_deck()
     make_caustics()
     make_grass()
     make_water_normal()
+    make_clouds()
     make_surface_ambience()
     make_underwater_ambience()
     print("done ->", os.path.abspath(OUT))

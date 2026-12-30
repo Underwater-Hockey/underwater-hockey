@@ -207,6 +207,9 @@ still applies per component.
 
 GPU notes:
 * Indoors, the clouds are hidden, which saves their cost.
+* Phones do not draw the volumetric clouds at all. Their clouds are a flat layer in the sky dome's
+  material (`M_SkySphere`, mobile branch only: two reads of the generated `T_Clouds` map on sky
+  pixels). It is not hidden indoors, where the roof covers it; the sky light still sees it.
 * The beach sea is opaque (no added overdraw).
 * All venue materials are the cheapest lit kind (`M_Plastic`: constants only).
 
