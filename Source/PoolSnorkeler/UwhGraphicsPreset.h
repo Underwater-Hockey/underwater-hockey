@@ -119,8 +119,21 @@ namespace UwhGraphics
 	/** True when the preset is offered on Plat (Ultra is PC-only). */
 	bool IsPresetOffered(Platform Plat, Preset P);
 
-	/** Concrete preset resolved for Auto given snorkeler.DefaultQuality (-1 = unset). */
-	Preset ResolveAutoPreset(Platform Plat, int DefaultQualityCvar);
+	/** Concrete preset resolved for Auto given snorkeler.DefaultQuality (-1 = unset) and an optional
+	    PC hardware benchmark quality (-1 = unset / not run). On phones, AutoBenchmarkQuality is ignored. */
+	Preset ResolveAutoPreset(Platform Plat, int DefaultQualityCvar, int AutoBenchmarkQuality = -1);
+
+	// UE 5.8 BaseScalability.ini GPU PerfIndex thresholds ("GPU 18 42 115").
+	constexpr float BenchmarkThresholdMedium = 18.0f;
+	constexpr float BenchmarkThresholdHigh   = 42.0f;
+	constexpr float BenchmarkThresholdUltra  = 115.0f;
+
+	/** True when a hardware benchmark GPU score is finite and strictly positive. */
+	bool IsValidBenchmarkScore(float GpuScore);
+
+	/** Map a PC hardware benchmark GPU score to a concrete Desktop preset.
+	    Invalid (<= 0, NaN, Inf) scores fall back to Preset::High. */
+	Preset PresetFromBenchmarkScore(float GpuScore);
 
 	/** Table lookup for a concrete preset (Low..Ultra). Non-concrete or unoffered values clamp safely. */
 	Settings PresetSettings(Platform Plat, Preset ConcretePreset);
@@ -143,19 +156,20 @@ namespace UwhGraphics
 	    every other toggle to Ultra. */
 	SavedState SeedCustomFromActive(Platform Plat, const Settings& ActiveNow);
 
-	/** Resolve the effective Settings for Plat given Saved and snorkeler.DefaultQuality. */
-	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar);
+	/** Resolve the effective Settings for Plat given Saved, snorkeler.DefaultQuality, and optional
+	    PC benchmark quality (-1 = unset; only affects SelectedPreset == Auto on PC). */
+	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality = -1);
 
 	/** Returns true when two resolved Settings match on every toggle relevant to Plat. */
 	bool SettingsEqualForPlatform(Platform Plat, const Settings& A, const Settings& B);
 
 	/** Effective preset label: Auto when SelectedPreset == Auto with no differing overrides,
 	    Low/Medium/High/Ultra when matching that concrete preset, or Custom when any toggle differs. */
-	Preset EffectivePreset(Platform Plat, const SavedState& Saved, int DefaultQualityCvar);
+	Preset EffectivePreset(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality = -1);
 
 	/** Canonical ini key/value map. Writes Preset plus only those toggle keys that differ from the
 	    base preset. */
-	std::map<std::string, std::string> SerializeToIni(Platform Plat, const SavedState& Saved, int DefaultQualityCvar);
+	std::map<std::string, std::string> SerializeToIni(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality = -1);
 
 	/** Parses a key/value map read from GameUserSettings.ini. Unknown or broken values are ignored
 	    safely; PostProcessQuality is never below 1; Ultra on Phone clamps to High. */

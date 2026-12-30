@@ -101,11 +101,17 @@ namespace UwhGraphics
 			return Str;
 		}
 
-		Preset BasePresetForSaved(Platform Plat, const SavedState& Saved, int DefaultQualityCvar)
+		Preset BasePresetForSaved(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality)
 		{
-			if (Saved.SelectedPreset == Preset::Auto || Saved.SelectedPreset == Preset::Custom)
+			if (Saved.SelectedPreset == Preset::Auto)
 			{
-				return ResolveAutoPreset(Plat, DefaultQualityCvar);
+				return ResolveAutoPreset(Plat, DefaultQualityCvar, AutoBenchmarkQuality);
+			}
+			if (Saved.SelectedPreset == Preset::Custom)
+			{
+				// Custom overrides are always relative to the fixed platform base so re-running
+				// the PC benchmark never silently shifts a player's saved Custom toggles.
+				return ResolveAutoPreset(Plat, DefaultQualityCvar, -1);
 			}
 			if (IsPhone(Plat) && Saved.SelectedPreset == Preset::Ultra)
 			{
@@ -166,7 +172,24 @@ namespace UwhGraphics
 		return false;
 	}
 
-	Preset ResolveAutoPreset(Platform Plat, int DefaultQualityCvar)
+	bool IsValidBenchmarkScore(float GpuScore)
+	{
+		return std::isfinite(GpuScore) && GpuScore > 0.0f;
+	}
+
+	Preset PresetFromBenchmarkScore(float GpuScore)
+	{
+		if (!IsValidBenchmarkScore(GpuScore))
+		{
+			return Preset::High;
+		}
+		if (GpuScore < BenchmarkThresholdMedium) { return Preset::Low; }
+		if (GpuScore < BenchmarkThresholdHigh)   { return Preset::Medium; }
+		if (GpuScore < BenchmarkThresholdUltra)  { return Preset::High; }
+		return Preset::Ultra;
+	}
+
+	Preset ResolveAutoPreset(Platform Plat, int DefaultQualityCvar, int AutoBenchmarkQuality)
 	{
 		if (IsPhone(Plat))
 		{
@@ -174,13 +197,18 @@ namespace UwhGraphics
 			const int Clamped = ClampInt(DefaultQualityCvar, 0, 2);
 			return static_cast<Preset>(Clamped);
 		}
-		if (DefaultQualityCvar < 0)
+		if (DefaultQualityCvar >= 0)
 		{
-			// On PC with no saved setting or DefaultQuality override, match main today (Epic / uncapped).
-			return Preset::Ultra;
+			const int Clamped = ClampInt(DefaultQualityCvar, 0, 3);
+			return static_cast<Preset>(Clamped);
 		}
-		const int Clamped = ClampInt(DefaultQualityCvar, 0, 3);
-		return static_cast<Preset>(Clamped);
+		if (AutoBenchmarkQuality >= 0)
+		{
+			const int Clamped = ClampInt(AutoBenchmarkQuality, 0, 3);
+			return static_cast<Preset>(Clamped);
+		}
+		// On PC with no DefaultQuality override or benchmark result (e.g. Editor / PIE), match main (Ultra).
+		return Preset::Ultra;
 	}
 
 	Settings PresetSettings(Platform Plat, Preset ConcretePreset)
@@ -396,9 +424,9 @@ namespace UwhGraphics
 		return State;
 	}
 
-	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar)
+	Settings Resolve(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality)
 	{
-		const Preset Base = BasePresetForSaved(Plat, Saved, DefaultQualityCvar);
+		const Preset Base = BasePresetForSaved(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
 		Settings S = PresetSettings(Plat, Base);
 
 		if (Saved.RenderScale.has_value())
@@ -494,11 +522,11 @@ namespace UwhGraphics
 			&& A.Scenery == B.Scenery;
 	}
 
-	Preset EffectivePreset(Platform Plat, const SavedState& Saved, int DefaultQualityCvar)
+	Preset EffectivePreset(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality)
 	{
-		const Preset Base = BasePresetForSaved(Plat, Saved, DefaultQualityCvar);
+		const Preset Base = BasePresetForSaved(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
 		const Settings BaseSettings = PresetSettings(Plat, Base);
-		const Settings Resolved = Resolve(Plat, Saved, DefaultQualityCvar);
+		const Settings Resolved = Resolve(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
 		if (!SettingsEqualForPlatform(Plat, Resolved, BaseSettings))
 		{
 			return Preset::Custom;
@@ -510,15 +538,16 @@ namespace UwhGraphics
 		return Base;
 	}
 
-	std::map<std::string, std::string> SerializeToIni(Platform Plat, const SavedState& Saved, int DefaultQualityCvar)
+	std::map<std::string, std::string> SerializeToIni(Platform Plat, const SavedState& Saved, int DefaultQualityCvar, int AutoBenchmarkQuality)
 	{
-		const Settings Resolved = Resolve(Plat, Saved, DefaultQualityCvar);
-		const Preset Effective = EffectivePreset(Plat, Saved, DefaultQualityCvar);
-		// When Effective is Custom, Preset=custom is written and reloads against the Auto base, so diff
-		// against Auto to guarantee a lossless round trip while still writing only differing keys.
+		const Settings Resolved = Resolve(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
+		const Preset Effective = EffectivePreset(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
+		// When Effective is Custom, Preset=custom is written and reloads against the fixed platform base
+		// (ignoring AutoBenchmarkQuality), so diff against that fixed base to guarantee a lossless round trip
+		// that never shifts if a later benchmark produces a different score.
 		const Preset DiffBase = (Effective == Preset::Custom)
-			? ResolveAutoPreset(Plat, DefaultQualityCvar)
-			: BasePresetForSaved(Plat, Saved, DefaultQualityCvar);
+			? ResolveAutoPreset(Plat, DefaultQualityCvar, -1)
+			: BasePresetForSaved(Plat, Saved, DefaultQualityCvar, AutoBenchmarkQuality);
 		const Settings BaseSettings = PresetSettings(Plat, DiffBase);
 
 		std::map<std::string, std::string> Out;

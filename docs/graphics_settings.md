@@ -1,10 +1,10 @@
 # Graphics quality settings
 
-Core preset table, persistence, runtime application, console commands (#25), and runtime material quality switches via `MPC_Quality` (#26) — part of #31. Menu UI (#27) and per-device auto-detection (#29) build on this layer.
+Core preset table, persistence, runtime application, console commands (#25), runtime material quality switches via `MPC_Quality` (#26), GRAPHICS menu page (#27), and per-device auto-detection (#29) — part of #31.
 
 ## Architecture
 
-- **`Source/PoolSnorkeler/UwhGraphicsPreset.h/.cpp`**: plain C++17 (no Unreal headers) holding the Desktop, iOS, and Android preset tables, `Auto` resolution, `Custom` detection, value clamping, and `GameUserSettings.ini` key/value serialization. Unit-tested without Unreal via `python3 tests/test_graphics_preset.py` (`tests/graphics_preset/test_graphics_preset.cpp`, 209 checks, plus a check that iOS/Android `DeviceProfiles.ini` startup `r.MobileContentScaleFactor` lines agree with the table).
+- **`Source/PoolSnorkeler/UwhGraphicsPreset.h/.cpp`**: plain C++17 (no Unreal headers) holding the Desktop, iOS, and Android preset tables, `Auto` resolution, `PresetFromBenchmarkScore` / `IsValidBenchmarkScore` score-to-preset mapping, `Custom` detection, value clamping, and `GameUserSettings.ini` key/value serialization. Unit-tested without Unreal via `python3 tests/test_graphics_preset.py` (`tests/graphics_preset/test_graphics_preset.cpp`, 257 checks, plus 101 engine-free checks verifying iOS/Android `DeviceProfiles.ini` sections, profile existence in UE 5.8 `BaseDeviceProfiles.ini`, no settings-core-owned CVars, and startup `r.MobileContentScaleFactor` alignment with the preset table).
 - **`Source/PoolSnorkeler/SnorkelerGraphicsSettings.h/.cpp`**: `USnorkelerGraphicsSettings` (`UBlueprintFunctionLibrary`) reading/writing `GGameUserSettingsIni` section `/Script/PoolSnorkeler.SnorkelerGraphicsSettings`, registering `snorkeler.DefaultQuality`, applying console variables, scaling pawn LOD/skinning, toggling the sun's caustic light function, and hiding/restoring minimal scenery.
 - **PC display settings**: window mode, resolution, and VSync remain owned by `UGameUserSettings` (one owner per value).
 - **Headless / sim-harness guard**: `USnorkelerGraphicsSettings::ShouldApplyGraphics()` (cached once per process) returns `false` on dedicated servers, under `-nullrhi` (`!FApp::CanEverRender()`), and whenever `-SimSpec=` is on the command line. Nothing is applied in headless sims.
@@ -57,14 +57,45 @@ Using `ECVF_SetByGameSetting` (`0x03`) would silently fail against any device pr
 
 On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceProfiles.ini` and `Config/Android/AndroidDeviceProfiles.ini` stay in the phone preset columns: `r.ScreenPercentage=100`, `sg.GlobalIlluminationQuality=0`, `sg.ReflectionQuality=0`, `sg.ViewDistanceQuality=2`, `sg.TextureQuality=2`, `sg.FoliageQuality=0`, `sg.EffectsQuality=1/1/2`, `sg.ShadingQuality=1/1/2`. `Ultra` is not offered on phones (requests clamp to `High`).
 
-## Default behaviour & differences vs. previous device profiles
+## Default behaviour & per-device auto-detection (#29)
 
-- **PC (no saved setting, `snorkeler.DefaultQuality=-1`)**: **`Auto` is a passthrough** — it leaves all console variables (including `sg.ResolutionQuality=0` / `r.ScreenPercentage=0` so Unreal's `FStaticResolutionFractionHeuristic` picks scale from window size, plus any `sg.*` already in `GameUserSettings.ini`), the sun light function, and the `1.0x` pawn detail multiplier untouched, matching `main` identically at every resolution (verified at `1280×720` and `3840×2160`). Switching to a preset (e.g. `Graphics low`) and then back to `Graphics auto` restores every previously snapshotted CVar (value and original `SetBy`), the sun light function, `1.0x` detail distance, and full scenery.
-- **Phone startup scale (no live resize on first launch, #28)**: Each active phone device profile keeps a startup `+CVars=r.MobileContentScaleFactor=...` matching its `snorkeler.DefaultQuality` preset (`IOS`: `1.5`, `Android`: `1.5`, `Android_Low`: `1.0`), enforced by `tests/test_graphics_preset.py`.
-- **Android (`[Android DeviceProfile]`: `snorkeler.DefaultQuality=1`, Medium)**: every CVar matches the previous `[Android DeviceProfile]` (`r.MobileContentScaleFactor=1.5`, `t.MaxFPS=60`, `sg.ShadowQuality=1`, `sg.AntiAliasingQuality=1`, `sg.PostProcessQuality=1`, etc.). Only `PawnDetailMultiplier` changes (`1.0x` → `0.75x`, per table).
-- **Android Low (`[Android_Low DeviceProfile]`: `snorkeler.DefaultQuality=0`, Low)**: `r.MobileContentScaleFactor=1.0`, `t.MaxFPS=30`, `sg.ShadowQuality=0`, `sg.PostProcessQuality=1` match the previous profile; per the table, `sg.AntiAliasingQuality` drops `1` → `0`, `PawnDetailMultiplier` drops `1.0x` → `0.5x`, and `Scenery` switches `Full` → `Minimal`.
-- **iOS (`[IOS DeviceProfile]`: `snorkeler.DefaultQuality=1`, Medium)**: every `sg.*` group matches the previous `[IOS DeviceProfile]`; per the table, `r.MobileContentScaleFactor` changes `2.0` → `1.5` (`2.0` is now `High`), `t.MaxFPS` is set to `60`, and `PawnDetailMultiplier` changes `1.0x` → `0.75x`.
-- **Android Emulator (`[Android_Emulator DeviceProfile]`)**: `r.Vulkan.UseChunkedPSOCache=0` and `r.SkyLight.RealTimeReflectionCapture=0` are preserved untouched; `r.RHIThread.Enable` is never added to any profile.
+### PC first-start hardware benchmark
+
+- **In a real PC game (`!IsPcEditorOrPie`, not `-SimSpec=`, not `-nullrhi`, not dedicated server)**:
+  - On the **first start** when the player's saved preset is `Auto` and no valid cached `BenchmarkGpuScore` exists in `GameUserSettings.ini`, `USnorkelerGraphicsSettings` runs `UGameUserSettings::RunHardwareBenchmark(10, 1.0f, 1.0f)` once synchronously before applying the preset.
+  - Measured on this PC (RTX 5080, `-game -RenderOffScreen`): **`GPUIndex ≈ 897`, `CPUIndex ≈ 288`, elapsed `~3.14–3.22 s`** on the first start only, and **`0 ms`** on every subsequent start (loaded directly from `GameUserSettings.ini`).
+  - **Persistence**: `BenchmarkGpuScore` and `BenchmarkCpuScore` are stored in `[/Script/PoolSnorkeler.SnorkelerGraphicsSettings]` separately from `Preset`. The player's choice remains `Preset=auto`.
+  - **Score-to-preset mapping** (`UwhGraphics::PresetFromBenchmarkScore`, engine-free pure C++17 using UE 5.8 `BaseScalability.ini` GPU thresholds):
+    - `< 18` → `Low`
+    - `18 .. < 42` → `Medium`
+    - `42 .. < 115` → `High`
+    - `>= 115` → `Ultra`
+  - **Invalid or failed benchmark** (`<= 0`, `NaN`, `Inf`, or missing `UGameUserSettings`): falls back to **`High`** for the current session and does **not** persist `BenchmarkGpuScore` so the next launch retries automatically. Corrupted/negative saved `BenchmarkGpuScore` values log a warning and trigger a fresh benchmark.
+  - **Existing users & manual changes**:
+    - Players who already saved a manual preset (`low`, `medium`, `high`, `ultra`) or `custom` keep their exact settings; the first-start benchmark does not run and does not touch their choices.
+    - Players who had `Preset=auto` saved before #29 (with no `BenchmarkGpuScore` key yet) run the benchmark once on their next real-game start and then use the detected preset (`Auto: <preset>`); on a strong PC this selects `Ultra`, matching `main` identically across every CVar.
+- **Editor / PIE, `-SimSpec=`, and `-nullrhi`**: never benchmark and never alter settings. In PIE, PC `Auto` remains a passthrough (the AUTO tile shows `Editor default`), preserving the editor viewport and Scalability menu.
+
+### Phone device profiles (UE 5.8 `BaseDeviceProfiles.ini`)
+
+- Every section in `Config/IOS/IOSDeviceProfiles.ini` and `Config/Android/AndroidDeviceProfiles.ini` matches an existing profile name in UE 5.8 `Engine/Config/BaseDeviceProfiles.ini`, omits `BaseProfileName=` so engine inheritance stays intact, contains no settings-core-owned CVars (`sg.*`, `t.MaxFPS`, `r.ScreenPercentage`, `r.VolumetricFog`, `r.AntiAliasingMethod`, `r.RHIThread.Enable`), and sets both `snorkeler.DefaultQuality` and a matching startup `r.MobileContentScaleFactor`.
+- **iOS (`Config/IOS/IOSDeviceProfiles.ini`)**:
+  - `IOS` base (`DefaultQuality=1`, `r.MobileContentScaleFactor=1.5` → **Medium**).
+  - Older/mid models (`iPhone12`, `iPhone12Mini`, `iPhone12Pro`, `iPhone12ProMax`, `iPhone13`, `iPhone13Mini`, `iPhone13Pro`, `iPhone13ProMax`, `iPhoneSE3`, `iPhone14`, `iPhone14Plus`, `iPhone14Pro`, `iPhone14ProMax`, `iPhone15`, `iPhone15Plus`): **Medium** (`1`, scale `1.5`).
+  - Newer Pro / current models present in UE 5.8 (`iPhone15Pro`, `iPhone15ProMax`, `iPhone16`, `iPhone16Plus`, `iPhone16Pro`, `iPhone16ProMax`, `iPhone16e`, `iPhone17`, `iPhone17Air`, `iPhone17Pro`, `iPhone17ProMax`, `iPhone18Pro`, `iPhone18ProMax`): **High** (`2`, scale `2.0`).
+  - **Unknown / future iPhones**: UE 5.8's `BaseDeviceProfiles.ini` fallback rule maps unmatched `iPhone*` identifiers to `iPhone15` (**Medium**, scale `1.5`), unmatched `iPad*` to `iPad10` (inherits `IOS` → **Medium**, scale `1.5`), and final fallback `..*` to `IOS` (**Medium**, scale `1.5`) — unknown new iOS devices never land on `Low`.
+- **Android (`Config/Android/AndroidDeviceProfiles.ini`)**:
+  - `Android` base (`DefaultQuality=1`, `r.MobileContentScaleFactor=1.5` → **Medium**).
+  - `Android_Low`: **Low** (`0`, scale `1.0`).
+  - `Android_Mid`, `Android_Default`: **Medium** (`1`, scale `1.5`).
+  - `Android_High`, `Android_Epic`: **High** (`2`, scale `0` native).
+  - `Android_Unknown_Vulkan`: **Medium** (`1`, scale `1.5`) — ensures unknown new Vulkan Android phones land on **Medium**, never `Low`.
+  - `Android_Emulator`: **Low** (`0`, scale `1.0`), preserving `r.Vulkan.UseChunkedPSOCache=0` and `r.SkyLight.RealTimeReflectionCapture=0`.
+- **Engine profile-chain verification**: `Scripts/check_device_profiles.py` calls `USnorkelerGraphicsSettings::VerifyDeviceProfileChains()` inside UE 5.8 to resolve the real `BaseProfileName` chain for 22 representative iOS and Android profiles and assert `snorkeler.DefaultQuality`, startup `r.MobileContentScaleFactor`, and inherited base CVars (`22 checked, 0 failures`).
+- **Unmeasured phone hardware caveat (tracked under #11)**: **`High` on newer iPhones (`r.MobileContentScaleFactor=2.0`) and `Android_High` / `Android_Epic` (`r.MobileContentScaleFactor=0` native) have NOT been measured on physical phones yet.** Add to the physical device validation checklist (#11):
+  - Measure sustained frame time, thermals, and battery on a physical `High`-mapped iPhone (iPhone 15 Pro / 16 / 17) at `Preset=auto` (`High`, scale `2.0`).
+  - Measure sustained frame time and memory on a physical `Android_High` / `Android_Epic` phone at `Preset=auto` (`High`, native scale `0`).
+  - Confirm an unrecognized/new Android phone resolves via `Android_Unknown_Vulkan` / `Android` to `Medium` (scale `1.5`).
 
 ## Runtime material switches (`MPC_Quality`, #26)
 
@@ -110,8 +141,8 @@ On phones, the additional scalability groups moved out of `Config/IOS/IOSDeviceP
 - Single code path: every control calls `USnorkelerGraphicsSettings` setters (preset, render scale, frame cap, shadows, water, player detail, scenery, Lumen, anti-aliasing, VSync, window mode, resolution).
 - **Platform filtering**:
   - **Phones / ES3.1**: shows `AUTO`, `LOW`, `MEDIUM`, `HIGH`, display-supported `FRAME RATE` stops (default never above `60`), `SHADOWS`, `PLAYER DETAIL`, and `SCENERY`. Omits `ULTRA`, `WATER` (`Full` and `Simple` are identical on phones for now), `RENDER SCALE` (live phone resize is untested and tracked under #28), `LUMEN`, `ANTI-ALIASING`, `VSYNC`, `WINDOW MODE`, and `RESOLUTION`.
-  - **PC**: shows all five presets (`AUTO`–`ULTRA`), `RENDER SCALE`, `FRAME RATE`, `SHADOWS`, `WATER`, `PLAYER DETAIL`, `SCENERY`, `LUMEN`, `ANTI-ALIASING`, `VSYNC`, `WINDOW MODE`, and `RESOLUTION`.
-  - `RERUN BENCHMARK` is omitted here (belongs to #29).
+  - **PC**: shows all five presets (`AUTO`–`ULTRA`), `RENDER SCALE`, `FRAME RATE`, `SHADOWS`, `WATER`, `PLAYER DETAIL`, `SCENERY`, `LUMEN`, `ANTI-ALIASING`, `VSYNC`, `WINDOW MODE`, `RESOLUTION`, and **`RERUN BENCHMARK`** (action `399`).
+  - **`AUTO` tile & `RERUN BENCHMARK` (#29)**: on PC in a real game, the `AUTO` tile displays the detected preset (e.g. `Auto: Ultra` across all 10 languages; `Editor default` in PIE/editor; `Device default` on phones). Pressing `RERUN BENCHMARK` shows a `Measuring...` state for two frames so the HUD paints before the synchronous benchmark runs, then updates the cached `BenchmarkGpuScore` / `BenchmarkCpuScore` and result label. If `AUTO` is selected, the newly detected preset applies immediately; **if the player has a manual preset (`LOW`–`ULTRA`) or `CUSTOM` active, `RERUN BENCHMARK` updates the stored benchmark result and `Auto: <preset>` label without switching away from or altering the player's current preset.**
 - **PC `AUTO` → `CUSTOM`**: with `AUTO` active, rows display the live values currently in use. Changing any row seeds `CUSTOM` from those active values (`UwhGraphics::SeedCustomFromActive`) instead of jumping to `Ultra`. Values the page does not offer (`sg.* = 4` Cinematic, `r.AntiAliasingMethod` TAA/MSAA, or `r.ScreenPercentage = 0` auto heuristic) are normalized into the page's range (`0..3`, Off/FXAA/TSR, `50..100%`) when entering `CUSTOM`; switching back to `AUTO` restores the original snapshotted values.
 - **PC display settings & `sg.*` isolation**: `VSYNC`, `WINDOW MODE`, and `RESOLUTION` go through `UGameUserSettings` (project subclass `USnorkelerGameUserSettings` with `bEnableScalabilitySettings = false`, configured globally in `Config/DefaultEngine.ini`, so mobile `sg.*` values also stay owned by device profiles and `USnorkelerGraphicsSettings::Apply()` rather than `UGameUserSettings`). That keeps `ApplySettings()` from undoing our `ECVF_SetByGameOverride` preset and keeps `SaveSettings()` / `UGameEngine::PreExit()` from writing our active preset back into `[ScalabilityGroups]` (`sg.*`). Resolution changes start a 10-second confirm/revert banner (`DefaultResolutionConfirmSeconds = 10.f`, `KEEP` / `REVERT`): while pending, any `SaveSettings()` (from `VSYNC`, `WINDOW MODE`, or `UGameEngine::PreExit()`) writes the last confirmed resolution and window mode to disk while leaving the live preview untouched; `KEEP` commits and saves what is on screen; `REVERT`, timeout, or exiting without confirming keeps the previous resolution and window mode both live and on disk.
 - **Live FPS / frame-time readout**: top-right header readout updated at ~2 Hz (`0.5 s` interval) only while `MenuState.bOpen && MenuState.Page == ESnorkelerMenuPage::Graphics` (zero cost when closed).

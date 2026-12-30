@@ -190,6 +190,11 @@ enum class ESnorkelerText : uint16
 	GraphicsWindowed,
 	GraphicsKeepResolution,
 	GraphicsRevertResolution,
+	GraphicsAutoPickedDetail,
+	GraphicsAutoEditorDetail,
+	GraphicsRerunBenchmark,
+	GraphicsBenchmarkMeasuring,
+	GraphicsBenchmarkFailed,
 
 	// ---- PLAYER page ----------------------------------------------------------------------------
 	PlayerKeys,

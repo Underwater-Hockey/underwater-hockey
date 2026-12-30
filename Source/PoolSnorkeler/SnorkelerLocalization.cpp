@@ -142,7 +142,7 @@ namespace
 		SNORKELER_TEXT_ROW(GraphicsPresetHigh, "HIGH", "ÉLEVÉ", "ALTO", "HOCH", "HOOG", "ALTO", "ALTO", "YÜKSEK", "高", "高"),
 		SNORKELER_TEXT_ROW(GraphicsPresetUltra, "ULTRA", "ULTRA", "ULTRA", "ULTRA", "ULTRA", "ULTRA", "ULTRA", "ULTRA", "ウルトラ", "极高"),
 		SNORKELER_TEXT_ROW(GraphicsPresetCustom, "CUSTOM", "PERSONNALISÉ", "PERSONALIZADO", "BENUTZERDEF.", "AANGEPAST", "PERSONALIZZ.", "PERSONALIZ.", "ÖZEL", "カスタム", "自定义"),
-		SNORKELER_TEXT_ROW(GraphicsAutoPcDetail, "Keeps PC settings", "Vos réglages PC", "Ajustes de tu PC", "Eigene PC-Werte", "Eigen pc-waarden", "Impostazioni PC", "Ajustes do PC", "PC ayarlarını korur", "現在のPC設定を維持", "保留当前电脑设置"),
+		SNORKELER_TEXT_ROW(GraphicsAutoPcDetail, "Auto-detect", "Détection auto", "Detección auto", "Automatisch", "Automatisch", "Rilevamento auto", "Detecção auto", "Otomatik algıla", "自動検出", "自动检测"),
 		SNORKELER_TEXT_ROW(GraphicsAutoPhoneDetail, "Device default", "Défaut de l’appareil", "Predeterminado", "Gerätestandard", "Standaard voor apparaat", "Predefinito dispositivo", "Padrão do aparelho", "Cihaz varsayılanı", "端末の標準設定", "设备默认"),
 		SNORKELER_TEXT_ROW(GraphicsRenderScale, "RENDER SCALE", "ÉCHELLE DE RENDU", "ESCALA DE RENDER", "RENDERSKALIERUNG", "RENDERSCHAAL", "SCALA DI RENDER", "ESCALA DE RENDER", "İŞLEME ÖLÇEĞİ", "レンダースケール", "渲染比例"),
 		SNORKELER_TEXT_ROW(GraphicsFrameRate, "FRAME RATE", "IMAGES / SEC.", "IMÁGENES / S", "BILDRATE", "FRAMERATE", "FREQUENZA FPS", "TAXA DE QUADROS", "KARE HIZI", "フレームレート", "帧率上限"),
@@ -171,6 +171,11 @@ namespace
 		SNORKELER_TEXT_ROW(GraphicsWindowed, "Windowed", "Fenêtré", "Ventana", "Fenster", "Venster", "Finestra", "Janela", "Pencere", "ウィンドウ", "窗口化"),
 		SNORKELER_TEXT_ROW(GraphicsKeepResolution, "KEEP RESOLUTION", "CONSERVER", "MANTENER", "BEHALTEN", "BEHOUDEN", "MANTIENI", "MANTER", "KORU", "解像度を維持", "保留分辨率"),
 		SNORKELER_TEXT_ROW(GraphicsRevertResolution, "REVERT ({0}s)", "ANNULER ({0} s)", "REVERTIR ({0} s)", "ZURÜCK ({0} s)", "HERSTELLEN ({0} s)", "RIPRISTINA ({0} s)", "REVERTER ({0} s)", "GERİ AL ({0} sn)", "元に戻す ({0}秒)", "恢复 ({0}秒)"),
+		SNORKELER_TEXT_ROW(GraphicsAutoPickedDetail, "Auto: {0}", "Auto : {0}", "Auto: {0}", "Auto: {0}", "Auto: {0}", "Auto: {0}", "Auto: {0}", "Oto: {0}", "自動: {0}", "自动: {0}"),
+		SNORKELER_TEXT_ROW(GraphicsAutoEditorDetail, "Editor default", "Défaut éditeur", "Por defecto", "Editor-Standard", "Editor-standaard", "Predefinito editor", "Padrão do editor", "Düzenleyici varsayılanı", "エディター既定", "编辑器默认"),
+		SNORKELER_TEXT_ROW(GraphicsRerunBenchmark, "RERUN BENCHMARK", "RELANCER LE TEST", "REPETIR PRUEBA", "BENCHMARK NEU STARTEN", "BENCHMARK OPNIEUW", "RIPETI BENCHMARK", "REPETIR BENCHMARK", "TESTİ YENİDEN ÇALIŞTIR", "ベンチマークを再実行", "重新运行基准测试"),
+		SNORKELER_TEXT_ROW(GraphicsBenchmarkMeasuring, "Measuring...", "Mesure en cours...", "Midiendo...", "Messung läuft...", "Bezig met meten...", "Misurazione...", "Medindo...", "Ölçülüyor...", "計測中...", "正在测试..."),
+		SNORKELER_TEXT_ROW(GraphicsBenchmarkFailed, "Fallback: High", "Secours : Élevé", "Respaldo: Alto", "Ausweichwert: Hoch", "Terugval: Hoog", "Ripiego: Alto", "Alternativa: Alto", "Yedek: Yüksek", "既定: 高", "默认回退: 高"),
 
 		// ---- PLAYER page --------------------------------------------------------------------------
 		SNORKELER_TEXT_ROW(PlayerKeys, "Keys: 1 body, 2 stick hand, 3 next position, 0 back", "Touches : 1 corps, 2 main de la crosse, 3 poste suivant, 0 retour", "Teclas: 1 cuerpo, 2 mano del stick, 3 siguiente posición, 0 volver", "Tasten: 1 Körper, 2 Schlägerhand, 3 nächste Position, 0 zurück", "Toetsen: 1 lichaam, 2 stickhand, 3 volgende positie, 0 terug", "Tasti: 1 corpo, 2 mano della stecca, 3 ruolo successivo, 0 indietro", "Teclas: 1 corpo, 2 mão do taco, 3 próxima posição, 0 voltar", "Tuşlar: 1 beden, 2 sopa eli, 3 sonraki mevki, 0 geri", "キー: 1 体型、2 利き手、3 次のポジション、0 戻る", "按键：1 体型，2 持杆手，3 下一个位置，0 返回"),
