@@ -738,11 +738,20 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 	const FUwhVec3 VP0{ P0.X, P0.Y, P0.Z };
 	const FUwhVec3 VP1{ P1.X, P1.Y, P1.Z };
 
+	if (!bGoalsCached)
+	{
+		CachedGoals.Reset();
+		for (TActorIterator<AUwhGoalActor> GIt(World); GIt; ++GIt)
+		{
+			if (*GIt) { CachedGoals.Add(*GIt); }
+		}
+		bGoalsCached = (CachedGoals.Num() > 0);
+	}
 	// Goal-first ordering inside one step: if the puck enters a goal trough before reaching a blade, the goal counts.
 	double EarliestGoalU = 2.0;
-	for (TActorIterator<AUwhGoalActor> GIt(World); GIt; ++GIt)
+	for (const TWeakObjectPtr<AUwhGoalActor>& GoalPtr : CachedGoals)
 	{
-		const AUwhGoalActor* Goal = *GIt;
+		const AUwhGoalActor* Goal = GoalPtr.Get();
 		if (!Goal || !Goal->Trigger) { continue; }
 		const FBox Box = Goal->Trigger->Bounds.GetBox();
 		const double U = UwhSweptSegmentBoxEntryU(
@@ -769,7 +778,7 @@ bool APuckActor::TrySweptIntercept(const FVector& P0, const FVector& P1, const F
 	for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 	{
 		ASnorkelerCharacter* Swimmer = *It;
-		if (!Swimmer || Swimmer->bReferee || !Swimmer->IsActivePlayer()) { continue; }
+		if (!Swimmer || Swimmer->bReferee || Swimmer->bSpectator || !Swimmer->IsActivePlayer()) { continue; }
 		if (!Swimmer->IsAtPoolBottom() || Swimmer->CarriedPuck.IsValid()) { continue; }
 
 		// Passer cannot intercept their own pass for InterceptPasserGraceSeconds.
