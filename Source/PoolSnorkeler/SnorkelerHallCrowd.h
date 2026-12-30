@@ -7,9 +7,10 @@ class UMaterialInterface;
 class UProceduralMeshComponent;
 class USceneComponent;
 
-/** Where the spectators of the indoor hall sit: a stand of stepped benches along the north wall. Tier T
-    is a bench whose top is at FloorZ + (T + 1) * TierHeight and whose front edge is at
-    FrontY + T * TierDepth; people sit at the front edge, facing -Y, feet on the tier below. */
+/** Where the spectators of the indoor hall sit: a stepped stand along the north wall. Tier T is a
+    tread whose top is at FloorZ + (T + 1) * TierHeight, running back from Y = FrontY + T * TierDepth,
+    with a seat bench BenchDepth deep and BenchHeight high along the back of it. People sit on the
+    bench facing -Y with their feet on the same tread. */
 struct FSnorkelerHallCrowdSpec
 {
 	double MinX = 0.0;
@@ -19,6 +20,8 @@ struct FSnorkelerHallCrowdSpec
 	double TierDepth = 150.0;
 	double TierHeight = 60.0;
 	int32 Tiers = 6;
+	double BenchDepth = 45.0;
+	double BenchHeight = 42.0;
 	/** People to seat. They come in small groups with empty bench between them. */
 	int32 Count = 0;
 	int32 Seed = 1;
@@ -46,9 +49,9 @@ namespace SnorkelerHallCrowd
 		int32 Tier = 0;
 		int32 Slot = 0;
 	};
-	constexpr double SlotWidth = 58.0;
+	constexpr double SlotWidth = 64.0;
 
-	/** Picks the seats: groups of two to five side by side, nobody twice on a seat, nobody outside the
+	/** Picks the seats: groups of one to five side by side, an empty seat between groups, nobody twice on a seat, nobody outside the
 	    stand, the middle tiers fuller than the first and the last. Pure, so it can be reasoned about and
 	    reused; the same Spec gives the same seats. */
 	TArray<FSeat> PickSeats(const FSnorkelerHallCrowdSpec& Spec);

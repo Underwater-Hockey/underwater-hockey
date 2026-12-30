@@ -38,7 +38,7 @@ X -630..5630, Y -630..3130 at Z 0; the grass sits at Z -20.
 | Roof | slab Z 1150..1190, with two frosted roof-light strips along the pool (Y 250..750, 1750..2250) | wall / glass tints |
 | Steel | mullions every 6 m, trusses every 8.2 m at Z 1060..1150, purlins along the roof-light edges | `M_Metal` |
 | Light fittings | 21 slim boxes hung at Z 980..1000 in three rows over the pool | white tint |
-| Stand | 6 stepped tiers on the north side, X 400..4600, Y 3330..4300, up to Z 360 | seat blue |
+| Stand | 6 stepped concrete tiers on the north side, X 400..4600, Y 3330..4300, up to Z 360, each with a seat bench 45 cm deep and 42 cm high along the back of its tread | wall white, benches seat blue |
 | Spectators | 34 people (16 on phones and ES3.1) seated on the stand in groups of one to five, heads turned to the pitch; see "Spectators" in section 6 | `M_Skin`, tinted `M_Plastic` |
 | Banners | club banners (170 x 300) every 9 m along the south wall and at both ends of the north wall, above the tiled band, with a white stripe | banner red / blue / white |
 
@@ -190,7 +190,7 @@ chosen, and at no other time.
 |---|---:|---:|---:|---:|---:|
 | Deck (every venue) | 13 ISMs + 8 deck markings | ~190 cubes + ~65 cylinders | ~2,300 + ~12,300 = **~14,600** | 0 | **+21** |
 | Outdoor | 13 ISMs + 1 sign | ~1,470 cubes (the fence is ~1,360 of them) + ~30 cylinders + 36 low-poly spheres | ~17,600 + ~5,700 + ~6,000 = **~29,300** | 0 | **+14** |
-| Indoor | 10: floor, wall, tile band, glass, steel, fittings, stand, 2 banner colours + stripe | 241 cubes | ~2,900 | 8 grass planes | **-1** |
+| Indoor | 10: floor, wall, tile band, glass, steel, fittings, stand, 2 banner colours + stripe | 259 cubes | ~3,100 | 8 grass planes | **-1** |
 | Beach | 8: sand, sea, white, trunks, fronds, canopies, shower steel + dark | 451 cubes + 6 cylinders | ~5,400 + ~1,150 = **~6,550** | 8 grass planes | **-2** |
 
 The level itself has 8 grass planes: 4 strips reaching 200 m past the deck and 4 coarse ones on to
@@ -198,8 +198,8 @@ The level itself has 8 grass planes: 4 strips reaching 200 m past the deck and 4
 it did when the grass stopped at 200 m. Those 4 draws are what keep the edge of the world below the
 horizon (section 8).
 
-Indoor breakdown, by instance count: floor 14, wall 52, tile band 16, glass 26, steel 94,
-fittings 21, stand 18. Beach: sand 106 (62 near + 44 in the 10 km ring), sea 148 (108 near + 40 ring), white 41, trunks 60, fronds 96, canopies 6. The
+Indoor breakdown, by instance count: floor 14, wall 70 (18 of them the stand's concrete steps), tile band 16, glass 26, steel 94,
+fittings 21, stand 18 (the seat benches). Beach: sand 106 (62 near + 44 in the 10 km ring), sea 148 (108 near + 40 ring), white 41, trunks 60, fronds 96, canopies 6. The
 engine Cylinder's ~190 triangles is the same unverified figure `ios_rendering.md` uses.
 
 Against the budget in `ios_rendering.md` section 4 (world ~110 draws, <= 700 per view): a few
@@ -212,13 +212,27 @@ GPU notes:
 * All venue materials are the cheapest lit kind (`M_Plastic`: constants only).
 
 **Spectators** (`SnorkelerHallCrowd.h/.cpp`, indoor only, not in the table above). The people in the
-stand are the game's own generated body and head (`FSnorkelerBodyMeshBuilder`: T-shirt, shorts, bare
-head with hair), posed sitting once when the hall is first built and merged into **one static**
-`UProceduralMeshComponent`: a section per skin tone (4) and per clothing colour (4 shirts, 2 shorts),
-so the whole crowd is at most **10 draws** however many people there are. Nothing ticks, nothing is
-re-skinned, no collision, no shadows. `PickSeats` seats them in groups with an empty seat either
-side, the middle tiers first; three poses (upright with hands on the thighs, leaning in, leaning
-back) with small per-person differences, and the same seed gives the same crowd.
+stand are the game's own generated body and head (`FSnorkelerBodyMeshBuilder`, bare head with hair),
+posed sitting once when the hall is first built and merged into **one static**
+`UProceduralMeshComponent`: a section per skin tone (3) and per clothing colour (4 tops, 2 trousers,
+1 shoes), so the whole crowd is at most **10 draws** however many people there are. Nothing ticks,
+nothing is re-skinned, no collision, no shadows. `PickSeats` seats them in groups with an empty seat
+either side, the middle tiers first, and the same seed gives the same crowd.
+
+* **Seated on the bench, feet on the step.** Each person sits on their tier's bench with both soles
+  on the same tread: the hip joint is a fixed height above the tread, so each thigh's angle is solved
+  from how far that shin leans (tucked back to stretched out), and the ankle is turned to keep the
+  sole flat. A per-person height (0.90..1.05) scales about that point.
+* **Six poses**, picked per person: upright with hands on the thighs, leaning forward with the
+  forearms on the knees, leaning back on the hands, arms crossed, turned to a neighbour (only with
+  somebody in the next seat), hands in the lap. Elbows are bent until the wrists rest where the pose
+  puts them. Seats are 64 cm apart with up to 7 cm of sideways and 5 cm of front-to-back offset and
+  +/-12 degrees of body turn.
+* **Street clothes** are colours, not extra geometry: the body mesh's shirt section is the top, its
+  swimsuit section and (for three in four) the leg skin are the trousers, the feet are shoes, the
+  upper arms are short sleeves and (for two in five) the forearms long sleeves. Triangles are sent
+  to a draw group by the joint their vertices hang from and lifted 3-7 mm along the normal. Colours
+  are muted (grey, slate, olive, faded brick; dark denim and stone trousers).
 
 | Renderer | People | Body detail | Triangles | Draws |
 |---|---:|---|---:|---:|
@@ -226,7 +240,7 @@ back) with small per-person differences, and the same seed gives the same crowd.
 | iOS / Android / ES3.1 | `IndoorSpectatorsMobile` 16 | tier 2 | 13,568 | 10 |
 
 Counts are the `[Venue] hall spectators: ...` log line. On phones this is the largest single item in
-the hall (the rest of the indoor dressing is ~2,900 triangles), still small against the ~61k pawn
+the hall (the rest of the indoor dressing is ~3,100 triangles), still small against the ~61k pawn
 total; set `IndoorSpectatorsMobile` to 0 for an empty stand. `snorkeler.HallSpectators 0` hides them
 (read when a venue is chosen). They are one component, so they are culled as one: all of them draw
 whenever any part of the stand is in view.
@@ -253,8 +267,9 @@ Every colour, intensity scale, fog value and water-reflection value is `EditAnyw
 per-venue light rotations: the sun keeps the level's own direction, because changing a stationary
 light's mobility at runtime changes the mobile shading path.
 
-The spectators do not move, clap or react to goals, their feet hang a hand's width above the tread
-below (the tiers are 60 cm high), and a player who climbs the stand walks through them.
+The spectators do not move, clap or react to goals, their clothes are painted skin (no collars,
+folds or hems; hands and forearms can sink a little into a thigh), and a player who climbs the stand
+walks through them (the benches themselves are solid).
 
 Not seen yet (no editor or device view was available when this was written):
 * the look of either new venue, including whether the indoor exposure and fog feel right;

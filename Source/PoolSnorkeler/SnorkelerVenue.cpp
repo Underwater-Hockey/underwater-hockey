@@ -27,7 +27,7 @@
 // unit, so an anonymous-namespace helper called `DeckX0` would collide with somebody else's.
 static TAutoConsoleVariable<int32> CVarSnorkelerHallSpectators(
 	TEXT("snorkeler.HallSpectators"), 1,
-	TEXT("1 = people sit in the indoor hall's stand, 0 = an empty stand. Read when a venue is chosen."),
+	TEXT("1 = people sit in the indoor hall's stand, 0 = an empty stand. Read when a venue is chosen; 0 when the hall is first built skips building them for the session."),
 	ECVF_Default);
 
 namespace
@@ -43,6 +43,9 @@ namespace
 	constexpr double SnorkelerVenueDeckX1 = 5630.0;
 	constexpr double SnorkelerVenueDeckY0 = -630.0;
 	constexpr double SnorkelerVenueDeckY1 = 3130.0;
+	/** The indoor stand's seat benches: depth front to back and height above their tread. */
+	constexpr double SnorkelerVenueStandBenchDepth = 45.0;
+	constexpr double SnorkelerVenueStandBenchHeight = 42.0;
 	/** The grass planes sit here (-DECK_THICK in build_level.py); sand replaces them at the same height. */
 	constexpr double SnorkelerVenueGroundZ = -20.0;
 }
@@ -462,7 +465,7 @@ void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 		bIndoorBuilt = true;
 		BuildIndoor();
 		// The people in the stand. Geometry must match BuildIndoor's stand: six 60 cm tiers 150 cm deep
-		// from Y 3330, X 400..4600.
+		// from Y 3330, X 400..4600, each with a seat bench along the back of its tread.
 		{
 			bool bMobile = (PLATFORM_IOS || PLATFORM_ANDROID);
 			if (const UWorld* World = GetWorld()) { bMobile = bMobile || World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1; }
@@ -470,7 +473,11 @@ void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 			Crowd.MinX = 520.0;
 			Crowd.MaxX = 4480.0;
 			Crowd.FrontY = 3330.0;
-			Crowd.Count = bMobile ? IndoorSpectatorsMobile : IndoorSpectators;
+			Crowd.BenchDepth = SnorkelerVenueStandBenchDepth;
+			Crowd.BenchHeight = SnorkelerVenueStandBenchHeight;
+			// Hidden from the start: do not pay for building them either.
+			Crowd.Count = (CVarSnorkelerHallSpectators.GetValueOnGameThread() != 0) ? (bMobile ? IndoorSpectatorsMobile : IndoorSpectators) : 0;
+			const double CrowdStart = FPlatformTime::Seconds();
 			Crowd.Seed = IndoorSpectatorSeed;
 			Crowd.MeshTier = bMobile ? 2 : 1;
 			Crowd.LookAt = FVector(2500.0, 1250.0, 0.0);
@@ -478,8 +485,8 @@ void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 			Crowd.ClothBase = LoadMaterial(PlasticMaterial);
 			FSnorkelerHallCrowdStats CrowdStats;
 			IndoorCrowd = SnorkelerHallCrowd::Build(this, GetRootComponent(), Crowd, &CrowdStats);
-			UE_LOG(LogSnorkeler, Log, TEXT("[Venue] hall spectators: %d people, %d triangles, %d draw calls"),
-				CrowdStats.People, CrowdStats.Triangles, CrowdStats.Sections);
+			UE_LOG(LogSnorkeler, Log, TEXT("[Venue] hall spectators: %d people, %d triangles, %d draw calls, built in %.0f ms"),
+				CrowdStats.People, CrowdStats.Triangles, CrowdStats.Sections, (FPlatformTime::Seconds() - CrowdStart) * 1000.0);
 		}
 	}
 	else if (ForVenue == EUwhVenue::Beach && !bBeachBuilt)
@@ -694,7 +701,13 @@ void ASnorkelerVenue::BuildIndoor()
 	// --- spectator stand on the north side: six stepped tiers against the wall.
 	for (int32 Tier = 0; Tier < 6; ++Tier)
 	{
-		AddTiledSpan(Seats, FVector(400.0, 3330.0 + Tier * 150.0, 0.0), FVector(4600.0, HallY1, 60.0 * (Tier + 1)), TileLen);
+		AddTiledSpan(Wall, FVector(400.0, 3330.0 + Tier * 150.0, 0.0), FVector(4600.0, HallY1, 60.0 * (Tier + 1)), TileLen);
+		// The steps are concrete; a seat bench in the stand's colour runs along the back of each tread (the
+		// tread is the foot room of the row sitting on it).
+		// SnorkelerVenueStandBench* are what the spectators are seated by, in EnsureBuilt.
+		const double TreadBackY = (Tier < 5) ? 3330.0 + (Tier + 1) * 150.0 : HallY1;
+		AddTiledSpan(Seats, FVector(430.0, TreadBackY - SnorkelerVenueStandBenchDepth, 60.0 * (Tier + 1)),
+			FVector(4570.0, TreadBackY, 60.0 * (Tier + 1) + SnorkelerVenueStandBenchHeight), TileLen);
 	}
 
 	// --- club banners on the long walls, above the tiled band: 2 cm proud of the wall, two colours
