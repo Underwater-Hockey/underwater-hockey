@@ -813,6 +813,7 @@ protected:
 	bool bHeadOnVisualRoot = false;
 	float HeadVisualZeroHoldSec = 0.f;
 	FSnkPackSepState PackSepState;
+	FSnkBottomPostureState BottomPostureState;
 	float BodyPrevYaw = 0.f;
 	FVector BodyPrevLocation = FVector::ZeroVector;
 	bool bTurnStateValid = false;

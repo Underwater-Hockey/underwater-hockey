@@ -1723,6 +1723,8 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 	// This frame's joints in body space (BodyRoot's frame, which is SkinnedBody's parent).
 	FTransform BoneLocal[NumBones];
 	FTransform BoneBody[NumBones];
+	FTransform PreBottomBoneBody[NumBones];
+	bool bHasPreBottomPose = false;
 	for (int32 Bone = 1; Bone < NumBones; ++Bone)
 	{
 		BoneLocal[Bone] = Joints[Bone] ? Joints[Bone]->GetRelativeTransform()
@@ -1760,6 +1762,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		SetFinVisualParent(false);
 		SetHeadVisualParent(false);
 		PackSepState.Reset();
+		BottomPostureState.Reset();
 		for (int32 Bone = 1; Bone < NumBones; ++Bone)
 		{
 			BoneBody[Bone] = UnrolledBody[Bone];
@@ -2573,6 +2576,25 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		bLastTurnRollCutByHeadKit = bCutByHeadKit;
 		bLastTurnRollCutByFloor = bCutByFloor;
 
+		if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
+		{
+			for (int32 b = 0; b < NumBones; ++b) { PreBottomBoneBody[b] = BoneBody[b]; }
+			bHasPreBottomPose = true;
+		}
+		// Visual-only low bottom swimming posture (runs before pack separation so pack capsules see
+		// the lowered body; never runs in FPV, during referee signals, or under -nullrhi).
+		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
+		{
+			FSnorkelerPackContact::ApplyBottomPosture(
+				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, bHoldSignalPose,
+				CurrentTilt, EffectiveRoll, LegTuck, PoseDt,
+				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR, BottomPostureState);
+		}
+		else
+		{
+			BottomPostureState.Reset();
+		}
+
 		// Visual-only pack contact separation and upright-in-pack pose fix (never runs in FPV or
 		// during referee signals; keeps StickHandB locked to UnrolledBody[StickHandB]).
 		if (!bHoldSignalPose && FSnorkelerPackContact::IsSeparationEnabled())
@@ -2586,17 +2608,28 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 			PackSepState.Reset();
 		}
 
+		// Final floor/kerb/trough safety clamp when bottom posture is active so neither lowering nor
+		// pack separation can push any body part, mask, fin, or free hand through the floor or kerb.
+		if (!bHoldSignalPose && FSnorkelerPackContact::IsBottomPostureEnabled())
+		{
+			FSnorkelerPackContact::EnforceBottomFloorClearance(
+				this, bLeftStick, BodyType == ESnorkelerBodyType::Female, EffectiveRoll,
+				UnrolledBody, BoneLocal, BoneBody, BodyWorld, RealFinTipL, RealFinTipR);
+		}
+
 		// Sync visual-only fin and head roots to skinned joints while keeping gameplay anchors
 		// (FootGearL/R, HeadGear, FirstPersonCamera, SnorkelTop, StickRoot) untouched.
 		SetFinVisualParent(true);
 		if (FinVisualRootL) { FinVisualRootL->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleL)]); }
 		if (FinVisualRootR) { FinVisualRootR->SetRelativeTransform(BoneBody[static_cast<int32>(ESnkBodyBone::AnkleR)]); }
 		// Hysteresis prevents rapid re-parenting and SnorkelTop flicker near the zero boundary:
-		// enter at a larger offset (0.25), leave only after staying near zero (0.05) for 0.25 s.
+		// enter at a larger offset (0.25), leave only after both layers stay near zero (0.05) for 0.25 s.
+		const bool bAnyOffsetEnter = !PackSepState.IsNearlyZero(0.25f) || !BottomPostureState.IsNearlyZero(0.25f);
+		const bool bAllZeroLeave   =  PackSepState.IsNearlyZero(0.05f) &&  BottomPostureState.IsNearlyZero(0.05f);
 		bool bHeadOffsetActive = bHeadOnVisualRoot;
 		if (!bHeadOnVisualRoot)
 		{
-			if (!PackSepState.IsNearlyZero(0.25f))
+			if (bAnyOffsetEnter)
 			{
 				bHeadOffsetActive = true;
 				HeadVisualZeroHoldSec = 0.f;
@@ -2604,7 +2637,7 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		}
 		else
 		{
-			if (PackSepState.IsNearlyZero(0.05f))
+			if (bAllZeroLeave)
 			{
 				HeadVisualZeroHoldSec += FMath::Clamp(PoseDt, 0.f, 0.1f);
 				if (HeadVisualZeroHoldSec >= 0.25f)
@@ -2686,6 +2719,24 @@ void ASnorkelerCharacter::UpdateSkinnedBody(float DeltaSeconds)
 		};
 		FSnorkelerPackContact::RecordFinalPoseForMeasurement(this, BoneBody, BodyWorld,
 			ComputeMeasureFinTip(true), ComputeMeasureFinTip(false), DeltaSeconds, bLeftStick);
+	}
+	if (FSnorkelerPackContact::IsBottomPostureLogEnabled())
+	{
+		auto ComputeBpFinTip = [&](bool bLeft) -> FVector
+		{
+			const UStaticMeshComponent* Prox = bLeft ? CachedFinBladeAL.Get() : CachedFinBladeAR.Get();
+			const UStaticMeshComponent* Dist = bLeft ? CachedFinBladeBL.Get() : CachedFinBladeBR.Get();
+			if (Prox && Dist && Dist->GetAttachParent() == Prox)
+			{
+				return (Dist->GetRelativeTransform() * Prox->GetRelativeTransform()).TransformPosition(FVector(32.0, 0.0, -9.951));
+			}
+			return FVector(76.0, 0.0, -21.524);
+		};
+		FSnorkelerPackContact::RecordBottomPostureMeasurement(
+			this, bLeftStick, BodyType == ESnorkelerBodyType::Female,
+			CurrentEffectiveRoll, VisualYawRate, BoneBody, BodyWorld,
+			ComputeBpFinTip(true), ComputeBpFinTip(false), BottomPostureState.Weight, !PackSepState.IsNearlyZero(0.5f),
+			bHasPreBottomPose ? PreBottomBoneBody : nullptr);
 	}
 
 	const FSnkBodyMesh& BindData = *SkinnedBodyMesh;
