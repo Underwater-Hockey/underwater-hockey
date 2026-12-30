@@ -308,6 +308,8 @@ protected:
 	/** Basin bounds. A loose puck has no carrier to ask, so they are cached while it is carried. */
 	FBox WaterBox = FBox(ForceInit);
 	bool bHasWaterBox = false;
+	TArray<TWeakObjectPtr<class AUwhGoalActor>> CachedGoals;
+	bool bGoalsCached = false;
 
 	// ---- visual-only flick presentation (never read by gameplay, inert under -nullrhi) ----
 	void UpdateVisualPresentation(float DeltaSeconds);

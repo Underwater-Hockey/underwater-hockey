@@ -220,7 +220,13 @@ public:
 	/** World point in front of the swimmer where the stick meets the floor. */
 	UFUNCTION(BlueprintPure, Category = "Puck") FVector GetStickPoint() const;
 	/** Stick point from the previous tick, for swept puck-vs-blade interception. */
-	FVector GetPrevStickPoint() const { return bHasPrevStickPoint ? PrevStickPoint : GetStickPoint(); }
+	FVector GetPrevStickPoint() const
+	{
+		if (!bHasPrevStickPoint) { return GetStickPoint(); }
+		const FVector Cur = GetStickPoint();
+		if (FVector::DistSquared(Cur, PrevStickPoint) > FMath::Square(250.f)) { return Cur; }
+		return PrevStickPoint;
+	}
 	UFUNCTION(BlueprintPure, Category = "Puck") bool IsAtPoolBottom() const;
 	/** Horizontal push direction of the stick: capsule centre -> blade tip, falling back to the
 	    travel direction and then to the actor's forward vector. Always unit length. */
