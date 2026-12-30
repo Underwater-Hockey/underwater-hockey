@@ -2151,6 +2151,8 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 			Check(HasItem(SnorkelerMenuAction_GraphicsVSync) == !bPhone, TEXT("vsync_pc_only"));
 			Check(HasItem(SnorkelerMenuAction_GraphicsWindowMode) == !bPhone, TEXT("window_mode_pc_only"));
 			Check(HasItem(SnorkelerMenuAction_GraphicsResolution) == !bPhone, TEXT("resolution_pc_only"));
+			const bool bExpectBenchRow = !bPhone && !USnorkelerGraphicsSettings::IsPcEditorOrPie(World);
+			Check(HasItem(SnorkelerMenuAction_GraphicsRerunBenchmark) == bExpectBenchRow, TEXT("rerun_benchmark_pc_only"));
 
 			// Test PC Auto -> Custom starts from live active values, NOT Ultra.
 			if (!bPhone)
@@ -2321,6 +2323,25 @@ void ASnorkelerPlayerController::GraphicsMenuSmokeTest(const FString& Options)
 
 			const IConsoleVariable* ShadowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ShadowQuality"));
 			Check(ShadowCVar && ShadowCVar->GetInt() == State->PresetShadowNow, TEXT("gus_did_not_undo_preset_shadow"));
+
+			// Verify RERUN BENCHMARK enters Measuring state, completes, and does NOT switch away from Custom.
+			Check(TouchAction(SnorkelerMenuAction_GraphicsRerunBenchmark), TEXT("touch_rerun_benchmark"));
+			Check(PC->bGraphicsBenchmarkPending, TEXT("rerun_benchmark_measuring_state"));
+			State->Stage = 2;
+			State->StageTime = Now;
+			return true;
+		}
+
+		if (State->Stage == 2)
+		{
+			if (PC->bGraphicsBenchmarkPending)
+			{
+				if (InStage < 10.0) { return true; }
+				Check(false, TEXT("rerun_benchmark_did_not_complete"));
+			}
+			Check(!PC->bGraphicsBenchmarkPending, TEXT("rerun_benchmark_completed"));
+			Check(USnorkelerGraphicsSettings::HasValidPcBenchmark(), TEXT("rerun_benchmark_valid_score"));
+			Check(USnorkelerGraphicsSettings::GetEffectivePreset(World) == UwhGraphics::Preset::Custom, TEXT("rerun_benchmark_kept_custom"));
 
 			// Verify BACK returns to Settings and keeps the saved state.
 			Check(TouchAction(SnorkelerMenuAction_Back), TEXT("touch_back"));
@@ -3632,11 +3653,23 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 	const bool bConfirmPending = !bPhone && USnorkelerGraphicsSettings::IsResolutionConfirmPending();
 	const float SliderH = 52.f * PointPx;
 	const float RowH = (bPhone ? 52.f : 48.f) * PointPx;
+	const float BenchRowH = 44.f * PointPx;
 	const float ConfirmH = bConfirmPending ? (44.f * PointPx + Gap) : 0.f;
 	const float RowsBelowPresets = bPhone
 		? (Gap + SliderH + Gap + RowH)
-		: (Gap + SliderH + Gap + RowH + Gap + RowH + ConfirmH);
+		: (Gap + SliderH + Gap + RowH + Gap + RowH + Gap + BenchRowH + ConfirmH);
 	const float PresetH = FMath::Clamp(AreaBottom - CursorY - RowsBelowPresets, 58.f * PointPx, bPhone ? 88.f * PointPx : 82.f * PointPx);
+
+	auto PresetShortText = [](UwhGraphics::Preset P) -> const TCHAR*
+	{
+		switch (P)
+		{
+		case UwhGraphics::Preset::Low:    return SnkText(ESnorkelerText::GraphicsValLow);
+		case UwhGraphics::Preset::Medium: return SnkText(ESnorkelerText::GraphicsValMedium);
+		case UwhGraphics::Preset::High:   return SnkText(ESnorkelerText::GraphicsValHigh);
+		default:                          return SnkText(ESnorkelerText::GraphicsValUltra);
+		}
+	};
 
 	struct FPresetTile { UwhGraphics::Preset PresetVal; ESnorkelerText Label; int32 Action; };
 	TArray<FPresetTile, TInlineAllocator<5>> Presets;
@@ -3657,7 +3690,25 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 		Item.Label = SnkText(Presets[Index].Label);
 		if (Presets[Index].PresetVal == UwhGraphics::Preset::Auto)
 		{
-			Item.Detail = SnkText(bPhone ? ESnorkelerText::GraphicsAutoPhoneDetail : ESnorkelerText::GraphicsAutoPcDetail);
+			if (bPhone)
+			{
+				Item.Detail = SnkText(ESnorkelerText::GraphicsAutoPhoneDetail);
+			}
+			else if (USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
+			{
+				Item.Detail = SnkText(ESnorkelerText::GraphicsAutoEditorDetail);
+			}
+			else if (USnorkelerGraphicsSettings::HasValidPcBenchmark()
+				|| USnorkelerGraphicsSettings::DidPcBenchmarkFallbackHigh()
+				|| USnorkelerGraphicsSettings::GetDefaultQualityCvar() >= 0)
+			{
+				const UwhGraphics::Preset Picked = USnorkelerGraphicsSettings::GetPcAutoResolvedPreset(World);
+				Item.Detail = USnorkelerLocalization::Format(ESnorkelerText::GraphicsAutoPickedDetail, { PresetShortText(Picked) });
+			}
+			else
+			{
+				Item.Detail = SnkText(ESnorkelerText::GraphicsAutoPcDetail);
+			}
 		}
 		Item.Action = Presets[Index].Action;
 		Item.bCurrent = (EffPreset == Presets[Index].PresetVal);
@@ -3819,6 +3870,37 @@ void ASnorkelerPlayerController::UpdateGraphicsLayout(int32 SizeX, int32 SizeY)
 			MenuState.Items.Add(Item);
 		}
 		CursorY += RowH + Gap;
+
+		// --- Row 5 (PC standalone/game only; hidden in editor/PIE where benchmarks never run): RERUN BENCHMARK ---
+		if (!USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
+		{
+			FSnorkelerMenuItem BenchItem;
+			BenchItem.Style = ESnorkelerMenuItemStyle::Row;
+			BenchItem.Label = SnkText(ESnorkelerText::GraphicsRerunBenchmark);
+			BenchItem.Action = SnorkelerMenuAction_GraphicsRerunBenchmark;
+			if (bGraphicsBenchmarkPending)
+			{
+				BenchItem.Detail = SnkText(ESnorkelerText::GraphicsBenchmarkMeasuring);
+				BenchItem.bCurrent = true;
+			}
+			else if (USnorkelerGraphicsSettings::DidPcBenchmarkFallbackHigh())
+			{
+				BenchItem.Detail = SnkText(ESnorkelerText::GraphicsBenchmarkFailed);
+			}
+			else if (USnorkelerGraphicsSettings::HasValidPcBenchmark())
+			{
+				const UwhGraphics::Preset Picked = USnorkelerGraphicsSettings::GetPcAutoResolvedPreset(World);
+				BenchItem.Detail = USnorkelerLocalization::Format(ESnorkelerText::GraphicsAutoPickedDetail, { PresetShortText(Picked) });
+			}
+			else
+			{
+				BenchItem.Detail = SnkText(ESnorkelerText::GraphicsAutoPcDetail);
+			}
+			BenchItem.HalfSize = FVector2D(AreaWidth * 0.5f, BenchRowH * 0.5f);
+			BenchItem.Centre = FVector2D(AreaLeft + AreaWidth * 0.5f, CursorY + BenchRowH * 0.5f);
+			MenuState.Items.Add(BenchItem);
+			CursorY += BenchRowH + Gap;
+		}
 
 		if (bConfirmPending)
 		{
@@ -4167,7 +4249,7 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		UpdateMenuState();
 		return;
 	}
-	if (Action >= SnorkelerMenuAction_GraphicsPresetAuto && Action <= SnorkelerMenuAction_GraphicsRevertResolution)
+	if (Action >= SnorkelerMenuAction_GraphicsPresetAuto && Action <= SnorkelerMenuAction_GraphicsRerunBenchmark)
 	{
 		UWorld* World = GetWorld();
 		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
@@ -4260,6 +4342,13 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 			break;
 		case SnorkelerMenuAction_GraphicsRevertResolution:
 			USnorkelerGraphicsSettings::RevertPendingResolution();
+			break;
+		case SnorkelerMenuAction_GraphicsRerunBenchmark:
+			if (!bPhone && !USnorkelerGraphicsSettings::IsPcEditorOrPie(World) && !bGraphicsBenchmarkPending)
+			{
+				bGraphicsBenchmarkPending = true;
+				GraphicsBenchmarkDelayFrames = 2;
+			}
 			break;
 		default:
 			break;
@@ -4717,6 +4806,18 @@ void ASnorkelerPlayerController::PlayerTick(float DeltaTime)
 		}
 		GraphicsPerfLastTickSeconds = NowSec;
 		USnorkelerGraphicsSettings::TickResolutionConfirm();
+		if (bGraphicsBenchmarkPending)
+		{
+			if (GraphicsBenchmarkDelayFrames > 0)
+			{
+				--GraphicsBenchmarkDelayFrames;
+			}
+			else
+			{
+				bGraphicsBenchmarkPending = false;
+				USnorkelerGraphicsSettings::RunPcHardwareBenchmark(GetWorld(), /*bForceRerun=*/true);
+			}
+		}
 	}
 	UpdateMenuState();
 

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 
 using namespace UwhGraphics;
@@ -284,6 +285,65 @@ namespace
 		auto PhoneFallback = SupportedFrameRatesForDisplay(Platform::Android, 0);
 		EXPECT(PhoneFallback.size() == 2 && PhoneFallback[0] == 30 && PhoneFallback[1] == 60);
 	}
+
+	void TestBenchmarkScoreMappingAndAutoIndependence()
+	{
+		const float Nan = std::numeric_limits<float>::quiet_NaN();
+		const float Inf = std::numeric_limits<float>::infinity();
+
+		EXPECT(!IsValidBenchmarkScore(Nan));
+		EXPECT(!IsValidBenchmarkScore(Inf));
+		EXPECT(!IsValidBenchmarkScore(-Inf));
+		EXPECT(!IsValidBenchmarkScore(-5.0f));
+		EXPECT(!IsValidBenchmarkScore(0.0f));
+		EXPECT(IsValidBenchmarkScore(0.001f));
+		EXPECT(IsValidBenchmarkScore(115.0f));
+
+		// Invalid scores fall back to High.
+		EXPECT(PresetFromBenchmarkScore(Nan) == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(Inf) == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(-Inf) == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(-1.0f) == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(0.0f) == Preset::High);
+
+		// Boundary checks against UE 5.8 BaseScalability.ini thresholds (18 / 42 / 115).
+		EXPECT(PresetFromBenchmarkScore(0.001f) == Preset::Low);
+		EXPECT(PresetFromBenchmarkScore(17.99f) == Preset::Low);
+		EXPECT(PresetFromBenchmarkScore(18.0f)  == Preset::Medium);
+		EXPECT(PresetFromBenchmarkScore(41.99f) == Preset::Medium);
+		EXPECT(PresetFromBenchmarkScore(42.0f)  == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(114.99f) == Preset::High);
+		EXPECT(PresetFromBenchmarkScore(115.0f) == Preset::Ultra);
+		EXPECT(PresetFromBenchmarkScore(500.0f) == Preset::Ultra);
+
+		// Auto resolution: PC uses benchmark when cvar unset; explicit cvar still wins; phones ignore benchmark.
+		EXPECT(ResolveAutoPreset(Platform::Desktop, -1, 1) == Preset::Medium);
+		EXPECT(ResolveAutoPreset(Platform::Desktop, -1, 2) == Preset::High);
+		EXPECT(ResolveAutoPreset(Platform::Desktop, -1, 3) == Preset::Ultra);
+		EXPECT(ResolveAutoPreset(Platform::Desktop, 0, 3)  == Preset::Low);
+		EXPECT(ResolveAutoPreset(Platform::IOS, -1, 3)     == Preset::Medium);
+		EXPECT(ResolveAutoPreset(Platform::Android, 2, 0)  == Preset::High);
+
+		// Auto with benchmarked High keeps Preset=auto in ini while resolving to High.
+		SavedState AutoState;
+		AutoState.SelectedPreset = Preset::Auto;
+		const Settings AutoHigh = Resolve(Platform::Desktop, AutoState, -1, 2);
+		EXPECT(SettingsEqualForPlatform(Platform::Desktop, AutoHigh, PresetSettings(Platform::Desktop, Preset::High)));
+		EXPECT(EffectivePreset(Platform::Desktop, AutoState, -1, 2) == Preset::Auto);
+		const auto AutoKv = SerializeToIni(Platform::Desktop, AutoState, -1, 2);
+		EXPECT(AutoKv.size() == 1 && AutoKv.at("Preset") == "auto");
+
+		// Auto (High) -> Custom starts from High and stays immune if a later benchmark returns Ultra or Low.
+		SavedState CustomFromHigh = SeedCustomFromActive(Platform::Desktop, AutoHigh);
+		CustomFromHigh.Scenery = SceneryQuality::Minimal;
+		const auto CustomKv = SerializeToIni(Platform::Desktop, CustomFromHigh, -1, 2);
+		EXPECT(CustomKv.at("Preset") == "custom");
+		const SavedState Reloaded = DeserializeFromIni(Platform::Desktop, CustomKv);
+		const Settings AfterUltraBench = Resolve(Platform::Desktop, Reloaded, -1, 3);
+		const Settings AfterLowBench   = Resolve(Platform::Desktop, Reloaded, -1, 0);
+		EXPECT(AfterUltraBench.ShadowQuality == 2 && AfterUltraBench.FrameCap == 60 && AfterUltraBench.Scenery == SceneryQuality::Minimal);
+		EXPECT(SettingsEqualForPlatform(Platform::Desktop, AfterUltraBench, AfterLowBench));
+	}
 }
 
 int main()
@@ -295,6 +355,7 @@ int main()
 	TestUnknownAndBrokenIniValues();
 	TestPcAutoToCustomStartsFromActive();
 	TestSupportedFrameRatesForDisplay();
+	TestBenchmarkScoreMappingAndAutoIndependence();
 
 	std::printf("graphics_preset: %d checks, %d failures\n", GChecks, GFailures);
 	return GFailures == 0 ? 0 : 1;

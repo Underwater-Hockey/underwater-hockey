@@ -116,7 +116,7 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_OpenTerms = 371,
 	/** Home page: the COACH tile, which opens the PLAYBOOK page. */
 	SnorkelerMenuAction_OpenCoach = 105,
-	/** GRAPHICS page (docs/graphics_settings.md): free block 380..398. */
+	/** GRAPHICS page (docs/graphics_settings.md): free block 380..399. */
 	SnorkelerMenuAction_OpenGraphics = 380,
 	SnorkelerMenuAction_GraphicsPresetAuto = 381,
 	SnorkelerMenuAction_GraphicsPresetLow = 382,
@@ -136,6 +136,7 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_GraphicsResolution = 396,
 	SnorkelerMenuAction_GraphicsConfirmResolution = 397,
 	SnorkelerMenuAction_GraphicsRevertResolution = 398,
+	SnorkelerMenuAction_GraphicsRerunBenchmark = 399,
 	/** PLAYBOOK: SnorkelerMenuAction_PlayFirst + index into the scanned play list (400 .. 499). */
 	SnorkelerMenuAction_PlayFirst = 400,
 	SnorkelerMenuAction_PlayLast = 499,
@@ -808,6 +809,9 @@ protected:
 	double GraphicsPerfAccumSeconds = 0.0;
 	int32 GraphicsPerfAccumFrames = 0;
 	FString GraphicsPerfReadout;
+	/** Deferred PC hardware benchmark trigger from RERUN BENCHMARK so "Measuring..." renders before running. */
+	bool bGraphicsBenchmarkPending = false;
+	int32 GraphicsBenchmarkDelayFrames = 0;
 	/** Real time of the last menu press by a finger and by the mouse. With mouse-as-touch on (forced touch
 	    controls in PIE, a Windows touchscreen) one click arrives as BOTH a touch and a LeftMouseButton
 	    press; the second of the pair is dropped (SnorkelerMenuDuplicatePressSeconds); before that a single click

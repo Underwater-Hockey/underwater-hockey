@@ -8,6 +8,8 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -32,10 +34,21 @@ static TAutoConsoleVariable<int32> CVarSnorkelerDefaultQuality(
 	TEXT("Default graphics quality preset for Auto (0=Low, 1=Medium, 2=High, 3=Ultra PC-only, -1=platform default). Set by device profiles."),
 	ECVF_Default);
 
+#if !UE_BUILD_SHIPPING
+// Test-only hook: when non-zero, simulates RunHardwareBenchmark returning 0 (failed/nonsense score).
+static TAutoConsoleVariable<int32> CVarSnorkelerTestBenchmarkFail(
+	TEXT("snorkeler.TestBenchmarkFail"),
+	0,
+	TEXT("Test-only: force PC hardware benchmark to return 0 (invalid) to exercise the High fallback path."),
+	ECVF_Default);
+#endif
+
 namespace
 {
 	// Distinctive prefix: UBT unity-builds the module into one translation unit.
 	const TCHAR* const SnkGraphicsConfigSection = TEXT("/Script/PoolSnorkeler.SnorkelerGraphicsSettings");
+	const TCHAR* const SnkBenchmarkGpuKey = TEXT("BenchmarkGpuScore");
+	const TCHAR* const SnkBenchmarkCpuKey = TEXT("BenchmarkCpuScore");
 
 	// ECVF_SetByGameOverride (0x09000000) outranks ECVF_SetByDeviceProfile (0x07),
 	// ECVF_SetBySystemSettingsIni (0x05) and ECVF_SetByScalability (0x02), while remaining below
@@ -47,6 +60,15 @@ namespace
 	UwhGraphics::Platform GSnkGraphicsLoadedPlatform = UwhGraphics::Platform::Desktop;
 	float GSnkActivePawnDetailMultiplier = 1.0f;
 	bool GSnkActiveSceneryMinimal = false;
+
+	// PC hardware benchmark state (stored separately from the player's Preset choice).
+	bool GSnkBenchmarkLoaded = false;
+	bool GSnkBenchmarkValid = false;
+	bool GSnkBenchmarkSessionFallbackHigh = false;
+	bool GSnkBenchmarkAttemptedThisSession = false;
+	float GSnkBenchmarkGpuScore = -1.f;
+	float GSnkBenchmarkCpuScore = -1.f;
+	float GSnkBenchmarkLastElapsedMs = 0.f;
 
 	struct FSnkSavedCVar
 	{
@@ -200,11 +222,192 @@ namespace
 		GSnkGraphicsSaved = UwhGraphics::DeserializeFromIni(Plat, Kv);
 	}
 
+	void LoadBenchmarkOnce()
+	{
+		if (GSnkBenchmarkLoaded) { return; }
+		GSnkBenchmarkLoaded = true;
+		GSnkBenchmarkValid = false;
+		GSnkBenchmarkGpuScore = -1.f;
+		GSnkBenchmarkCpuScore = -1.f;
+
+		if (!GConfig) { return; }
+		FString GpuStr;
+		if (!GConfig->GetString(SnkGraphicsConfigSection, SnkBenchmarkGpuKey, GpuStr, GGameUserSettingsIni))
+		{
+			return;
+		}
+		GpuStr.TrimStartAndEndInline();
+		if (GpuStr.IsEmpty() || !FCString::IsNumeric(*GpuStr))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Graphics] ignoring broken saved BenchmarkGpuScore='%s'"), *GpuStr);
+			return;
+		}
+		const float GpuVal = FCString::Atof(*GpuStr);
+		if (!UwhGraphics::IsValidBenchmarkScore(GpuVal))
+		{
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Graphics] ignoring invalid saved BenchmarkGpuScore=%.3f"), GpuVal);
+			return;
+		}
+		GSnkBenchmarkGpuScore = GpuVal;
+		GSnkBenchmarkValid = true;
+		FString CpuStr;
+		if (GConfig->GetString(SnkGraphicsConfigSection, SnkBenchmarkCpuKey, CpuStr, GGameUserSettingsIni))
+		{
+			CpuStr.TrimStartAndEndInline();
+			if (!CpuStr.IsEmpty() && FCString::IsNumeric(*CpuStr))
+			{
+				const float CpuVal = FCString::Atof(*CpuStr);
+				if (UwhGraphics::IsValidBenchmarkScore(CpuVal))
+				{
+					GSnkBenchmarkCpuScore = CpuVal;
+				}
+			}
+		}
+	}
+
+	void SaveBenchmarkToIni(bool bValid)
+	{
+		if (!GConfig) { return; }
+		if (bValid && UwhGraphics::IsValidBenchmarkScore(GSnkBenchmarkGpuScore))
+		{
+			GConfig->SetString(SnkGraphicsConfigSection, SnkBenchmarkGpuKey, *FString::Printf(TEXT("%.2f"), GSnkBenchmarkGpuScore), GGameUserSettingsIni);
+			if (UwhGraphics::IsValidBenchmarkScore(GSnkBenchmarkCpuScore))
+			{
+				GConfig->SetString(SnkGraphicsConfigSection, SnkBenchmarkCpuKey, *FString::Printf(TEXT("%.2f"), GSnkBenchmarkCpuScore), GGameUserSettingsIni);
+			}
+			else
+			{
+				GConfig->RemoveKey(SnkGraphicsConfigSection, SnkBenchmarkCpuKey, GGameUserSettingsIni);
+			}
+		}
+		else
+		{
+			GConfig->RemoveKey(SnkGraphicsConfigSection, SnkBenchmarkGpuKey, GGameUserSettingsIni);
+			GConfig->RemoveKey(SnkGraphicsConfigSection, SnkBenchmarkCpuKey, GGameUserSettingsIni);
+		}
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+
+	int32 GetEffectivePcBenchmarkQuality(const UWorld* World)
+	{
+		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+		if (UwhGraphics::IsPhone(Plat) || USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
+		{
+			return -1;
+		}
+		LoadBenchmarkOnce();
+		if (GSnkBenchmarkValid)
+		{
+			return static_cast<int32>(UwhGraphics::PresetFromBenchmarkScore(GSnkBenchmarkGpuScore));
+		}
+		if (GSnkBenchmarkSessionFallbackHigh)
+		{
+			return static_cast<int32>(UwhGraphics::Preset::High);
+		}
+		return -1;
+	}
+
+	bool RunPcHardwareBenchmarkInternal(UWorld* World, bool bForceRerun, bool bApplyIfAuto, float* OutElapsedMs)
+	{
+		if (OutElapsedMs) { *OutElapsedMs = 0.f; }
+		if (!USnorkelerGraphicsSettings::ShouldApplyGraphics()) { return false; }
+		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+		if (UwhGraphics::IsPhone(Plat) || USnorkelerGraphicsSettings::IsPcEditorOrPie(World))
+		{
+			return false;
+		}
+
+		LoadBenchmarkOnce();
+		const bool bHadValidBefore = GSnkBenchmarkValid;
+		if (!bForceRerun && bHadValidBefore)
+		{
+			return true;
+		}
+
+		GSnkBenchmarkAttemptedThisSession = true;
+		UGameUserSettings* GUS = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+		if (!GUS)
+		{
+			if (bForceRerun && bHadValidBefore)
+			{
+				UE_LOG(LogSnorkeler, Warning, TEXT("[Graphics] forced benchmark rerun skipped (no GameUserSettings); keeping previous valid score %.2f"), GSnkBenchmarkGpuScore);
+				return false;
+			}
+			GSnkBenchmarkValid = false;
+			GSnkBenchmarkSessionFallbackHigh = true;
+			SaveBenchmarkToIni(false);
+			UE_LOG(LogSnorkeler, Warning, TEXT("[Graphics] benchmark skipped (no GameUserSettings); falling back to high"));
+			return false;
+		}
+
+		const double StartSec = FPlatformTime::Seconds();
+		GUS->RunHardwareBenchmark(10, 1.0f, 1.0f);
+		const float ElapsedMs = static_cast<float>((FPlatformTime::Seconds() - StartSec) * 1000.0);
+		GSnkBenchmarkLastElapsedMs = ElapsedMs;
+		if (OutElapsedMs) { *OutElapsedMs = ElapsedMs; }
+
+		float GpuScore = GUS->GetLastGPUBenchmarkResult();
+		float CpuScore = GUS->GetLastCPUBenchmarkResult();
+#if !UE_BUILD_SHIPPING
+		if (CVarSnorkelerTestBenchmarkFail.GetValueOnGameThread() != 0)
+		{
+			GpuScore = 0.f;
+		}
+#endif
+
+		if (UwhGraphics::IsValidBenchmarkScore(GpuScore))
+		{
+			GSnkBenchmarkValid = true;
+			GSnkBenchmarkSessionFallbackHigh = false;
+			GSnkBenchmarkGpuScore = GpuScore;
+			GSnkBenchmarkCpuScore = CpuScore;
+			SaveBenchmarkToIni(true);
+			const UwhGraphics::Preset Picked = UwhGraphics::PresetFromBenchmarkScore(GpuScore);
+			UE_LOG(LogSnorkeler, Log,
+				TEXT("[Graphics] benchmark gpu=%.2f cpu=%.2f preset=%hs elapsed=%.1fms forced=%d"),
+				GpuScore, CpuScore, UwhGraphics::PresetToken(Picked), ElapsedMs, bForceRerun ? 1 : 0);
+			if (bApplyIfAuto
+				&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+				&& !GSnkGraphicsSaved.HasAnyOverride())
+			{
+				USnorkelerGraphicsSettings::Apply(World);
+			}
+			return true;
+		}
+
+		if (bForceRerun && bHadValidBefore)
+		{
+			UE_LOG(LogSnorkeler, Warning,
+				TEXT("[Graphics] forced benchmark rerun failed (gpu=%.2f cpu=%.2f elapsed=%.1fms); keeping previous valid score %.2f"),
+				GpuScore, CpuScore, ElapsedMs, GSnkBenchmarkGpuScore);
+			return false;
+		}
+
+		GSnkBenchmarkValid = false;
+		GSnkBenchmarkSessionFallbackHigh = true;
+		GSnkBenchmarkGpuScore = -1.f;
+		GSnkBenchmarkCpuScore = -1.f;
+		SaveBenchmarkToIni(false);
+		UE_LOG(LogSnorkeler, Warning,
+			TEXT("[Graphics] benchmark failed (gpu=%.2f cpu=%.2f elapsed=%.1fms forced=%d); falling back to high and retrying next start"),
+			GpuScore, CpuScore, ElapsedMs, bForceRerun ? 1 : 0);
+		if (bApplyIfAuto
+			&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+			&& !GSnkGraphicsSaved.HasAnyOverride())
+		{
+			USnorkelerGraphicsSettings::Apply(World);
+		}
+		return false;
+	}
+
 	void SaveGraphicsToIni(UwhGraphics::Platform Plat)
 	{
 		if (!GConfig) { return; }
 		const int32 DefaultQ = USnorkelerGraphicsSettings::GetDefaultQualityCvar();
-		const std::map<std::string, std::string> Kv = UwhGraphics::SerializeToIni(Plat, GSnkGraphicsSaved, DefaultQ);
+		const int32 BenchQ = (!UwhGraphics::IsPhone(Plat) && GSnkBenchmarkValid)
+			? static_cast<int32>(UwhGraphics::PresetFromBenchmarkScore(GSnkBenchmarkGpuScore))
+			: (GSnkBenchmarkSessionFallbackHigh ? static_cast<int32>(UwhGraphics::Preset::High) : -1);
+		const std::map<std::string, std::string> Kv = UwhGraphics::SerializeToIni(Plat, GSnkGraphicsSaved, DefaultQ, BenchQ);
 
 		for (const std::string& Key : UwhGraphics::AllIniKeys())
 		{
@@ -459,6 +662,17 @@ bool USnorkelerGraphicsSettings::ShouldApplyGraphics()
 	return bShouldApply;
 }
 
+bool USnorkelerGraphicsSettings::IsPcEditorOrPie(const UWorld* World)
+{
+	if (World)
+	{
+		return World->WorldType == EWorldType::PIE
+			|| World->WorldType == EWorldType::Editor
+			|| World->WorldType == EWorldType::EditorPreview;
+	}
+	return GIsEditor;
+}
+
 UwhGraphics::Platform USnorkelerGraphicsSettings::GetCurrentPlatform(const UWorld* World)
 {
 #if PLATFORM_IOS
@@ -485,7 +699,7 @@ UwhGraphics::Preset USnorkelerGraphicsSettings::GetEffectivePreset(const UWorld*
 {
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
-	return UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar());
+	return UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar(), GetEffectivePcBenchmarkQuality(World));
 }
 
 bool USnorkelerGraphicsSettings::IsPcAutoPassthrough(const UWorld* World)
@@ -493,16 +707,190 @@ bool USnorkelerGraphicsSettings::IsPcAutoPassthrough(const UWorld* World)
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
 	return !UwhGraphics::IsPhone(Plat)
+		&& IsPcEditorOrPie(World)
 		&& GetDefaultQualityCvar() < 0
 		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
 		&& !GSnkGraphicsSaved.HasAnyOverride();
+}
+
+bool USnorkelerGraphicsSettings::HasValidPcBenchmark()
+{
+	LoadBenchmarkOnce();
+	return GSnkBenchmarkValid;
+}
+
+bool USnorkelerGraphicsSettings::DidPcBenchmarkFallbackHigh()
+{
+	return GSnkBenchmarkSessionFallbackHigh;
+}
+
+float USnorkelerGraphicsSettings::GetPcBenchmarkGpuScore()
+{
+	LoadBenchmarkOnce();
+	return GSnkBenchmarkGpuScore;
+}
+
+float USnorkelerGraphicsSettings::GetPcBenchmarkCpuScore()
+{
+	LoadBenchmarkOnce();
+	return GSnkBenchmarkCpuScore;
+}
+
+float USnorkelerGraphicsSettings::GetPcBenchmarkLastElapsedMs()
+{
+	return GSnkBenchmarkLastElapsedMs;
+}
+
+UwhGraphics::Preset USnorkelerGraphicsSettings::GetPcAutoResolvedPreset(const UWorld* World)
+{
+	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
+	return UwhGraphics::ResolveAutoPreset(Plat, GetDefaultQualityCvar(), GetEffectivePcBenchmarkQuality(World));
+}
+
+bool USnorkelerGraphicsSettings::RunPcHardwareBenchmark(UWorld* World, bool bForceRerun, float* OutElapsedMs)
+{
+	return RunPcHardwareBenchmarkInternal(World, bForceRerun, /*bApplyIfAuto=*/true, OutElapsedMs);
+}
+
+bool USnorkelerGraphicsSettings::VerifyDeviceProfileChains()
+{
+	// Load the real UE 5.8 platform DeviceProfiles config hierarchy for IOS and Android
+	// (Engine/Config/BaseDeviceProfiles.ini + Engine platform ini + Project/Config/<Plat>/<Plat>DeviceProfiles.ini),
+	// matching what each target platform loads on device.
+	FConfigFile IosConfig;
+	FConfigFile AndroidConfig;
+	const FConfigFile* IosIni = FConfigCacheIni::FindOrLoadPlatformConfig(IosConfig, TEXT("DeviceProfiles"), TEXT("IOS"));
+	const FConfigFile* AndroidIni = FConfigCacheIni::FindOrLoadPlatformConfig(AndroidConfig, TEXT("DeviceProfiles"), TEXT("Android"));
+
+	if (!IosIni || !AndroidIni)
+	{
+		UE_LOG(LogSnorkeler, Error, TEXT("[DeviceProfileCheck] FAIL could not load platform DeviceProfiles config (IOS=%d Android=%d)"),
+			IosIni != nullptr ? 1 : 0, AndroidIni != nullptr ? 1 : 0);
+		return false;
+	}
+
+	auto ResolveChain = [](const FConfigFile& Ini, const FString& ProfileName, FString& OutChain, TMap<FString, FString>& OutCVars) -> bool
+	{
+		TArray<FString> Order;
+		TSet<FString> Visited;
+		FString Cur = ProfileName;
+		while (!Cur.IsEmpty())
+		{
+			if (Visited.Contains(Cur)) { return false; }
+			Visited.Add(Cur);
+			const FString Section = Cur + TEXT(" DeviceProfile");
+			if (!Ini.FindSection(Section))
+			{
+				return false;
+			}
+			Order.Add(Cur);
+			FString ParentName;
+			Ini.GetString(*Section, TEXT("BaseProfileName"), ParentName);
+			ParentName.TrimStartAndEndInline();
+			Cur = ParentName;
+		}
+
+		OutChain = FString::Join(Order, TEXT(" -> "));
+		// Apply from root parent down to leaf child (child CVars override parent CVars, matching UDeviceProfile).
+		for (int32 i = Order.Num() - 1; i >= 0; --i)
+		{
+			const FString Section = Order[i] + TEXT(" DeviceProfile");
+			TArray<FString> CVars;
+			Ini.GetArray(*Section, TEXT("CVars"), CVars);
+			for (const FString& Entry : CVars)
+			{
+				FString Key, Val;
+				if (Entry.Split(TEXT("="), &Key, &Val))
+				{
+					OutCVars.Add(Key.TrimStartAndEnd(), Val.TrimStartAndEnd());
+				}
+			}
+		}
+		return true;
+	};
+
+	struct FExpectedProfile
+	{
+		const TCHAR* Name;
+		UwhGraphics::Platform Plat;
+		int32 ExpectedQuality;
+		const TCHAR* RequiredInheritedCVar;
+		const TCHAR* RequiredInheritedValue;
+	};
+
+	static const FExpectedProfile ProfilesToCheck[] = {
+		{ TEXT("IOS"),                     UwhGraphics::Platform::IOS,     1, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone12"),                UwhGraphics::Platform::IOS,     1, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhoneSE3"),               UwhGraphics::Platform::IOS,     1, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone14Pro"),             UwhGraphics::Platform::IOS,     1, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone15"),                UwhGraphics::Platform::IOS,     1, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone15Pro"),             UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone15ProMax"),          UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone16"),                UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone16Pro"),             UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone17Pro"),             UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("iPhone18Pro"),             UwhGraphics::Platform::IOS,     2, TEXT("r.EarlyZPass"),                   TEXT("0") },
+		{ TEXT("Android"),                 UwhGraphics::Platform::Android, 1, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Low"),             UwhGraphics::Platform::Android, 0, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Mid"),             UwhGraphics::Platform::Android, 1, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Default"),         UwhGraphics::Platform::Android, 1, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_High"),            UwhGraphics::Platform::Android, 2, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Epic"),            UwhGraphics::Platform::Android, 2, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Adreno6xx_Vulkan"),UwhGraphics::Platform::Android, 2, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Adreno7xx_Vulkan"),UwhGraphics::Platform::Android, 2, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Mali_G710_Vulkan"),UwhGraphics::Platform::Android, 2, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Unknown_Vulkan"),  UwhGraphics::Platform::Android, 1, TEXT("r.Vulkan.RobustBufferAccess"),    TEXT("1") },
+		{ TEXT("Android_Emulator"),        UwhGraphics::Platform::Android, 0, TEXT("r.Vulkan.UseChunkedPSOCache"),    TEXT("0") },
+	};
+
+	int32 Failures = 0;
+	for (const FExpectedProfile& Entry : ProfilesToCheck)
+	{
+		const FConfigFile& Ini = (Entry.Plat == UwhGraphics::Platform::IOS) ? *IosIni : *AndroidIni;
+		FString Chain;
+		TMap<FString, FString> CVars;
+		if (!ResolveChain(Ini, Entry.Name, Chain, CVars))
+		{
+			UE_LOG(LogSnorkeler, Error, TEXT("[DeviceProfileCheck] FAIL missing or cyclic profile '%s'"), Entry.Name);
+			++Failures;
+			continue;
+		}
+
+		const FString* QStr = CVars.Find(TEXT("snorkeler.DefaultQuality"));
+		const FString* ScaleStr = CVars.Find(TEXT("r.MobileContentScaleFactor"));
+		const FString* InheritedVal = CVars.Find(Entry.RequiredInheritedCVar);
+
+		const int32 ResolvedQ = QStr ? FCString::Atoi(**QStr) : -999;
+		const float ResolvedScale = ScaleStr ? FCString::Atof(**ScaleStr) : -999.f;
+
+		const UwhGraphics::Settings TableSettings =
+			UwhGraphics::PresetSettings(Entry.Plat, static_cast<UwhGraphics::Preset>(Entry.ExpectedQuality));
+		const float ExpectedScale = TableSettings.MobileContentScaleFactor;
+
+		const bool bOk = (QStr != nullptr) && (ResolvedQ == Entry.ExpectedQuality)
+			&& (ScaleStr != nullptr) && FMath::IsNearlyEqual(ResolvedScale, ExpectedScale, 1e-3f)
+			&& (InheritedVal != nullptr) && InheritedVal->Equals(Entry.RequiredInheritedValue);
+
+		UE_LOG(LogSnorkeler, Log,
+			TEXT("[DeviceProfileCheck] %s %s | chain=%s | DefaultQuality=%d (exp %d) | Scale=%.2f (exp %.2f) | %s=%s"),
+			bOk ? TEXT("PASS") : TEXT("FAIL"),
+			Entry.Name, *Chain,
+			ResolvedQ, Entry.ExpectedQuality,
+			ResolvedScale, ExpectedScale,
+			Entry.RequiredInheritedCVar, InheritedVal ? **InheritedVal : TEXT("<missing>"));
+		if (!bOk) { ++Failures; }
+	}
+
+	UE_LOG(LogSnorkeler, Log, TEXT("[DeviceProfileCheck] DONE checked=%d failures=%d"),
+		static_cast<int32>(UE_ARRAY_COUNT(ProfilesToCheck)), Failures);
+	return Failures == 0;
 }
 
 UwhGraphics::Settings USnorkelerGraphicsSettings::GetResolvedSettings(const UWorld* World)
 {
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
-	return UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar());
+	return UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, GetDefaultQualityCvar(), GetEffectivePcBenchmarkQuality(World));
 }
 
 UwhGraphics::Settings USnorkelerGraphicsSettings::GetActiveSettings(const UWorld* World)
@@ -590,13 +978,30 @@ void USnorkelerGraphicsSettings::Apply(UWorld* World)
 	const UwhGraphics::Platform Plat = GetCurrentPlatform(World);
 	LoadGraphicsOnce(Plat);
 	const int32 DefaultQ = GetDefaultQualityCvar();
-	const UwhGraphics::Settings S = UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, DefaultQ);
-	const UwhGraphics::Preset Eff = UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, DefaultQ);
 
-	// On PC with no choice made (Preset=Auto, no overrides) and DefaultQuality unset (-1),
-	// leave engine/user CVars (including r.ScreenPercentage=0 auto heuristic and user sg.*),
-	// sun light function, and 1.0 detail distance untouched; if we wrote earlier, restore them.
+	// On PC game builds with Preset=Auto (no overrides) and snorkeler.DefaultQuality unset,
+	// run the hardware benchmark once on first start (or retry if no valid score was saved).
 	if (!UwhGraphics::IsPhone(Plat)
+		&& !IsPcEditorOrPie(World)
+		&& DefaultQ < 0
+		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+		&& !GSnkGraphicsSaved.HasAnyOverride())
+	{
+		LoadBenchmarkOnce();
+		if (!GSnkBenchmarkValid && !GSnkBenchmarkAttemptedThisSession)
+		{
+			RunPcHardwareBenchmarkInternal(World, /*bForceRerun=*/false, /*bApplyIfAuto=*/false, nullptr);
+		}
+	}
+
+	const int32 BenchQ = GetEffectivePcBenchmarkQuality(World);
+	const UwhGraphics::Settings S = UwhGraphics::Resolve(Plat, GSnkGraphicsSaved, DefaultQ, BenchQ);
+	const UwhGraphics::Preset Eff = UwhGraphics::EffectivePreset(Plat, GSnkGraphicsSaved, DefaultQ, BenchQ);
+
+	// In Editor / PIE with Preset=Auto (no overrides) and DefaultQuality unset (-1),
+	// leave engine/user CVars, sun light function, and 1.0 detail distance untouched; if we wrote earlier, restore them.
+	if (!UwhGraphics::IsPhone(Plat)
+		&& IsPcEditorOrPie(World)
 		&& DefaultQ < 0
 		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
 		&& !GSnkGraphicsSaved.HasAnyOverride())
@@ -697,9 +1102,11 @@ void USnorkelerGraphicsSettings::SetPreset(UWorld* World, UwhGraphics::Preset Ne
 
 static void SeedCustomIfPcAuto(const UWorld* World)
 {
-	if (USnorkelerGraphicsSettings::IsPcAutoPassthrough(World))
+	const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
+	if (!UwhGraphics::IsPhone(Plat)
+		&& GSnkGraphicsSaved.SelectedPreset == UwhGraphics::Preset::Auto
+		&& !GSnkGraphicsSaved.HasAnyOverride())
 	{
-		const UwhGraphics::Platform Plat = USnorkelerGraphicsSettings::GetCurrentPlatform(World);
 		GSnkGraphicsSaved = UwhGraphics::SeedCustomFromActive(Plat, USnorkelerGraphicsSettings::GetActiveSettings(World));
 	}
 }

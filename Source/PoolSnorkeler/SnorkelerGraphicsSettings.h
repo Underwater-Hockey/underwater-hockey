@@ -43,6 +43,9 @@ public:
 	/** True when graphics settings should be applied (false under -nullrhi, -SimSpec=, or dedicated server). */
 	static bool ShouldApplyGraphics();
 
+	/** True when running in the Unreal Editor or PIE (PC Auto remains passthrough and no benchmark runs). */
+	static bool IsPcEditorOrPie(const UWorld* World = nullptr);
+
 	/** Platform column for this process/world (IOS, Android, or Desktop; ES3.1 preview on PC uses Phone). */
 	static UwhGraphics::Platform GetCurrentPlatform(const UWorld* World = nullptr);
 
@@ -52,8 +55,25 @@ public:
 	/** Effective preset (Auto, Low, Medium, High, Ultra, or Custom) for World. */
 	static UwhGraphics::Preset GetEffectivePreset(const UWorld* World = nullptr);
 
-	/** True when PC Auto passthrough is active (Preset=Auto, no overrides, DefaultQuality unset). */
+	/** True when PC Auto passthrough is active (Editor / PIE with Preset=Auto, no overrides, DefaultQuality unset). */
 	static bool IsPcAutoPassthrough(const UWorld* World = nullptr);
+
+	/** PC hardware benchmark state (separate from player Preset choice). */
+	static bool HasValidPcBenchmark();
+	static bool DidPcBenchmarkFallbackHigh();
+	static float GetPcBenchmarkGpuScore();
+	static float GetPcBenchmarkCpuScore();
+	static float GetPcBenchmarkLastElapsedMs();
+	/** Concrete preset that PC Auto resolves to right now (benchmarked preset, High on failure, or cvar/Ultra). */
+	static UwhGraphics::Preset GetPcAutoResolvedPreset(const UWorld* World = nullptr);
+	/** Run (or re-run) UGameUserSettings::RunHardwareBenchmark on PC game builds. Never runs in PIE/-SimSpec/-nullrhi.
+	    Updates saved BenchmarkGpuScore without changing a player's non-Auto preset; re-applies live if on Auto. */
+	static bool RunPcHardwareBenchmark(UWorld* World, bool bForceRerun = false, float* OutElapsedMs = nullptr);
+
+	/** Resolve real UE 5.8 UDeviceProfileManager parent chains for named iOS/Android profiles and verify
+	    snorkeler.DefaultQuality, startup r.MobileContentScaleFactor, and inherited base CVars. */
+	UFUNCTION(BlueprintCallable, Category = "Graphics")
+	static bool VerifyDeviceProfileChains();
 
 	/** Resolved settings for World (table + saved overrides). */
 	static UwhGraphics::Settings GetResolvedSettings(const UWorld* World = nullptr);
