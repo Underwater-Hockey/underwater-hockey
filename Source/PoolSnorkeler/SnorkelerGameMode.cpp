@@ -2407,6 +2407,11 @@ void ASnorkelerGameMode::Court(const FString& SizeName)
 		UE_LOG(LogSnorkeler, Warning, TEXT("Court: unknown size '%s' (use 'standard' or 'club')"), *SizeName);
 		return;
 	}
+	if (PendingPoolSize == EUwhPoolSize::Pool25m && Parsed == EUwhCourtSize::Standard)
+	{
+		SetCourtSize(Parsed, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
+		return;
+	}
 	const bool bAppliedNow = SetCourtSize(Parsed, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
 	UE_LOG(LogSnorkeler, Log, TEXT("Court set to %s (%s)."),
 		UwhCourtSizeToken(Parsed), bAppliedNow ? TEXT("applied now") : TEXT("takes effect next game"));
