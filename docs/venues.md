@@ -243,9 +243,29 @@ Not seen yet (no editor or device view was available when this was written):
 
 ## Pool sizes (50 m and 25 m)
 
-Players can choose **POOL** (`50 M` or `25 M`) on **GAME SETTINGS** (or via console `Pool 50m|25m`). Both pool sizes work in all three venues (Outdoor, Indoor, Beach) without changing hall, garden, or beach outer boundaries — the deck expands inward to meet the smaller pool cleanly on all four sides, and deck props (referees' table, scoreboard, officials, signal station, benches, lifebuoys, clocks, signs) reposition relative to the active pool edge.
+Players can choose **POOL** (`50 M` or `25 M`) on **GAME SETTINGS** (or via console `Pool 50m|25m`). Both pool sizes work in all five venues (Outdoor, Indoor, Beach, Night, Natatorium) without changing hall, garden, or beach outer boundaries — the deck expands inward to meet the smaller pool cleanly on all four sides, and deck props (referees' table, scoreboard, officials, signal station, benches, lifebuoys, clocks, signs) reposition relative to the active pool edge.
 
 - **50 m Olympic pool (`50m`, default):** `X 0..5000`, `Y 0..2500`, `Z -300..-10` (10 lanes × 2.5 m, 0 m edge margin). Supports both **Standard (`25 × 15 m`)** and **Club (`21 × 12 m`)** courts.
 - **25 m Club pool (`25m`):** `X 1250..3750`, `Y 590..2190`, `Z -300..-10` (25 × 16 m: 6 lanes × 2.5 m + 0.5 m edge margins). Keeps the `21 × 12 m` Club court centred at `(2500, 1250)` so the north substitution boxes (`Y 1860..2160`) remain in water and the end kerbs (`X 1406 / 3594`) have 156 cm clearance behind each goal. Standard `25 × 15 m` does not fit; choosing `25 M` locks **COURT** to Club.
 - **Depth:** `3.0 m` in both pools (within CMAS Underwater Hockey Rules Vol. 1, Version 13, Feb 2025, Rule 2.1: 2.00–3.65 m) so dives, breath, and play remain directly comparable.
 - **Materials:** `MPC_PoolBounds` (`PoolBounds`, `CourtBounds`, `LaneParams`) drives `M_Water` underside TIR reflection, `M_CausticLight` in-pool mask, and `M_Deck` edge wetness at runtime (falling back to 50 m defaults if the collection cannot load).
+
+## Club Pool at Night (`Night`) & University Natatorium (`Natatorium`)
+
+Two additional runtime-dressed venues live in their own source files (`SnorkelerVenueNight.cpp` and `SnorkelerVenueNatatorium.cpp`) as part of `ASnorkelerVenue`, using the same single-level instanced C++ architecture (no new or resaved `.uasset`/`.umap`, no level reload, soft paths with `BasicShapeMaterial` fallback, exact restoration of OUTDOOR world state).
+
+- **Enum & tokens:** `EUwhVenue::Night` (`"night"`) and `EUwhVenue::Natatorium` (`"natatorium"`) are appended after `Beach` and before `Count`, keeping saved choices, replays, number keys (`1..5`), and menu action IDs (`SnorkelerMenuAction_VenueFirst = 200`, room for 5 venues before 300) unchanged for the original three venues. Console: `Venue night|natatorium`.
+- **Club Pool at Night (`SnorkelerVenueNight.cpp`):**
+  - Outdoor club pool after dark: deep night-blue sky dome (`NightSkyDome` / `MobileSkySphere` on ES3.1), clouds hidden, sun dimmed to soft moonlight (`0.28×` intensity, cool blue-slate tint, `bCastShadows = false`, light function disabled so no sun disc/glitter/shafts or hard daylight shadows), cool-blue sky light (`0.38×`), and dark blue night fog.
+  - Eight deck floodlight masts with angled hoods and bright warm-white lamp heads (`M_DeckLight`, emissive fallback using `BasicShapeMaterial` MID when no dedicated emissive material is needed), warm deck light pools around each mast, a south-east club pavilion with lit warm-amber windows, and submerged wall lamp discs along both long walls.
+  - On PC, four shadowless warm-white/aqua point lights (`CastShadows = false`) illuminate the deck and water; on ES3.1 (`r.MobileNumDynamicPointLights=0`), night ambience and readability come from sky light, weak directional moonlight, emissive/bright lamp heads, deck light pools, and water/underwater post-process tuning.
+  - Underwater post-process (`ApplyUnderwaterPostProcessForVenue` called on swimmer, coach, and belt cameras): disables sun shafts (`ShaftStrength = 0`, `SunGlow = 0`) and reduces caustics to weak ripples (`CausticStrength = 0.12`, `FogDensity = 0.85×`) so lighting reads as soft side-lit underwater lamps while keeping the puck, lines, goals, and both teams readable.
+- **University Natatorium (`SnorkelerVenueNatatorium.cpp`):**
+  - Large modern indoor competition hall (`18.5 m` ceiling vs `10.0 m` in Indoor Pool) with exposed triangular steel roof trusses, a full-length south daylight glass curtain wall with mullions and exterior sunlit sky panel, 8-tier raked spectator seating on the north side with central stairs/aisles and safety handrails, a large west end-wall scoreboard (`CORALBAY UNIVERSITY`), record/lane-number panels, and navy-and-gold university banners (made-up proper name `CORALBAY UNIVERSITY` kept identical in all 10 languages).
+  - Coach camera overhead height clamps safely below the `18.5 m` roof (`Natatorium` ceiling clamp in `CoachCameraPawn.cpp`).
+- **Branch decisions for existing `Indoor`/`Beach` checks:**
+  - Clouds hidden: `Indoor`, `Night`, `Natatorium` (shown in `Outdoor`, `Beach`).
+  - Grass hidden: `Indoor`, `Beach`, `Natatorium` (shown in `Outdoor`, `Night`, darkened at night).
+  - Underwater sun shafts & strong caustics: enabled in `Outdoor`, `Beach`, `Indoor`, `Natatorium`; disabled (`ShaftStrength=0`, `SunGlow=0`, `CausticStrength=0.12`) in `Night`.
+  - Coach camera roof clamp: `10.0 m` hall in `Indoor`, `18.5 m` hall in `Natatorium`, unconstrained outdoors (`Outdoor`, `Beach`, `Night`).
+  - Minimal graphics preset scenery hiding (`SnorkelerGraphicsSettings.cpp`): hides decorative Night masts/pavilion and Natatorium banners/seating details while keeping the hall shell and floor intact.

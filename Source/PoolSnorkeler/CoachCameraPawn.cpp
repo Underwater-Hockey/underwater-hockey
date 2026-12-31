@@ -15,6 +15,7 @@
 #include "SnorkelerAiFormationTable.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerVenue.h"
 #include "UwhPlaybook.h"
 
 #include "Camera/CameraComponent.h"
@@ -107,6 +108,7 @@ void ACoachCameraPawn::BeginPlay()
 		S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 1.5f;
 		S.bOverride_VignetteIntensity = true;    S.VignetteIntensity = 0.45f;
 		Camera->PostProcessBlendWeight = 0.f;
+	if (UWorld* W = GetWorld()) { for (TActorIterator<ASnorkelerVenue> VIt(W); VIt; ++VIt) { if (IsValid(*VIt)) { (*VIt)->ApplyUnderwaterPostProcessForVenue((*VIt)->GetVenue()); break; } } }
 	}
 }
 
@@ -468,11 +470,26 @@ void ACoachCameraPawn::SetOverheadYawOverride(bool bEnable, float YawDeg)
 	OverheadYawOverrideDeg = YawDeg;
 }
 
+static double CoachCamClampRoofZ(UWorld* World, double DesiredZ)
+{
+	if (!World) { return DesiredZ; }
+	for (TActorIterator<ASnorkelerVenue> It(World); It; ++It)
+	{
+		if (IsValid(*It))
+		{
+			const float Limit = It->GetCoachCameraRoofLimitZ();
+			if (Limit > 0.f) { return FMath::Min(DesiredZ, static_cast<double>(Limit)); }
+			break;
+		}
+	}
+	return DesiredZ;
+}
+
 void ACoachCameraPawn::SnapOverheadPose()
 {
 	SmoothFocus = bOverheadYawOverride ? FocusPoint : ClampToCourt(FocusPoint);
 	bHasSmoothFocus = true;
-	SetActorLocation(FVector(SmoothFocus.X, SmoothFocus.Y, WaterSurfaceZ + OverheadHeight));
+	SetActorLocation(FVector(SmoothFocus.X, SmoothFocus.Y, CoachCamClampRoofZ(GetWorld(), WaterSurfaceZ + OverheadHeight)));
 	SetActorRotation(FRotator(-90.f, OverheadYaw(), 0.f));
 	if (Camera) { Camera->SetRelativeRotation(FRotator::ZeroRotator); }
 }
@@ -552,7 +569,7 @@ void ACoachCameraPawn::TickOverhead(float DeltaSeconds)
 		SmoothFocus = FMath::VInterpTo(SmoothFocus, Target, DeltaSeconds, FMath::Max(0.1f, OverheadInterpSpeed));
 	}
 
-	SetActorLocation(FVector(SmoothFocus.X, SmoothFocus.Y, WaterSurfaceZ + OverheadHeight));
+	SetActorLocation(FVector(SmoothFocus.X, SmoothFocus.Y, CoachCamClampRoofZ(GetWorld(), WaterSurfaceZ + OverheadHeight)));
 	SetActorRotation(FRotator(-90.f, OverheadYaw(), 0.f));
 	if (Camera) { Camera->SetRelativeRotation(FRotator::ZeroRotator); }
 }
@@ -647,7 +664,9 @@ void ACoachCameraPawn::TickFree(float DeltaSeconds)
 
 	if (!Move.IsNearlyZero())
 	{
-		SetActorLocation(GetActorLocation() + Move.GetClampedToMaxSize(1.f) * Speed * DeltaSeconds);
+		FVector Next = GetActorLocation() + Move.GetClampedToMaxSize(1.f) * Speed * DeltaSeconds;
+		Next.Z = CoachCamClampRoofZ(GetWorld(), Next.Z);
+		SetActorLocation(Next);
 	}
 	SetActorRotation(FreeRotation);
 	if (Camera) { Camera->SetRelativeRotation(FRotator::ZeroRotator); }

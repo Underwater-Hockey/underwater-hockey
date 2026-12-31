@@ -41,6 +41,9 @@ class UDirectionalLightComponent;
 class USkyLightComponent;
 class UExponentialHeightFogComponent;
 class USceneComponent;
+class USkyAtmosphereComponent;
+class UPointLightComponent;
+class APostProcessVolume;
 
 /** The surroundings of the pool. Order is the order of the tiles on the settings page. */
 UENUM(BlueprintType)
@@ -48,8 +51,10 @@ enum class EUwhVenue : uint8
 {
 	Indoor  UMETA(DisplayName = "Indoor pool"),
 	Outdoor UMETA(DisplayName = "Outdoor pool"),
-	Beach   UMETA(DisplayName = "Beach pool"),
-	Count   UMETA(Hidden),
+	Beach      UMETA(DisplayName = "Beach pool"),
+	Night      UMETA(DisplayName = "Club pool at night"),
+	Natatorium UMETA(DisplayName = "University natatorium"),
+	Count      UMETA(Hidden),
 };
 
 /** What the level looked like before any venue touched it. Plain struct, never reflected: it only
@@ -61,6 +66,21 @@ struct FSnorkelerVenueWorldSnapshot
 	TWeakObjectPtr<UDirectionalLightComponent> Sun;
 	float SunIntensity = 0.f;
 	FColor SunColor = FColor::White;
+	FRotator SunRotation = FRotator(-48.f, 35.f, 0.f);
+	bool bSunAtmosphere = true;
+	bool bSunCastShadows = true;
+	TWeakObjectPtr<UMaterialInterface> SunLightFunction;
+
+	TWeakObjectPtr<USkyAtmosphereComponent> SkyAtmosphere;
+	FLinearColor SkyLuminanceFactor = FLinearColor::White;
+	float RayleighScatteringScale = 0.0331f;
+	float MieScatteringScale = 0.003996f;
+
+	TWeakObjectPtr<APostProcessVolume> GlobalPP;
+	bool bHadAutoExpMin = false;
+	float AutoExpMin = 0.8f;
+	bool bHadAutoExpMax = false;
+	float AutoExpMax = 6.0f;
 
 	TWeakObjectPtr<USkyLightComponent> SkyLight;
 	float SkyIntensity = 0.f;
@@ -135,6 +155,14 @@ public:
 	static FBox GetReservedDeckBox();
 	/** Rebuild the pool-edge deck kit (benches, chair, clocks, reels, lifebuoys, markings) for a new pool box. */
 	void RebuildDeckForPool(const FBox& PoolBox);
+	/** Clear interior roof height in cm for enclosed venues (Indoor 1050, Natatorium 1420), or <= 0 if open sky. */
+	float GetCoachCameraRoofLimitZ() const;
+#if !UE_BUILD_SHIPPING
+	const FSnorkelerVenueWorldSnapshot& GetWorldSnapshotForTest() const { return Snapshot; }
+	int32 GetVisiblePartCountForTest(EUwhVenue ForVenue) const;
+#endif
+	/** Re-apply venue underwater post-process MID to every active camera in the world. */
+	void ApplyUnderwaterPostProcessForVenue(EUwhVenue NewVenue);
 
 	// ---- materials (soft, with the engine's BasicShapeMaterial as the last resort) ------------
 	/** Base of every tinted part: needs Color / Roughness parameters. */
@@ -143,6 +171,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> DeckMaterial;
 	/** Trusses and mullions. */
 	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> MetalMaterial;
+	/** Additive unlit glow halo (M_SplashRing) for night deck light pools and lamp halos. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> SplashRingMaterial;
 
 	// ---- indoor --------------------------------------------------------------------------------
 	/** Sun intensity as a fraction of the level's own. The roof casts no shadow (a shadowed hall
@@ -223,6 +253,11 @@ protected:
 	void EnsureBuilt(EUwhVenue ForVenue);
 	void BuildIndoor();
 	void BuildBeach();
+	void BuildNight();
+	void RebuildNightPoolLights(const FBox& PoolBox);
+	void ApplyNightWorldLook();
+	void BuildNatatorium();
+	void ApplyNatatoriumWorldLook();
 	/** Deck kit common to every pool (all venues): lifeguard chair, team benches, pace clocks, lane-rope
 	    reels, kickboard rack, lifebuoys, bins and the painted deck markings. */
 	void BuildDeck();
@@ -270,6 +305,13 @@ protected:
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> IndoorParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> BeachParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NightParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NightPoolParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UPointLightComponent>> NightLights;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NatatoriumParts;
+	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> NatatoriumTexts;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> UnderwaterPPMID;
+	TWeakObjectPtr<UMaterialInterface> OriginalUnderwaterPP;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> DeckParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> OutdoorParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> DeckTexts;
@@ -287,6 +329,8 @@ protected:
 	EUwhVenue CurrentVenue = EUwhVenue::Outdoor;
 	bool bIndoorBuilt = false;
 	bool bBeachBuilt = false;
+	bool bNightBuilt = false;
+	bool bNatatoriumBuilt = false;
 	bool bDeckBuilt = false;
 	bool bOutdoorBuilt = false;
 	bool bSavedVenueApplied = false;

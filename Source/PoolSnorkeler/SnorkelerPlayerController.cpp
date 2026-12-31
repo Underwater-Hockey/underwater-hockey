@@ -7161,7 +7161,8 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	CursorY += HeadingH;
 
 	const int32 VenueCount = static_cast<int32>(EUwhVenue::Count);
-	const float VenueW = (AreaWidth - Gap * (VenueCount - 1)) / VenueCount;
+	const float VenueGap = 8.f * PointPx;
+	const float VenueW = (AreaWidth - VenueGap * (VenueCount - 1)) / VenueCount;
 	for (int32 Index = 0; Index < VenueCount; ++Index)
 	{
 		const EUwhVenue TileVenue = static_cast<EUwhVenue>(Index);
@@ -7175,7 +7176,7 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 		Item.bCurrent = (TileVenue == VenueInUse);
 		Item.Badge = SnkText(ESnorkelerText::MenuCurrent);
 		Item.HalfSize = FVector2D(VenueW * 0.5f, VenueH * 0.5f);
-		Item.Centre = FVector2D(AreaLeft + VenueW * 0.5f + Index * (VenueW + Gap), CursorY + VenueH * 0.5f);
+		Item.Centre = FVector2D(AreaLeft + VenueW * 0.5f + Index * (VenueW + VenueGap), CursorY + VenueH * 0.5f);
 		MenuState.Items.Add(Item);
 	}
 	CursorY += VenueH + Gap;
@@ -8412,7 +8413,7 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_Court);
 		}
-		else if (Number >= 1 && Number <= static_cast<int32>(EUwhVenue::Count))
+		else if (Number >= 1 && Number <= 3)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_VenueFirst + Number - 1);
 		}

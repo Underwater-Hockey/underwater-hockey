@@ -193,7 +193,7 @@ namespace UwhReplay
 		std::string date;
 		std::string mode;    // "live" | "bot" | "sim" | "coach"
 		std::string setup;   // "1v1" | "3v3" | "6v6" | "camera" | "free" | "sim"
-		std::string venue;   // "outdoor" | "indoor" | "beach"
+		std::string venue;   // "outdoor" | "indoor" | "beach" | "night" | "natatorium"
 		std::string court = "standard"; // "standard" | "club"
 		std::string pool = "50m";       // "50m" | "25m"
 		std::string team_white = "White";

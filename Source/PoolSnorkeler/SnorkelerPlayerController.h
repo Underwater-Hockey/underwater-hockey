@@ -646,6 +646,7 @@ public:
 	UFUNCTION(Exec) void Pool(const FString& SizeName);
 	/** End-to-end 25 m pool smoke test & still capture. */
 	UFUNCTION(Exec) void PoolSizeSmokeTest(const FString& Options = TEXT(""));
+	UFUNCTION(Exec) void VenueSmokeTest(const FString& Options = TEXT(""));
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a
