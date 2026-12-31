@@ -6,6 +6,10 @@ Binaries/
 !/Build/IOS/
 /Build/IOS/*
 !/Build/IOS/Resources/
+# The Windows .exe and installer icon (Scripts/gen_store_assets.py winicon).
+!/Build/Windows/
+/Build/Windows/*
+!/Build/Windows/Application.ico
 # The App Store export options (the engine's own upload plist marks every build TestFlight internal only).
 !/Build/Xcode/
 DerivedDataCache/
