@@ -47,7 +47,9 @@ namespace
 
 ASnorkelerVenue::ASnorkelerVenue()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
+	PrimaryActorTick.bTickEvenWhenPaused = true;
 	SetCanBeDamaged(false);
 	bReplicates = false;
 
@@ -305,6 +307,7 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 	if (NewVenue >= EUwhVenue::Count) { NewVenue = EUwhVenue::Outdoor; }
 	if (bSaveChoice) { SaveVenueChoice(NewVenue); }
 
+	PreviousVenue = CurrentVenue;
 	CurrentVenue = NewVenue;
 	if (!FApp::CanEverRender()) { return; }
 
@@ -509,6 +512,10 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 		Sky->Intensity = Snapshot.SkyIntensity * FMath::Max(0.f, IntensityScale);
 		Sky->LightColor = Colour;
 		Sky->MarkRenderStateDirty();
+		if (PreviousVenue == EUwhVenue::Night || PreviousVenue == EUwhVenue::Natatorium)
+		{
+			BeginSkyCaptureFlush(Sky->Intensity, false);
+		}
 	}
 	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())
 	{

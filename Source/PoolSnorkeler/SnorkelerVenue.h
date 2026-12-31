@@ -122,6 +122,11 @@ public:
 
 	/** Applies the saved venue (OUTDOOR when nothing is saved), via ApplySavedVenueOnce. */
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** True while a short non-time-sliced SkyLight capture flush is running after a venue switch. */
+	bool IsSkyCaptureFlushing() const { return SkyCaptureFlushFrames > 0; }
 
 	/** Applies the saved venue the first time it is called; later calls do nothing. FindOrSpawn calls
 	    it straight after spawning, because an actor spawned while the world is still routing
@@ -263,6 +268,8 @@ protected:
 	void BuildNight();
 	void RebuildNightPoolLights(const FBox& PoolBox);
 	void ApplyNightWorldLook();
+	void BeginSkyCaptureFlush(float SettledSkyIntensity, bool bDeferIntensity);
+	void RestoreSkyCaptureTimeSlice();
 	void BuildNatatorium();
 	void ApplyNatatoriumWorldLook();
 	/** Deck kit common to every pool (all venues): lifeguard chair, team benches, pace clocks, lane-rope
@@ -342,6 +349,12 @@ protected:
 
 	FSnorkelerVenueWorldSnapshot Snapshot;
 	EUwhVenue CurrentVenue = EUwhVenue::Outdoor;
+	EUwhVenue PreviousVenue = EUwhVenue::Outdoor;
+	int32 SkyCaptureFlushFrames = 0;
+	int32 SavedSkyTimeSlice = 1;
+	bool bHasSavedSkyTimeSlice = false;
+	bool bPendingSettledSkyIntensity = false;
+	float PendingSettledSkyIntensity = 0.f;
 	bool bIndoorBuilt = false;
 	bool bBeachBuilt = false;
 	bool bNightBuilt = false;

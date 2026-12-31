@@ -15,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -67,6 +68,84 @@ TArray<FVector> ASnorkelerVenue::GetNightDeckLightPositionsForTest() const
 	return Out;
 }
 #endif
+
+void ASnorkelerVenue::BeginSkyCaptureFlush(float SettledSkyIntensity, bool bDeferIntensity)
+{
+	USkyLightComponent* Sky = Snapshot.SkyLight.Get();
+	UWorld* World = GetWorld();
+	if (!Sky || !World || !FApp::CanEverRender() || !Sky->IsRealTimeCaptureEnabled())
+	{
+		bPendingSettledSkyIntensity = false;
+		return;
+	}
+
+	const bool bEs31 = World->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
+	if (IConsoleVariable* TimeSliceCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyLight.RealTimeReflectionCapture.TimeSlice")))
+	{
+		if (!bHasSavedSkyTimeSlice)
+		{
+			SavedSkyTimeSlice = TimeSliceCVar->GetInt();
+			bHasSavedSkyTimeSlice = true;
+		}
+		if (TimeSliceCVar->GetInt() != 0)
+		{
+			TimeSliceCVar->Set(0, ECVF_SetByCode);
+		}
+	}
+
+	// PC updates real-time sky irradiance synchronously on the full capture frame (2 frames safety margin).
+	// ES3.1 enqueues an async GPU readback (MobileSkyLightRealTimeCaptureIrradianceReadBackQueries),
+	// so 4 full-capture frames flush any queued daytime readbacks before applying Night's 4.6x intensity.
+	SkyCaptureFlushFrames = bEs31 ? 4 : 2;
+	bPendingSettledSkyIntensity = bDeferIntensity;
+	PendingSettledSkyIntensity = SettledSkyIntensity;
+	SetActorTickEnabled(true);
+}
+
+void ASnorkelerVenue::RestoreSkyCaptureTimeSlice()
+{
+	if (bHasSavedSkyTimeSlice)
+	{
+		if (IConsoleVariable* TimeSliceCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyLight.RealTimeReflectionCapture.TimeSlice")))
+		{
+			TimeSliceCVar->Set(SavedSkyTimeSlice, ECVF_SetByCode);
+		}
+		bHasSavedSkyTimeSlice = false;
+	}
+	SkyCaptureFlushFrames = 0;
+	bPendingSettledSkyIntensity = false;
+	SetActorTickEnabled(false);
+}
+
+void ASnorkelerVenue::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (SkyCaptureFlushFrames <= 0)
+	{
+		RestoreSkyCaptureTimeSlice();
+		return;
+	}
+	--SkyCaptureFlushFrames;
+	if (SkyCaptureFlushFrames == 0)
+	{
+		if (bPendingSettledSkyIntensity)
+		{
+			if (USkyLightComponent* Sky = Snapshot.SkyLight.Get())
+			{
+				Sky->Intensity = PendingSettledSkyIntensity;
+				Sky->MarkRenderStateDirty();
+			}
+			bPendingSettledSkyIntensity = false;
+		}
+		RestoreSkyCaptureTimeSlice();
+	}
+}
+
+void ASnorkelerVenue::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	RestoreSkyCaptureTimeSlice();
+	Super::EndPlay(EndPlayReason);
+}
 
 void ASnorkelerVenue::ApplyUnderwaterPostProcessForVenue(EUwhVenue NewVenue)
 {
@@ -169,9 +248,15 @@ void ASnorkelerVenue::ApplyNightWorldLook()
 		Sky->SetLowerHemisphereColor(bEs31
 			? FLinearColor(0.32f, 0.40f, 0.48f)
 			: FLinearColor(0.11f, 0.17f, 0.24f));
-		Sky->Intensity = Snapshot.SkyIntensity * (bEs31 ? 4.6f : 1.15f);
+		const float SettledIntensity = Snapshot.SkyIntensity * (bEs31 ? 4.6f : 1.15f);
+		// On ES3.1, real-time sky light irradiance readback is async (1-3 frames behind). Hold a low
+		// initial intensity matching the old daytime cubemap until the non-time-sliced capture flushes
+		// the mobile readback queue, preventing a pale-blue daylight flash on Outdoor -> Night.
+		const bool bDeferEs31Intensity = bEs31 && (PreviousVenue != EUwhVenue::Night);
+		Sky->Intensity = bDeferEs31Intensity ? (Snapshot.SkyIntensity * 0.35f) : SettledIntensity;
 		Sky->LightColor = FLinearColor(0.78f, 0.88f, 1.0f).ToFColor(true);
 		Sky->MarkRenderStateDirty();
+		BeginSkyCaptureFlush(SettledIntensity, bDeferEs31Intensity);
 	}
 	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())
 	{

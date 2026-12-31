@@ -36,6 +36,13 @@ public:
 
 	virtual void DrawHUD() override;
 
+#if !UE_BUILD_SHIPPING
+	/** Measures a UI string in canvas pixels at SizePt for automated layout smoke tests. */
+	float MeasureUiTextWidthForTest(const FString& Text, float SizePt, bool bBold) const;
+	/** Usable text width inside a venue tile of TileWidthPx canvas pixels. */
+	float GetVenueTileTextWidthForTest(float TileWidthPx) const;
+#endif
+
 	/** Viewport pixels per point, refreshed at the top of every DrawHUD. 3 on a 3x iPhone at native
 	    resolution; ~1.5 in a 1280 x 720 PIE window. */
 	UFUNCTION(BlueprintPure, Category = "HUD") float GetPointScale() const { return PointScale; }

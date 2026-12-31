@@ -1377,8 +1377,8 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 					ItemW - SwatchInset * 2.f, SwatchH * (Bands[Band].To - Bands[Band].From));
 			}
 			const float TextTop = ItemTop + ItemH * 0.45f + Pt(6.f);
-			const float VenueLabelPt = FitUiTextSize(Item.Label, 15.f, 8.5f, true, VenueTextW);
-			const float VenueDetailPt = FitUiTextSize(Item.Detail, 11.5f, 6.8f, false, VenueTextW);
+			const float VenueLabelPt = FitUiTextSize(Item.Label, 15.f, 10.f, true, VenueTextW);
+			const float VenueDetailPt = FitUiTextSize(Item.Detail, 11.5f, 9.f, false, VenueTextW);
 			DrawUiText(FitUiText(Item.Label, VenueLabelPt, true, VenueTextW), ItemLeft + VenueInset, TextTop, VenueLabelPt, true, UiTextColor);
 			DrawUiText(FitUiText(Item.Detail, VenueDetailPt, false, VenueTextW), ItemLeft + VenueInset, TextTop + Pt(VenueLabelPt * SnorkelerHudLineHeight) + Pt(2.f), VenueDetailPt, false, UiSecondaryTextColor);
 		}
@@ -1631,6 +1631,18 @@ FVector2D ASnorkelerHUD::MeasureUiText(const FString& Text, float SizePt, bool b
 	const float LegacyScale = SizePt * PointScale * SnorkelerHudLineHeight / LegacyFont->GetMaxCharHeight();
 	return FVector2D(LegacyFont->GetStringSize(*Text) * LegacyScale, LegacyFont->GetMaxCharHeight() * LegacyScale);
 }
+
+#if !UE_BUILD_SHIPPING
+float ASnorkelerHUD::MeasureUiTextWidthForTest(const FString& Text, float SizePt, bool bBold) const
+{
+	return static_cast<float>(MeasureUiText(Text, SizePt, bBold).X);
+}
+
+float ASnorkelerHUD::GetVenueTileTextWidthForTest(float TileWidthPx) const
+{
+	return TileWidthPx - Pt(6.f) * 2.f;
+}
+#endif
 
 FVector2D ASnorkelerHUD::DrawUiText(const FString& Text, float AnchorX, float AnchorY, float SizePt, bool bBold,
 	const FLinearColor& TextColor, float AlignX, float AlignY, bool bShadow)

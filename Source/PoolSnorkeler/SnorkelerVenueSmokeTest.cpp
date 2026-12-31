@@ -5,6 +5,7 @@
 #include "PoolSnorkeler.h"
 #include "SnorkelerCharacter.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerHUD.h"
 #include "SnorkelerLocalization.h"
 #include "SnorkelerMovementComponent.h"
 #include "PuckActor.h"
@@ -81,10 +82,127 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 #else
 	const bool bQuit = Options.Contains(TEXT("quit"), ESearchCase::IgnoreCase);
 	const bool bStills = Options.Contains(TEXT("stills"), ESearchCase::IgnoreCase);
+	const bool bFlashCheck = Options.Contains(TEXT("flashcheck"), ESearchCase::IgnoreCase);
 	const bool bPerf = Options.Contains(TEXT("perfbench"), ESearchCase::IgnoreCase);
 	const bool bTouch = Options.Contains(TEXT("touch"), ESearchCase::IgnoreCase);
 	const bool bEs31 = GetWorld() && GetWorld()->GetFeatureLevel() <= ERHIFeatureLevel::ES3_1;
 	const FString Prefix = bEs31 ? TEXT("es31_") : TEXT("pc_");
+
+	if (bFlashCheck)
+	{
+		// Captures Outdoor settled, then frames 2, 6, 30 after Outdoor -> Night,
+		// then frames 2, 6, 30 after Night -> Outdoor from night_deck_corner camera.
+		struct FVenueFlashState
+		{
+			TWeakObjectPtr<ASnorkelerPlayerController> PC;
+			bool bQuit = false;
+			FString Prefix;
+			int32 Stage = 0;
+			int32 WaitFrames = 20;
+		};
+		TSharedRef<FVenueFlashState> F = MakeShared<FVenueFlashState>();
+		F->PC = this;
+		F->bQuit = bQuit;
+		F->Prefix = Prefix;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([F](float) -> bool
+		{
+			ASnorkelerPlayerController* PC = F->PC.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			ASnorkelerVenue* Venue = World ? ASnorkelerVenue::FindOrSpawn(World) : nullptr;
+			if (!PC || !World || !GM || !Venue) { if (F->bQuit) { FPlatformMisc::RequestExit(false); } return false; }
+			if (F->WaitFrames > 0) { --F->WaitFrames; return true; }
+
+			auto Snap = [&](const TCHAR* Name)
+			{
+				const FString Path = FPaths::ProjectSavedDir() / TEXT("Screenshots/WindowsEditor/Venues") / (F->Prefix + Name + TEXT(".png"));
+				IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+				FScreenshotRequest::RequestScreenshot(Path, /*bShowUI=*/false, /*bAddUniqueSuffix=*/false);
+				UE_LOG(LogSnorkeler, Log, TEXT("[VenueFlash] captured %s"), *Path);
+			};
+
+			const FVector CamLoc(-480.0, -460.0, 340.0);
+			const FVector CamLook(2650.0, 1350.0, -30.0);
+			if (F->Stage == 0)
+			{
+				PC->ConsoleCommand(TEXT("snorkeler.HudHide 1"));
+				GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool50m, EUwhCourtSize::Standard);
+				Venue->SetVenue(EUwhVenue::Outdoor, false);
+				GM->StartSetup(EUwhGameSetup::FreeSwim);
+				SnkVenuePoseCoachCam(PC, CamLoc, (CamLook - CamLoc).Rotation());
+				F->Stage = 1;
+				F->WaitFrames = 30;
+				return true;
+			}
+			if (F->Stage == 1)
+			{
+				Snap(TEXT("flash_outdoor_settled"));
+				F->Stage = 2;
+				F->WaitFrames = 2;
+				return true;
+			}
+			if (F->Stage == 2)
+			{
+				Venue->SetVenue(EUwhVenue::Night, false);
+				F->Stage = 3;
+				F->WaitFrames = 2;
+				return true;
+			}
+			if (F->Stage == 3)
+			{
+				Snap(TEXT("flash_o2n_f2"));
+				F->Stage = 4;
+				F->WaitFrames = 4;
+				return true;
+			}
+			if (F->Stage == 4)
+			{
+				Snap(TEXT("flash_o2n_f6"));
+				F->Stage = 5;
+				F->WaitFrames = 24;
+				return true;
+			}
+			if (F->Stage == 5)
+			{
+				Snap(TEXT("flash_night_settled"));
+				F->Stage = 6;
+				F->WaitFrames = 2;
+				return true;
+			}
+			if (F->Stage == 6)
+			{
+				Venue->SetVenue(EUwhVenue::Outdoor, false);
+				F->Stage = 7;
+				F->WaitFrames = 2;
+				return true;
+			}
+			if (F->Stage == 7)
+			{
+				Snap(TEXT("flash_n2o_f2"));
+				F->Stage = 8;
+				F->WaitFrames = 4;
+				return true;
+			}
+			if (F->Stage == 8)
+			{
+				Snap(TEXT("flash_n2o_f6"));
+				F->Stage = 9;
+				F->WaitFrames = 24;
+				return true;
+			}
+			if (F->Stage == 9)
+			{
+				Snap(TEXT("flash_outdoor_settled2"));
+				F->Stage = 10;
+				F->WaitFrames = 3;
+				return true;
+			}
+			PC->ConsoleCommand(TEXT("snorkeler.HudHide 0"));
+			if (F->bQuit) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}));
+		return;
+	}
 
 	if (bPerf)
 	{
@@ -185,6 +303,9 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 			int32 ShotIdx = 0;
 			int32 WaitFrames = 20;
 			bool bPositioned = false;
+			bool bPinPuckScene = false;
+			TWeakObjectPtr<ASnorkelerCharacter> PinnedWhite;
+			TWeakObjectPtr<ASnorkelerCharacter> PinnedBlack;
 		};
 		TSharedRef<FVenueStillsState> S = MakeShared<FVenueStillsState>();
 		S->PC = this;
@@ -205,7 +326,45 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
 			ASnorkelerVenue* Venue = World ? ASnorkelerVenue::FindOrSpawn(World) : nullptr;
 			if (!PC || !World || !GM || !Venue) { if (S->bQuit) { FPlatformMisc::RequestExit(false); } return false; }
-			if (S->WaitFrames > 0) { --S->WaitFrames; return true; }
+
+			auto PinPuckActors = [&]()
+			{
+				if (APuckActor* Puck = SnkVenueFindPuck(World))
+				{
+					Puck->ClearCarrier();
+					Puck->SetActorLocation(FVector(2500.0, 1250.0, -296.0), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				if (ASnorkelerCharacter* W = S->PinnedWhite.Get())
+				{
+					W->SetAutoPilot(false);
+					W->SetActorLocationAndRotation(FVector(2480.0, 1150.0, -258.0), FRotator(0.f, 50.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+					if (USnorkelerMovementComponent* MC = W->GetSnorkelerMovement())
+					{
+						MC->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+						MC->Velocity = FVector::ZeroVector;
+					}
+				}
+				if (ASnorkelerCharacter* B = S->PinnedBlack.Get())
+				{
+					B->SetAutoPilot(false);
+					B->SetActorLocationAndRotation(FVector(2520.0, 1350.0, -258.0), FRotator(0.f, -130.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+					if (USnorkelerMovementComponent* MC = B->GetSnorkelerMovement())
+					{
+						MC->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+						MC->Velocity = FVector::ZeroVector;
+					}
+				}
+			};
+
+			if (S->bPositioned && S->bPinPuckScene)
+			{
+				PinPuckActors();
+			}
+			if (S->WaitFrames > 0 || (S->bPositioned && Venue->IsSkyCaptureFlushing()))
+			{
+				if (S->WaitFrames > 0) { --S->WaitFrames; }
+				return true;
+			}
 
 			static const TCHAR* Names[28] = {
 				TEXT("night_deck_corner"), TEXT("night_from_stand"), TEXT("night_table_signal"), TEXT("night_overhead"),
@@ -231,47 +390,43 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 
 			auto PosePuckScene = [&](double DistCm)
 			{
+				// Use ThreeVThree so there are White and Black AI bots in full kit (SetCoachCamera
+				// parks and hides the human pawn, which previously left OneVOne with no visible White player).
 				PC->SetCoachCamera(ECoachCameraMode::Off);
-				GM->StartSetup(EUwhGameSetup::OneVOne);
+				GM->StartSetup(EUwhGameSetup::ThreeVThree);
 				GM->OnBuzzer();
-				if (APuckActor* Puck = SnkVenueFindPuck(World))
-				{
-					Puck->SetActorLocation(FVector(2500.0, 1250.0, -296.0), false, nullptr, ETeleportType::TeleportPhysics);
-				}
-				// Place human (White) and 1 bot (Black) on the floor beside the puck
-				bool bPlacedBlack = false;
+				const FVector Target(2500.0, 1250.0, -270.0);
+				const FVector Loc(2500.0 - DistCm, 1250.0, -210.0);
+				SnkVenuePoseCoachCam(PC, Loc, (Target - Loc).Rotation());
+
+				S->PinnedWhite.Reset();
+				S->PinnedBlack.Reset();
 				for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
 				{
 					ASnorkelerCharacter* C = *It;
-					if (!IsValid(C) || C->bReferee || C->bSpectator) { continue; }
-					if (C->IsPlayerControlled())
+					if (!IsValid(C) || C->IsPlayerControlled() || C->bSpectator) { continue; }
+					if (!C->bReferee && C->GetTeam() == EUwhTeam::White && !S->PinnedWhite.IsValid())
 					{
-						C->SetFirstPerson(false);
-						C->SetActorLocationAndRotation(FVector(2430.0, 1170.0, -255.0), FRotator(0.f, 35.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
-						if (USnorkelerMovementComponent* MC = C->GetSnorkelerMovement())
-						{
-							MC->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
-							MC->Velocity = FVector::ZeroVector;
-						}
+						S->PinnedWhite = C;
 					}
-					else if (!bPlacedBlack)
+					else if (!C->bReferee && C->GetTeam() == EUwhTeam::Black && !S->PinnedBlack.IsValid())
 					{
-						bPlacedBlack = true;
-						C->SetActorLocationAndRotation(FVector(2575.0, 1320.0, -255.0), FRotator(0.f, -145.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
-						if (USnorkelerMovementComponent* MC = C->GetSnorkelerMovement())
-						{
-							MC->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
-							MC->Velocity = FVector::ZeroVector;
-						}
+						S->PinnedBlack = C;
+					}
+					else
+					{
+						// Move all extra bots and referees out of frame so only White, Black, and puck appear.
+						C->SetAutoPilot(false);
+						C->SetActorLocation(FVector(400.0, 200.0, -30.0), false, nullptr, ETeleportType::TeleportPhysics);
 					}
 				}
-				const FVector Target(2500.0, 1250.0, -280.0);
-				const FVector Loc(2500.0 - DistCm, 1250.0, -210.0);
-				SnkVenuePoseCoachCam(PC, Loc, (Target - Loc).Rotation());
+				S->bPinPuckScene = true;
+				PinPuckActors();
 			};
 
 			if (!S->bPositioned)
 			{
+				S->bPinPuckScene = false;
 				const int32 Idx = S->ShotIdx;
 				if (Idx < 24)
 				{
@@ -399,7 +554,8 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 				}
 
 				S->bPositioned = true;
-				S->WaitFrames = 14;
+				const bool bSwitchedVenue = (Idx == 0 || Idx == 10 || Idx == 20 || Idx == 22 || Idx == 23 || Idx == 24);
+				S->WaitFrames = bSwitchedVenue ? 30 : 18;
 				return true;
 			}
 
@@ -476,6 +632,56 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 			S->Check(bNoOverlap, TEXT("5 venue tiles do not overlap"));
 			S->Check(SnorkelerMenuAction_VenueFirst + static_cast<int32>(EUwhVenue::Count) < SnorkelerMenuAction_BodyFirst,
 				TEXT("Venue action IDs stay clear of Body action IDs"));
+
+			// Measure all 10 languages x 5 venue tiles at minimum readable phone sizes (>=10pt label, >=9pt detail)
+			if (ASnorkelerHUD* HUD = Cast<ASnorkelerHUD>(PC->GetHUD()))
+			{
+				float MinTileW = FLT_MAX;
+				for (const FSnorkelerMenuItem& It : MS.Items)
+				{
+					if (It.Action >= SnorkelerMenuAction_VenueFirst && It.Action < SnorkelerMenuAction_VenueFirst + static_cast<int32>(EUwhVenue::Count))
+					{
+						MinTileW = FMath::Min(MinTileW, static_cast<float>(It.HalfSize.X * 2.0));
+					}
+				}
+				const float TextW = HUD->GetVenueTileTextWidthForTest(MinTileW);
+				const ESnorkelerLanguage OrigLang = USnorkelerLocalization::GetLanguage();
+				int32 OverflowCount = 0;
+				float MaxLabelW = 0.f;
+				float MaxDetailW = 0.f;
+				for (int32 li = 0; li < static_cast<int32>(ESnorkelerLanguage::Count); ++li)
+				{
+					const ESnorkelerLanguage Lang = static_cast<ESnorkelerLanguage>(li);
+					USnorkelerLocalization::SetLanguage(Lang);
+					for (int32 vi = 0; vi < static_cast<int32>(EUwhVenue::Count); ++vi)
+					{
+						const EUwhVenue V = static_cast<EUwhVenue>(vi);
+						const FString Label(ASnorkelerVenue::GetVenueLabel(V));
+						const FString Detail(ASnorkelerVenue::GetVenueDetail(V));
+						const float LW = HUD->MeasureUiTextWidthForTest(Label, 10.f, true);
+						const float DW = HUD->MeasureUiTextWidthForTest(Detail, 9.f, false);
+						MaxLabelW = FMath::Max(MaxLabelW, LW);
+						MaxDetailW = FMath::Max(MaxDetailW, DW);
+						if (LW > TextW)
+						{
+							++OverflowCount;
+							UE_LOG(LogSnorkeler, Warning, TEXT("[VenueTileWidth] OVERFLOW label lang=%d venue=%s '%s' %.1f > %.1f px @10pt"),
+								li, ASnorkelerVenue::GetVenueToken(V), *Label, LW, TextW);
+						}
+						if (DW > TextW)
+						{
+							++OverflowCount;
+							UE_LOG(LogSnorkeler, Warning, TEXT("[VenueTileWidth] OVERFLOW detail lang=%d venue=%s '%s' %.1f > %.1f px @9pt"),
+								li, ASnorkelerVenue::GetVenueToken(V), *Detail, DW, TextW);
+						}
+					}
+				}
+				USnorkelerLocalization::SetLanguage(OrigLang);
+				UE_LOG(LogSnorkeler, Log, TEXT("[VenueTileWidth] 10 langs x 5 venues: tileTextW=%.1f maxLabel=%.1f (@10pt) maxDetail=%.1f (@9pt) overflows=%d"),
+					TextW, MaxLabelW, MaxDetailW, OverflowCount);
+				S->Check(TextW > 0.f && OverflowCount == 0,
+					TEXT("all 10 languages x 5 venue tiles fit at >=10pt label and >=9pt detail"));
+			}
 
 			// Cycle all 5 venues via real menu action and verify exact OUTDOOR restore after each
 			const FSnorkelerVenueWorldSnapshot& Snap = Venue->GetWorldSnapshotForTest();

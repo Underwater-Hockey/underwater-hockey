@@ -49,6 +49,7 @@ void ASnorkelerVenue::ApplyNatatoriumWorldLook()
 		Sky->Intensity = Snapshot.SkyIntensity * 1.25f;
 		Sky->LightColor = FLinearColor(0.92f, 0.96f, 1.0f).ToFColor(true);
 		Sky->MarkRenderStateDirty();
+		BeginSkyCaptureFlush(Sky->Intensity, false);
 	}
 	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())
 	{
