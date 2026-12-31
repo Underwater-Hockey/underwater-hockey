@@ -209,7 +209,9 @@ int main()
 		// Belt camera inside 25 m pool, covering both goals
 		CHECK(p25.belt_min_x > p25.pool.min.x && p25.belt_min_x < p25.west_goal_x);
 		CHECK(p25.belt_max_x < p25.pool.max.x && p25.belt_max_x > p25.east_goal_x);
-		CHECK(p25.belt_y > p25.pool.min.y && p25.belt_y < p25.pool.max.y);
+		CHECK_NEAR(p25.belt_y, 616.0, 1e-6);
+		CHECK(p25.belt_y - 16.0 > p25.pool.min.y);
+		CHECK(p25.belt_y + 16.0 < p25.court.min.y - 8.0);
 
 		// Deck fixtures sit south of the 25 m south wall (Y = 590)
 		CHECK_NEAR(p25.ref_table_spot.y, 320.0, 1e-9);

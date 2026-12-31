@@ -532,7 +532,8 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 				// A kickoff hold from the game mode's BeginPlay must not steer the parked pawn.
 				Human->SetAutoPilot(false);
 				SimHarnessDropPuck(Human);
-				const FVector Park(600.0, 1250.0, SimHarnessSurfaceZ(Human, GM));
+				const UwhCourt::Vec3 ParkSpot = GM->GetCourtGeometry().human_park_spot;
+				const FVector Park(ParkSpot.x, ParkSpot.y, SimHarnessSurfaceZ(Human, GM));
 				if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
 				{
 					MC->ResetToSurfaceAt(Park);

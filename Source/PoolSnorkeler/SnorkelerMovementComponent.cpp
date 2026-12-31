@@ -457,6 +457,10 @@ bool USnorkelerMovementComponent::TryClimbOut(const FHitResult& WallHit)
 {
 	// Only the human player climbs out onto the deck; bots and water referees stay in the water.
 	if (!CharacterOwner || !UpdatedComponent || !CharacterOwner->IsPlayerControlled()) { return false; }
+	if (const ASnorkelerCharacter* Swimmer = Cast<ASnorkelerCharacter>(CharacterOwner))
+	{
+		if (Swimmer->IsAutoPilot()) { return false; }
+	}
 
 	// Must be a wall, not the floor or a ceiling.
 	FVector WallNormal = WallHit.ImpactNormal;

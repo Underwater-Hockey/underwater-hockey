@@ -326,6 +326,7 @@ void ASnorkelerCameraRigPawn::SyncPoolAndCourtFromGameMode()
 	{
 		const UwhCourt::CourtGeometry& Geom = GM->GetCourtGeometry();
 		PoolMinX = static_cast<float>(Geom.pool.min.x);
+		PoolMinY = static_cast<float>(Geom.pool.min.y);
 		PoolLengthX = static_cast<float>(Geom.PoolLength());
 		BeltMinX = static_cast<float>(Geom.belt_min_x);
 		BeltMaxX = static_cast<float>(Geom.belt_max_x);
@@ -666,8 +667,10 @@ void ASnorkelerCameraRigPawn::BuildDressing()
 	const double PulleyScale = BeltStrandSpacing / 100.0;
 	MakePart(TEXT("PulleyWest"), Cylinder, BeltRoot, FVector(X0, RigY, StrandZ), FRotator::ZeroRotator, FVector(PulleyScale, PulleyScale, 0.06), Steel, false);
 	MakePart(TEXT("PulleyEast"), Cylinder, BeltRoot, FVector(X1, RigY, StrandZ), FRotator::ZeroRotator, FVector(PulleyScale, PulleyScale, 0.06), Steel, false);
-	MakePart(TEXT("BracketWest"), Cube, BeltRoot, FVector(X0, RigY * 0.5f, StrandZ), FRotator::ZeroRotator, FVector(0.04, RigY / 100.0, 0.03), Steel, false);
-	MakePart(TEXT("BracketEast"), Cube, BeltRoot, FVector(X1, RigY * 0.5f, StrandZ), FRotator::ZeroRotator, FVector(0.04, RigY / 100.0, 0.03), Steel, false);
+	const float BracketLen = FMath::Max(1.f, RigY - PoolMinY);
+	const float BracketMidY = PoolMinY + BracketLen * 0.5f;
+	MakePart(TEXT("BracketWest"), Cube, BeltRoot, FVector(X0, BracketMidY, StrandZ), FRotator::ZeroRotator, FVector(0.04, BracketLen / 100.0, 0.03), Steel, false);
+	MakePart(TEXT("BracketEast"), Cube, BeltRoot, FVector(X1, BracketMidY, StrandZ), FRotator::ZeroRotator, FVector(0.04, BracketLen / 100.0, 0.03), Steel, false);
 
 	// ---- what travels: the carriage block on the far strand, the hanger, the sphere ----------
 	const float BlockZ = StrandZ - RigZ;                 // relative to the sphere centre

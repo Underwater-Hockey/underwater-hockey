@@ -124,8 +124,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") bool UsesArena() const { return bUseArena; }
 	/** Centre spot of the pitch (PuckResetXY), on the floor. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetCentreSpot() const;
-	/** Playing area (goal line to goal line, sideline to sideline, floor to water surface). */
+	/** Active pool basin water bounds (floor to water surface). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetPoolBounds() const;
+	/** Playing area (goal line to goal line, sideline to sideline, floor to water surface). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetCourtBox() const;
 	/** Penalty spot (apex of the 3 m goal arc) for DefendingTeam's end. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetPenaltySpot(EUwhTeam DefendingTeam) const;
@@ -506,7 +507,7 @@ protected:
 	    fallback (the caller replaces it with GetSurfaceCapsuleZ once a pawn exists). */
 	FVector TeamStartLocationAt(EUwhTeam Team, float WallY) const;
 	/** The classic single restart Y: the centre of lane 5, PoolWidthY * 0.5 + 125 = 1375. */
-	float DefaultWallY() const { return PoolWidthY * 0.5f + 125.f; }
+	float DefaultWallY() const { return static_cast<float>(CourtGeom.default_restart_y); }
 	/** Wall Y of bot `Index` of `Count` on `Team`: 1375 for a lone bot (so the shipped single-opponent
 	    spot is bit-for-bit unchanged), otherwise PoolWidthY * (Index + 1) / (Count + 1), nudged clear
 	    of the human's own spot when it is the human's wall. */

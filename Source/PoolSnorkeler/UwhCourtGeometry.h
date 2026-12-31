@@ -336,7 +336,7 @@ inline CourtGeometry MakeCourtGeometry(ECourtSize size, EPoolSize pool_size = EP
 	// Belt camera along the south pool wall (90 cm off wall, 150 cm end travel margin).
 	g.belt_min_x = g.pool.min.x + 150.0;
 	g.belt_max_x = g.pool.max.x - 150.0;
-	g.belt_y = g.pool.min.y + 90.0;
+	g.belt_y = (pool_size == EPoolSize::Pool25m) ? (g.pool.min.y + 26.0) : (g.pool.min.y + 90.0);
 	g.belt_z = 0.5 * (g.pool.min.z + g.pool.max.z);
 
 	// Deck fixtures anchored relative to the south pool wall; outer deck matches the venue cutouts.

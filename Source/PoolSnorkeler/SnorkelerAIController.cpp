@@ -2543,6 +2543,19 @@ FVector ASnorkelerAIController::GetAttackGoalPoint(const ASnorkelerCharacter* Me
 
 void ASnorkelerAIController::SetVertical(USnorkelerMovementComponent* MC, bool bDescend, bool bAscend)
 {
+	if (const ASnorkelerCharacter* Me = Swimmer.Get())
+	{
+		if (Me->IsActivePlayer() && !Me->bReferee && !Me->bSpectator)
+		{
+			const FBox Arena = GetBasin(Me);
+			const FVector L = Me->GetActorLocation();
+			if (Arena.IsValid && !Arena.IsInsideXY(L) && L.Z < Arena.Min.Z + 95.0)
+			{
+				bDescend = false;
+				bAscend = true;
+			}
+		}
+	}
 	// Remembered so a reaction delay can re-issue exactly what was being held.
 	bHeldDescend = bDescend;
 	bHeldAscend = bAscend;

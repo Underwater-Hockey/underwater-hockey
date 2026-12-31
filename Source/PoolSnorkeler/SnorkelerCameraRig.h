@@ -266,6 +266,7 @@ protected:
 	bool bHavePuckHistory = false;
 	/** Pool / court numbers read off the game mode at BeginPlay (defaults match the shipped level). */
 	float PoolMinX = 0.f;
+	float PoolMinY = 0.f;
 	float PoolLengthX = 5000.f;
 	float CourtMinX = 1250.f;
 	float CourtMaxX = 3750.f;

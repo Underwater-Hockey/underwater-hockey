@@ -392,8 +392,8 @@ float ASnorkelerGameMode::BotWallY(EUwhTeam Team, int32 Index, int32 Count) cons
 	// single-opponent behaviour and every measurement taken against it are unchanged.
 	if (Count <= 1) { return DefaultWallY(); }
 
-	float MinY = 0.f;
-	float MaxY = PoolWidthY;
+	float MinY = static_cast<float>(CourtGeom.pool.min.y);
+	float MaxY = static_cast<float>(CourtGeom.pool.max.y);
 	if (bUseArena && ArenaBounds.IsValid)
 	{
 		MinY = static_cast<float>(ArenaBounds.Min.Y);
@@ -2330,6 +2330,11 @@ bool ASnorkelerGameMode::SetCourtSize(EUwhCourtSize NewSize, bool bSaveChoice, b
 {
 	if (NewSize >= EUwhCourtSize::Count) { NewSize = EUwhCourtSize::Standard; }
 	const EUwhPoolSize TargetPool = bForceImmediate ? ActivePoolSize : PendingPoolSize;
+	if (TargetPool == EUwhPoolSize::Pool25m && NewSize == EUwhCourtSize::Standard)
+	{
+		UE_LOG(LogSnorkeler, Warning, TEXT("[Court] standard court (25x15 m) does not fit in the 25 m pool; keeping club (saved court preference unchanged)."));
+		return false;
+	}
 	NewSize = UwhEffectiveCourtSize(TargetPool, NewSize);
 
 	const bool bMatchRunning = bSetupChosen && !bAwaitingSetup;
@@ -2940,7 +2945,7 @@ void ASnorkelerGameMode::ApplyPoolAndCourtSize(EUwhPoolSize PoolSize, EUwhCourtS
 					TEXT("[Court] refusing switch to club: packaged fallback mismatch (by_name=%d by_fallback=%d diffs=%d); staying on standard."),
 					ByName, ByFallback, Diffs);
 				Size = EUwhCourtSize::Standard;
-			PoolSize = EUwhPoolSize::Pool50m;
+				PoolSize = EUwhPoolSize::Pool50m;
 			}
 		}
 #endif
