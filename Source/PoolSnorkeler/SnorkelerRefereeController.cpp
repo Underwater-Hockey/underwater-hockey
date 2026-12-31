@@ -258,10 +258,11 @@ float ASnorkelerRefereeController::BreathFractionOf(const ASnorkelerCharacter* C
 
 FBox ASnorkelerRefereeController::GetBounds(float Inset) const
 {
-	FBox Box(FVector(0.0, 0.0, -300.0), FVector(5000.0, 2500.0, -10.0));
-	if (const ASnorkelerGameMode* GM = GetGameMode())
+	const ASnorkelerGameMode* PoolGM = GetGameMode();
+	FBox Box = PoolGM ? PoolGM->GetPoolBounds() : FBox(FVector(0.0, 0.0, -300.0), FVector(5000.0, 2500.0, -10.0));
+	if (PoolGM)
 	{
-		Box = GM->GetArena();
+		Box = PoolGM->GetArena();
 	}
 	else if (const ASnorkelerCharacter* Me = Swimmer.Get())
 	{

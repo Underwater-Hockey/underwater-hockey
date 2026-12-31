@@ -61,6 +61,7 @@ struct FSnorkelerRigStatus
 	UPROPERTY(BlueprintReadOnly, Category = "Rig") FVector Location = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Rig") FVector AimDirection = FVector(0.0, 1.0, 0.0);
 	/** Pool interior length (X 0..PoolLengthX) and the court's goal-line X values, for the position strip. */
+	UPROPERTY(BlueprintReadOnly, Category = "Rig") float PoolMinX = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Rig") float PoolLengthX = 5000.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Rig") float CourtMinX = 1250.f;
 	UPROPERTY(BlueprintReadOnly, Category = "Rig") float CourtMaxX = 3750.f;
@@ -181,6 +182,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Rig") float GetZoom() const { return ZoomTarget; }
 	/** Put the carriage somewhere along the belt at once (match start), aim straight across, zoom 1x. */
 	UFUNCTION(BlueprintCallable, Category = "Rig") void ResetRig(float StartX);
+	/** Re-sync belt travel bounds, Y wall offset and court markers from the active GameMode geometry. */
+	void SyncPoolAndCourtFromGameMode();
 
 	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetMoveAction() const { return RigMoveAction; }
 	UFUNCTION(BlueprintPure, Category = "Input") UInputAction* GetLookAction() const { return RigLookAction; }
@@ -262,6 +265,8 @@ protected:
 	FVector PuckVelocity = FVector::ZeroVector;
 	bool bHavePuckHistory = false;
 	/** Pool / court numbers read off the game mode at BeginPlay (defaults match the shipped level). */
+	float PoolMinX = 0.f;
+	float PoolMinY = 0.f;
 	float PoolLengthX = 5000.f;
 	float CourtMinX = 1250.f;
 	float CourtMaxX = 3750.f;

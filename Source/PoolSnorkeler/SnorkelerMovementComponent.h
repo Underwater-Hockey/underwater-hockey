@@ -180,6 +180,11 @@ protected:
 
 	void PhysSwim(float DeltaTime, int32 Iterations, bool bSurface);
 	bool TryClimbOut(const FHitResult& WallHit);
+#if !UE_BUILD_SHIPPING
+public:
+	bool TryClimbOutWithPush(const FHitResult& WallHit, const FVector& PushDir) { const FVector Saved = Acceleration; Acceleration = PushDir * 200.f; const bool bOk = TryClimbOut(WallHit); Acceleration = Saved; return bOk; }
+protected:
+#endif
 
 	float BobTime = 0.f;
 	/** See SetConfineXY. */

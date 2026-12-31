@@ -620,6 +620,13 @@ bool FUwhScenarioEditorUI::ExportCurrentRunSpec(ASnorkelerPlayerController* PC, 
 	const FBox Court = GetCourtBox(PC);
 
 	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(Play, Team, Court, nullptr, RunName);
+	if (Spec.IsValid())
+	{
+		if (const ASnorkelerGameMode* GM = (PC && PC->GetWorld()) ? PC->GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
+		{
+			Spec->SetStringField(TEXT("pool"), UwhPoolSizeToken(GM->GetPoolSize()));
+		}
+	}
 	if (!Spec.IsValid())
 	{
 		OutError = USnorkelerLocalization::Format(ESnorkelerText::EditorSaveError, { FString(TEXT("BuildRunSpec failed")) });

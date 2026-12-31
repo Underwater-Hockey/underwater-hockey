@@ -70,6 +70,41 @@ GOAL_WEST_X, GOAL_EAST_X = 1250.0, 3750.0  # White defends West and attacks East
 ATTACK_SIGN = {'WHITE': 1.0, 'BLACK': -1.0}  # sign of +X progress toward the goal the team attacks
 
 
+POOLS = {
+    '50m': {
+        'name': '50m',
+        'x0': 0.0, 'x1': 5000.0,
+        'y0': 0.0, 'y1': 2500.0,
+        'length': 5000.0, 'width': 2500.0,
+        'floor_z': -300.0, 'water_z': -10.0,
+        'lane_count': 10, 'lane_width': 250.0, 'lane_margin': 0.0,
+    },
+    '25m': {
+        'name': '25m',
+        'x0': 1250.0, 'x1': 3750.0,
+        'y0': 590.0, 'y1': 2190.0,
+        'length': 2500.0, 'width': 1600.0,
+        'floor_z': -300.0, 'water_z': -10.0,
+        'lane_count': 6, 'lane_width': 250.0, 'lane_margin': 50.0,
+    },
+}
+
+
+def pool_bounds(run_or_name=None):
+    """Return the pool geometry dict for a run object, spec dict, or pool name ('50m'|'25m').
+    Missing or unknown pool fields default to '50m' so older run files keep working unchanged."""
+    name = '50m'
+    if isinstance(run_or_name, str):
+        name = run_or_name.strip().lower()
+    elif isinstance(run_or_name, dict):
+        raw = run_or_name.get('pool')
+        if not raw and isinstance(run_or_name.get('spec'), dict):
+            raw = run_or_name['spec'].get('pool')
+        if isinstance(raw, str) and raw.strip():
+            name = raw.strip().lower()
+    return POOLS.get(name, POOLS['50m'])
+
+
 def court_bounds(run_or_name=None):
     """Return the court geometry dict for a run object, spec dict, or court name ('standard'|'club').
     Missing or unknown court fields default to 'standard' so older run files keep working unchanged."""

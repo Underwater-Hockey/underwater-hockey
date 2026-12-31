@@ -104,6 +104,44 @@ void AOlympicPoolActor::Rebuild()
 	BuildAll();
 }
 
+void AOlympicPoolActor::ApplyPoolLayout(const FBox& WorldPoolBox, int32 InLaneCount, float InLaneSideMargin,
+	const FVector2D& InOuterDeckMin, const FVector2D& InOuterDeckMax, bool bMatchOuterDeck)
+{
+	const float NewL = FMath::Max(100.f, static_cast<float>(WorldPoolBox.Max.X - WorldPoolBox.Min.X));
+	const float NewW = FMath::Max(100.f, static_cast<float>(WorldPoolBox.Max.Y - WorldPoolBox.Min.Y));
+	const float NewDepth = FMath::Max(100.f, static_cast<float>(-WorldPoolBox.Min.Z));
+	const FVector TargetLoc(WorldPoolBox.Min.X, WorldPoolBox.Min.Y, 0.0);
+
+	const bool bSame = FMath::IsNearlyEqual(PoolLength, NewL, 0.5f)
+		&& FMath::IsNearlyEqual(PoolWidth, NewW, 0.5f)
+		&& LaneCount == FMath::Max(1, InLaneCount)
+		&& FMath::IsNearlyEqual(LaneSideMargin, FMath::Max(0.f, InLaneSideMargin), 0.5f)
+		&& bUseOuterDeckBounds == bMatchOuterDeck
+		&& GetActorLocation().Equals(TargetLoc, 0.5);
+	if (bSame && BuiltComponents.Num() > 0) { return; }
+
+	if (RootComponent && RootComponent->Mobility != EComponentMobility::Movable)
+	{
+		RootComponent->SetMobility(EComponentMobility::Movable);
+	}
+	ClearBuilt();
+	SetActorLocation(TargetLoc);
+	PoolLength = NewL;
+	PoolWidth = NewW;
+	LaneRopeGapMinX = FMath::Clamp(1250.f - static_cast<float>(WorldPoolBox.Min.X), 0.f, PoolLength);
+	LaneRopeGapMaxX = FMath::Clamp(3750.f - static_cast<float>(WorldPoolBox.Min.X), 0.f, PoolLength);
+	LaneCount = FMath::Max(1, InLaneCount);
+	LaneSideMargin = FMath::Max(0.f, InLaneSideMargin);
+	WaterLevelBelowDeck = FMath::Max(0.f, static_cast<float>(-WorldPoolBox.Max.Z));
+	DepthProfile.Reset();
+	DepthProfile.Add({ 0.f, NewDepth });
+	DepthProfile.Add({ PoolLength, NewDepth });
+	bUseOuterDeckBounds = bMatchOuterDeck;
+	OuterDeckMinWorld = InOuterDeckMin;
+	OuterDeckMaxWorld = InOuterDeckMax;
+	BuildAll();
+}
+
 void AOlympicPoolActor::ClearBuilt()
 {
 	for (UInstancedStaticMeshComponent* C : BuiltComponents)
@@ -138,7 +176,7 @@ UInstancedStaticMeshComponent* AOlympicPoolActor::MakeISM(const TCHAR* Name, USt
 	const FName UniqueName = MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), FName(Name));
 	UInstancedStaticMeshComponent* C = NewObject<UInstancedStaticMeshComponent>(this, UniqueName, RF_Transient);
 	C->CreationMethod = EComponentCreationMethod::UserConstructionScript;
-	C->SetMobility(EComponentMobility::Static);
+	C->SetMobility(RootComponent ? RootComponent->Mobility.GetValue() : EComponentMobility::Static);
 	C->SetStaticMesh(Mesh);
 	if (Material) { C->SetMaterial(0, Material); }
 	if (bCollision)
@@ -265,15 +303,34 @@ void AOlympicPoolActor::BuildShell(UMaterialInterface* Tile, UMaterialInterface*
 		AddBox(GrateISM, FVector(L * 0.5f, W + GIn + GrateW * 0.5f, 0.5f - GThick * 0.5f),  FVector(L + 2.f * GIn, GrateW, GThick));
 	}
 
-	// Deck ring.
+	// Deck ring (extends to the level outer deck cutout when bUseOuterDeckBounds is set).
 	const float DeckIn = GOut;
-	const float DeckOut = T + DeckWidth;
-	const float DeckSpan = DeckOut - DeckIn;
 	const float Zc = -DeckThickness * 0.5f;
-	AddBox(DeckISM, FVector(-DeckIn - DeckSpan * 0.5f, W * 0.5f, Zc),     FVector(DeckSpan, W + 2.f * DeckOut, DeckThickness));
-	AddBox(DeckISM, FVector(L + DeckIn + DeckSpan * 0.5f, W * 0.5f, Zc),  FVector(DeckSpan, W + 2.f * DeckOut, DeckThickness));
-	AddBox(DeckISM, FVector(L * 0.5f, -DeckIn - DeckSpan * 0.5f, Zc),     FVector(L + 2.f * DeckIn, DeckSpan, DeckThickness));
-	AddBox(DeckISM, FVector(L * 0.5f, W + DeckIn + DeckSpan * 0.5f, Zc),  FVector(L + 2.f * DeckIn, DeckSpan, DeckThickness));
+	if (bUseOuterDeckBounds)
+	{
+		const FVector Origin = GetActorLocation();
+		const float MinX = FMath::Min(-DeckIn - 10.f, OuterDeckMinWorld.X - static_cast<float>(Origin.X));
+		const float MaxX = FMath::Max(L + DeckIn + 10.f, OuterDeckMaxWorld.X - static_cast<float>(Origin.X));
+		const float MinY = FMath::Min(-DeckIn - 10.f, OuterDeckMinWorld.Y - static_cast<float>(Origin.Y));
+		const float MaxY = FMath::Max(W + DeckIn + 10.f, OuterDeckMaxWorld.Y - static_cast<float>(Origin.Y));
+		const float SpanW = (-DeckIn) - MinX;
+		const float SpanE = MaxX - (L + DeckIn);
+		const float SpanS = (-DeckIn) - MinY;
+		const float SpanN = MaxY - (W + DeckIn);
+		AddBox(DeckISM, FVector(MinX + SpanW * 0.5f, 0.5f * (MinY + MaxY), Zc),      FVector(SpanW, MaxY - MinY, DeckThickness));
+		AddBox(DeckISM, FVector(L + DeckIn + SpanE * 0.5f, 0.5f * (MinY + MaxY), Zc), FVector(SpanE, MaxY - MinY, DeckThickness));
+		AddBox(DeckISM, FVector(L * 0.5f, MinY + SpanS * 0.5f, Zc),                   FVector(L + 2.f * DeckIn, SpanS, DeckThickness));
+		AddBox(DeckISM, FVector(L * 0.5f, W + DeckIn + SpanN * 0.5f, Zc),             FVector(L + 2.f * DeckIn, SpanN, DeckThickness));
+	}
+	else
+	{
+		const float DeckOut = T + DeckWidth;
+		const float DeckSpan = DeckOut - DeckIn;
+		AddBox(DeckISM, FVector(-DeckIn - DeckSpan * 0.5f, W * 0.5f, Zc),     FVector(DeckSpan, W + 2.f * DeckOut, DeckThickness));
+		AddBox(DeckISM, FVector(L + DeckIn + DeckSpan * 0.5f, W * 0.5f, Zc),  FVector(DeckSpan, W + 2.f * DeckOut, DeckThickness));
+		AddBox(DeckISM, FVector(L * 0.5f, -DeckIn - DeckSpan * 0.5f, Zc),     FVector(L + 2.f * DeckIn, DeckSpan, DeckThickness));
+		AddBox(DeckISM, FVector(L * 0.5f, W + DeckIn + DeckSpan * 0.5f, Zc),  FVector(L + 2.f * DeckIn, DeckSpan, DeckThickness));
+	}
 }
 
 void AOlympicPoolActor::BuildLaneMarkings(UMaterialInterface* Dark)
@@ -373,7 +430,7 @@ void AOlympicPoolActor::BuildLaneRopes(UMaterialInterface* Plastic, UMaterialInt
 
 	for (int32 K = 1; K <= Ropes; ++K)
 	{
-		const float Y = K * LaneW;
+		const float Y = LaneSideMargin + K * LaneW;
 		// World Aquatics FR 2.6 colours: green next to the outer lanes, blue, yellow across the centre.
 		UInstancedStaticMeshComponent* LaneColour = Blue;
 		const int32 FromEdge = FMath::Min(K, Ropes + 1 - K);   // 1 = outermost rope
@@ -496,7 +553,8 @@ void AOlympicPoolActor::BuildLadders(UMaterialInterface* Metal)
 	UInstancedStaticMeshComponent* Rungs = MakeISM(TEXT("LadderRungs"), CylinderMesh, Metal, true);
 
 	const float RailD = 4.2f, RungD = 3.2f, HalfSpan = 24.f;
-	for (float X : { 1000.f, L - 1000.f })
+	const float LadderX = (L < 3500.f) ? 350.f : 1000.f;
+	for (float X : { LadderX, L - LadderX })
 	{
 		for (int32 Side = 0; Side < 2; ++Side)
 		{

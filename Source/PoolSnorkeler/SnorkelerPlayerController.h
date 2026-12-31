@@ -117,6 +117,7 @@ enum ESnorkelerMenuAction : int32
 	SnorkelerMenuAction_Signal = 360,
 	/** GAME SETTINGS: toggles the court size between STANDARD (25x15 m) and CLUB (21x12 m). */
 	SnorkelerMenuAction_Court = 361,
+	SnorkelerMenuAction_Pool = 362,
 	/** Home menu: the PRIVACY POLICY / TERMS OF USE chips open the app's web page in the system browser. */
 	SnorkelerMenuAction_OpenPrivacy = 370,
 	SnorkelerMenuAction_OpenTerms = 371,
@@ -641,6 +642,10 @@ public:
 	    substitution -> mid-game change -> STANDARD -> start, checking positions/collision/triggers, stills,
 	    and draw calls / frame time. Pass "stills" / "es31" / "quit". */
 	UFUNCTION(Exec) void CourtSizeSmokeTest(const FString& Options = TEXT(""));
+	/** Console: `Pool 50m|25m` (forwards to ASnorkelerGameMode::Pool). */
+	UFUNCTION(Exec) void Pool(const FString& SizeName);
+	/** End-to-end 25 m pool smoke test & still capture. */
+	UFUNCTION(Exec) void PoolSizeSmokeTest(const FString& Options = TEXT(""));
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	/** Dev builds only (a no-op in Shipping): walks the COACH flow through the real menu and touch handlers -
 	    PLAYBOOK, a play, the coach row, the pause menu, END GAME - logging "[CoachSmoke]" lines and saving a

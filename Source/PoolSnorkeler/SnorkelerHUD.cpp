@@ -743,10 +743,12 @@ void ASnorkelerHUD::DrawCameraRigHud(const FSnorkelerRigStatus& Status, const FS
 	// --- readouts along the top: BELT (metres from the west wall, the sport's way of placing things),
 	// PAN and TILT (signed whole degrees), ZOOM. Four equal slots; a translated label that does not fit
 	// beside its value is ellipsised rather than pushed into the next slot.
+	const ASnorkelerGameMode* RigGM = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+	const float PoolMinX = RigGM ? static_cast<float>(RigGM->GetPoolBounds().Min.X) : 0.f;
 	struct FRigReadout { const TCHAR* Label; FString Value; };
 	const FRigReadout Readouts[] =
 	{
-		{ SnkText(ESnorkelerText::HudRigBelt), FString::Printf(TEXT("%.1f m"), Status.BeltX / 100.f) },
+		{ SnkText(ESnorkelerText::HudRigBelt), FString::Printf(TEXT("%.1f m"), (Status.BeltX - PoolMinX) / 100.f) },
 		{ SnkText(ESnorkelerText::HudRigPan),  FString::Printf(TEXT("%+d\u00B0"), FMath::RoundToInt(Status.PanDegrees)) },
 		{ SnkText(ESnorkelerText::HudRigTilt), FString::Printf(TEXT("%+d\u00B0"), FMath::RoundToInt(Status.TiltDegrees)) },
 		{ SnkText(ESnorkelerText::HudRigZoom), FString::Printf(TEXT("%.1fx"), Status.Zoom) },
@@ -775,7 +777,7 @@ void ASnorkelerHUD::DrawCameraRigHud(const FSnorkelerRigStatus& Status, const FS
 	const float PoolLength = FMath::Max(1.f, Status.PoolLengthX);
 	auto StripX = [&](float WorldX)
 	{
-		return BandRight - FMath::Clamp(WorldX / PoolLength, 0.f, 1.f) * BandW;
+		return BandRight - FMath::Clamp((WorldX - Status.PoolMinX) / PoolLength, 0.f, 1.f) * BandW;
 	};
 	DrawPlate(BandLeft, BandTop, BandW, BandH, BandH * 0.5f, SnorkelerHudFade(UiSecondaryTextColor, 0.35f));
 	const float CourtLeft = StripX(Status.CourtMaxX);

@@ -708,6 +708,7 @@ namespace UwhReplay
 			else if (key == "setup") { ReadStr(&v, out_header.setup); saw_header_field = true; }
 			else if (key == "venue") { ReadStr(&v, out_header.venue); }
 			else if (key == "court") { ReadStr(&v, out_header.court); }
+			else if (key == "pool") { ReadStr(&v, out_header.pool); }
 			else if (key == "teams" && v.type == JVal::Type::Object)
 			{
 				ReadStr(v.Find("white"), out_header.team_white);
@@ -732,6 +733,7 @@ namespace UwhReplay
 		}
 		if (out_header.venue.empty()) { out_header.venue = "outdoor"; }
 		if (out_header.court.empty()) { out_header.court = "standard"; }
+		if (out_header.pool.empty()) { out_header.pool = "50m"; }
 		if (out_header.mode.empty()) { out_header.mode = "live"; }
 		return true;
 	}
@@ -810,6 +812,10 @@ namespace UwhReplay
 		if (!ReadStr(root.Find("court"), out.header.court) || out.header.court.empty())
 		{
 			out.header.court = "standard";
+		}
+		if (!ReadStr(root.Find("pool"), out.header.pool) || out.header.pool.empty())
+		{
+			out.header.pool = "50m";
 		}
 		if (const JVal* teams = root.Find("teams"))
 		{
@@ -1299,6 +1305,8 @@ namespace UwhReplay
 		AppendJsonEscaped(out, data.header.venue.empty() ? std::string("outdoor") : data.header.venue);
 		out += ",\"court\":";
 		AppendJsonEscaped(out, data.header.court.empty() ? std::string("standard") : data.header.court);
+		out += ",\"pool\":";
+		AppendJsonEscaped(out, data.header.pool.empty() ? std::string("50m") : data.header.pool);
 		out += ",\"teams\":{\"white\":";
 		AppendJsonEscaped(out, data.header.team_white);
 		out += ",\"black\":";

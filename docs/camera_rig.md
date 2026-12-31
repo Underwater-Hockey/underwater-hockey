@@ -112,3 +112,7 @@ gives the swimmer back.
 Pure maths (`StepBeltVelocity`, `StepBeltPosition`, `ZoomToFieldOfView`, `SolveAim`, `AimDirectionFor`,
 `AutoBeltAxis`, `AutoTargetPoint`, `AutoZoomFor`) is pinned by `SnorkelerCameraRigTests.cpp`:
 `UnrealEditor-Cmd <uproject> -ExecCmds="Automation RunTests PoolSnorkeler.CameraRig; Quit" -unattended -nullrhi -nosound`.
+
+### 25 m pool
+
+In the 25 m pool (`X 1250..3750`, `Y 590..2190`), the camera rig rail and belt limits read the active pool geometry (`1400..3600` X, `Y = 680`), and the HUD `BELT` readout reports metres from the active pool's west wall (`0.0..25.0 m`, centre `12.5 m`).

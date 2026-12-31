@@ -109,6 +109,8 @@ public:
 
 	/** The live table officials (0..2). */
 	UFUNCTION(BlueprintPure, Category = "UWH|Table") TArray<ASnorkelerCharacter*> GetOfficials() const;
+	/** Move the table and its standing officials to a new pool-edge DeckSpot at runtime. */
+	void RepositionForPool(const FVector& NewDeckSpot);
 
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "UWH|Table") TObjectPtr<USceneComponent> TableRoot;

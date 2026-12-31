@@ -140,7 +140,7 @@ int main()
 		CHECK(c.arena.ContainsXY(c.east_goal_box.max.x, c.east_goal_box.max.y));
 	}
 
-	// 3. ParseCourtSize
+	// 3. ParseCourtSize & ParsePoolSize
 	{
 		ECourtSize sz = ECourtSize::Club;
 		CHECK(ParseCourtSize("", sz) && sz == ECourtSize::Standard);
@@ -152,6 +152,71 @@ int main()
 		CHECK(ParseCourtSize("21x12", sz) && sz == ECourtSize::Club);
 		CHECK(!ParseCourtSize("olympic", sz));
 		CHECK(!ParseCourtSize("10x10", sz));
+
+		EPoolSize ps = EPoolSize::Pool25m;
+		CHECK(ParsePoolSize("", ps) && ps == EPoolSize::Pool50m);
+		CHECK(ParsePoolSize("50m", ps) && ps == EPoolSize::Pool50m);
+		CHECK(ParsePoolSize("50", ps) && ps == EPoolSize::Pool50m);
+		CHECK(ParsePoolSize("olympic", ps) && ps == EPoolSize::Pool50m);
+		CHECK(ParsePoolSize("25m", ps) && ps == EPoolSize::Pool25m);
+		CHECK(ParsePoolSize(" 25 ", ps) && ps == EPoolSize::Pool25m);
+		CHECK(ParsePoolSize("short", ps) && ps == EPoolSize::Pool25m);
+		CHECK(!ParsePoolSize("33m", ps));
+		CHECK(EffectiveCourtSize(EPoolSize::Pool25m, ECourtSize::Standard) == ECourtSize::Club);
+		CHECK(EffectiveCourtSize(EPoolSize::Pool25m, ECourtSize::Club) == ECourtSize::Club);
+		CHECK(EffectiveCourtSize(EPoolSize::Pool50m, ECourtSize::Standard) == ECourtSize::Standard);
+	}
+
+	// 4. 25 m club pool (25 x 16 m, 6 lanes x 2.5 m + 0.5 m side margins, club court only).
+	{
+		const CourtGeometry p25 = MakeCourtGeometry(ECourtSize::Standard, EPoolSize::Pool25m);
+		CHECK(p25.pool_size == EPoolSize::Pool25m);
+		CHECK(std::strcmp(p25.pool_id, "25m") == 0);
+		CHECK(p25.size == ECourtSize::Club); // Standard coerced to Club in 25 m pool
+		CHECK(std::strcmp(p25.id, "club") == 0);
+
+		CHECK_NEAR(p25.pool.min.x, 1250.0, 1e-9);
+		CHECK_NEAR(p25.pool.max.x, 3750.0, 1e-9);
+		CHECK_NEAR(p25.pool.min.y, 590.0, 1e-9);
+		CHECK_NEAR(p25.pool.max.y, 2190.0, 1e-9);
+		CHECK_NEAR(p25.PoolLength(), 2500.0, 1e-9);
+		CHECK_NEAR(p25.PoolWidth(), 1600.0, 1e-9);
+		CHECK(p25.lane_count == 6);
+		CHECK_NEAR(p25.lane_width, 250.0, 1e-9);
+		CHECK_NEAR(p25.lane_side_margin, 50.0, 1e-9);
+		CHECK_NEAR(p25.LaneCentreY(0), 765.0, 1e-9);
+		CHECK_NEAR(p25.LaneCentreY(5), 2015.0, 1e-9);
+		CHECK_NEAR(p25.lane_side_margin * 2.0 + p25.lane_count * p25.lane_width, p25.PoolWidth(), 1e-9);
+
+		// Club court & arena unchanged, with room behind kerbs (outer X 1406 / 3594, south Y 642)
+		CHECK_NEAR(p25.court.min.x, 1450.0, 1e-9);
+		CHECK_NEAR(p25.court.max.x, 3550.0, 1e-9);
+		CHECK_NEAR(p25.court.min.y, 650.0, 1e-9);
+		CHECK_NEAR(p25.court.max.y, 1850.0, 1e-9);
+		CHECK(p25.arena.min.x - 8.0 > p25.pool.min.x + 100.0);
+		CHECK(p25.pool.max.x - (p25.arena.max.x + 8.0) > 100.0);
+		CHECK(p25.arena.min.y - 8.0 > p25.pool.min.y + 40.0);
+
+		// Sub boxes stay completely in the water (Y 1860..2160 inside Y 590..2190)
+		CHECK(p25.pool.ContainsXY(p25.white_sub_box.min.x, p25.white_sub_box.max.y));
+		CHECK(p25.pool.ContainsXY(p25.black_sub_box.max.x, p25.black_sub_box.max.y));
+		CHECK_NEAR(p25.white_sub_box.max.y, 2160.0, 1e-9);
+
+		// Human park spot inside 25 m pool, clear of court
+		CHECK(p25.pool.ContainsXY(p25.human_park_spot.x, p25.human_park_spot.y));
+		CHECK(!p25.arena.ContainsXY(p25.human_park_spot.x, p25.human_park_spot.y));
+
+		// Belt camera inside 25 m pool, covering both goals
+		CHECK(p25.belt_min_x > p25.pool.min.x && p25.belt_min_x < p25.west_goal_x);
+		CHECK(p25.belt_max_x < p25.pool.max.x && p25.belt_max_x > p25.east_goal_x);
+		CHECK_NEAR(p25.belt_y, 616.0, 1e-6);
+		CHECK(p25.belt_y - 16.0 > p25.pool.min.y);
+		CHECK(p25.belt_y + 16.0 < p25.court.min.y - 8.0);
+
+		// Deck fixtures sit south of the 25 m south wall (Y = 590)
+		CHECK_NEAR(p25.ref_table_spot.y, 320.0, 1e-9);
+		CHECK_NEAR(p25.signal_station_spot.y, 590.0, 1e-9);
+		CHECK(p25.reserved_deck_box.max.y < p25.pool.min.y);
 	}
 
 	std::printf("court_geometry_cpp: %d checks, %d failures\n", g_checks, g_fails);

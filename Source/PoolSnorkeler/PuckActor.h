@@ -273,7 +273,9 @@ protected:
 	/** Clamp XY into the basin; returns true if a wall clipped the move. */
 	bool ClampToWater(FVector& InOutLocation) const;
 	/** Cache the water box off the carrier, or (only if nothing is cached yet) off any swimmer. */
+public:
 	void RefreshWaterBounds();
+protected:
 	/** Plain kinematic move - no sweep, no teleport flag - so overlaps still update for the goals. */
 	void MoveKinematic(const FVector& NewLocation);
 

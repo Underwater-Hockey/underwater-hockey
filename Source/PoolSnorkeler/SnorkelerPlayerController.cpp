@@ -4,6 +4,8 @@
 #include "SnorkelerCharacter.h"
 #include "UwhRefDeskGameMode.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerSubBox.h"
+#include "OlympicPoolActor.h"
 #include "SnorkelerAIController.h"
 #include "SnorkelerLocalization.h"
 #include "SnorkelerPlayerProfile.h"
@@ -1420,6 +1422,11 @@ void ASnorkelerPlayerController::SetCoachCamera(ECoachCameraMode Mode)
 	// ---- Off: give the swimmer back ----------------------------------------
 	if (Mode == ECoachCameraMode::Off)
 	{
+		if (!CoachCamera || GetPawn() != CoachCamera)
+		{
+			if (CoachCamera) { CoachCamera->SetMode(ECoachCameraMode::Off); }
+			return;
+		}
 		if (CoachCamera)
 		{
 			// Puts the water plane back and drops the eye view target before we stop looking.
@@ -3867,6 +3874,17 @@ void ASnorkelerPlayerController::CoachSmokeTest(const FString& Options)
 #endif
 }
 
+void ASnorkelerPlayerController::Pool(const FString& SizeName)
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+		{
+			GM->Pool(SizeName);
+		}
+	}
+}
+
 void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 {
 	const bool bQuit = Options.Contains(TEXT("quit"), ESearchCase::IgnoreCase);
@@ -3962,7 +3980,7 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 		// Step 0: Start clean on Standard, open GAME SETTINGS through real menu, press COURT -> CLUB.
 		if (S->Step == 0)
 		{
-			GM->SetCourtSize(EUwhCourtSize::Standard, /*bSaveChoice=*/false, /*bForceImmediate=*/true);
+			GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool50m, EUwhCourtSize::Standard);
 			PC->OpenMenu();
 			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
 			S->Check(PC->GetMenuState().Page == ESnorkelerMenuPage::Settings, TEXT("opened GAME SETTINGS page"));
@@ -4379,6 +4397,851 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 		}
 		return false;
 	}), 0.f);
+}
+
+
+void ASnorkelerPlayerController::PoolSizeSmokeTest(const FString& Options)
+{
+#if UE_BUILD_SHIPPING
+	(void)Options;
+#else
+	const bool bQuit = Options.Contains(TEXT("quit"), ESearchCase::IgnoreCase);
+	const bool bStills = Options.Contains(TEXT("stills"), ESearchCase::IgnoreCase);
+	if (Options.Contains(TEXT("perfbench"), ESearchCase::IgnoreCase))
+	{
+		struct FPerfBenchState
+		{
+			TWeakObjectPtr<ASnorkelerPlayerController> PC;
+			bool bQuit = false;
+			int32 Phase = 0; // 0..3: 3v3 swimmer view (50,25,50,25); 4..7: same deck view (50,25,50,25)
+			int32 WaitFrames = 120;
+			int32 Samples = 0;
+			double SumMs = 0.0;
+			int64 SumDC = 0;
+			bool bConfigured = false;
+		};
+		TSharedRef<FPerfBenchState> B = MakeShared<FPerfBenchState>();
+		B->PC = this;
+		B->bQuit = bQuit;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([B](float DeltaTime) -> bool
+		{
+			ASnorkelerPlayerController* PC = B->PC.Get();
+			UWorld* World = PC ? PC->GetWorld() : nullptr;
+			ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+			if (!PC || !World || !GM) { if (B->bQuit) { FPlatformMisc::RequestExit(false); } return false; }
+			if (B->Phase >= 8) { if (B->bQuit) { FPlatformMisc::RequestExit(false); } return false; }
+			if (!B->bConfigured)
+			{
+				const bool b25 = (B->Phase % 2 == 1);
+				const bool bDeckView = (B->Phase >= 4);
+				PC->CloseMenu();
+				PC->SetCoachCamera(ECoachCameraMode::Off);
+				GM->ApplyPoolAndCourtSize(b25 ? EUwhPoolSize::Pool25m : EUwhPoolSize::Pool50m,
+					b25 ? EUwhCourtSize::Club : EUwhCourtSize::Standard);
+				GM->StartSetup(bDeckView ? EUwhGameSetup::FreeSwim : EUwhGameSetup::ThreeVThree);
+				if (bDeckView)
+				{
+					PC->SetCoachCamera(ECoachCameraMode::Free);
+					if (ACoachCameraPawn* Cam = Cast<ACoachCameraPawn>(PC->GetPawn()))
+					{
+						const FVector Loc(-480.0, -480.0, 360.0);
+						const FVector Look(2500.0, 1250.0, -20.0);
+						Cam->SetFreePose(Loc, (Look - Loc).Rotation());
+					}
+				}
+				else
+				{
+					GM->OnBuzzer();
+					if (ASnorkelerCharacter* H = Cast<ASnorkelerCharacter>(PC->GetPawn()))
+					{
+						H->SetFirstPerson(true);
+					}
+				}
+				int32 TotalPrims = 0, PoolPrims = 0, VenuePrims = 0;
+				for (TActorIterator<AActor> It(World); It; ++It)
+				{
+					TArray<UPrimitiveComponent*> Comps;
+					It->GetComponents<UPrimitiveComponent>(Comps);
+					for (UPrimitiveComponent* C : Comps)
+					{
+						if (C && C->IsVisible())
+						{
+							++TotalPrims;
+							if (It->IsA<AOlympicPoolActor>()) { ++PoolPrims; }
+							else if (It->IsA<ASnorkelerVenue>()) { ++VenuePrims; }
+						}
+					}
+				}
+				UE_LOG(LogSnorkeler, Log, TEXT("[PoolPerfBench] Phase %d (%s, %s): visible_prims=%d (pool=%d venue=%d)"),
+					B->Phase, bDeckView ? TEXT("deck") : TEXT("3v3_fpv"), b25 ? TEXT("25m") : TEXT("50m"),
+					TotalPrims, PoolPrims, VenuePrims);
+				B->bConfigured = true;
+				B->WaitFrames = 120;
+				B->Samples = 0;
+				B->SumMs = 0.0;
+				B->SumDC = 0;
+				return true;
+			}
+			if (B->WaitFrames > 0) { --B->WaitFrames; return true; }
+			B->SumMs += static_cast<double>(DeltaTime) * 1000.0;
+			B->SumDC += GNumDrawCallsRHI[0];
+			++B->Samples;
+			if (B->Samples >= 2000)
+			{
+				const bool b25 = (B->Phase % 2 == 1);
+				const bool bDeckView = (B->Phase >= 4);
+				UE_LOG(LogSnorkeler, Log, TEXT("[PoolPerfBench] RESULT Phase %d (%s, %s, 2000f after 120f pause): frame_ms=%.3f draw_calls=%.1f"),
+					B->Phase, bDeckView ? TEXT("deck") : TEXT("3v3_fpv"), b25 ? TEXT("25m") : TEXT("50m"),
+					B->SumMs / B->Samples, static_cast<double>(B->SumDC) / B->Samples);
+				++B->Phase;
+				B->bConfigured = false;
+			}
+			return true;
+		}), 0.f);
+		return;
+	}
+	const FString Prefix = Options.Contains(TEXT("es31"), ESearchCase::IgnoreCase) ? TEXT("es31_") : TEXT("pc_");
+
+	struct FPoolSmokeState
+	{
+		TWeakObjectPtr<ASnorkelerPlayerController> PC;
+		bool bQuit = false;
+		bool bStills = false;
+		FString Prefix;
+		int32 Step = 0;
+		int32 WaitFrames = 4;
+		int32 SubStep = 0;
+		int32 SubTicks = 0;
+		double SubElapsed = 0.0;
+		int32 PassCount = 0;
+		int32 FailCount = 0;
+		int32 ShotIdx = 0;
+		bool bShotPositioned = false;
+		TWeakObjectPtr<ASnorkelerCharacter> TestBot;
+		double P25FrameSumMs = 0.0;
+		int64  P25DrawSum = 0;
+		int32  P25Samples = 0;
+		double P50FrameSumMs = 0.0;
+		int64  P50DrawSum = 0;
+		int32  P50Samples = 0;
+
+		void Check(bool bCond, const TCHAR* Label)
+		{
+			if (bCond) { ++PassCount; UE_LOG(LogSnorkeler, Log, TEXT("[PoolSmoke] PASS: %s"), Label); }
+			else       { ++FailCount; UE_LOG(LogSnorkeler, Error, TEXT("[PoolSmoke] FAIL: %s"), Label); }
+		}
+
+		void Shot(const FString& Name) const
+		{
+			if (!bStills) { return; }
+			const FString Path = FPaths::ProjectSavedDir() / TEXT("Screenshots/WindowsEditor/Pool25m") / (Prefix + Name + TEXT(".png"));
+			IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+			FScreenshotRequest::RequestScreenshot(Path, /*bShowUI=*/true, /*bAddUniqueSuffix=*/false);
+		}
+	};
+
+	TSharedRef<FPoolSmokeState> S = MakeShared<FPoolSmokeState>();
+	S->PC = this;
+	S->bQuit = bQuit;
+	S->bStills = bStills;
+	S->Prefix = Prefix;
+
+	auto FindPuck = [](UWorld* World) -> APuckActor*
+	{
+		for (TActorIterator<APuckActor> It(World); It; ++It) { return *It; }
+		return nullptr;
+	};
+	auto FindPool = [](UWorld* World) -> AOlympicPoolActor*
+	{
+		for (TActorIterator<AOlympicPoolActor> It(World); It; ++It) { return *It; }
+		return nullptr;
+	};
+	auto PoseCoachCam = [](ASnorkelerPlayerController* PC, const FVector& Loc, const FRotator& Rot)
+	{
+		PC->SetCoachCamera(ECoachCameraMode::Free);
+		if (ACoachCameraPawn* Cam = Cast<ACoachCameraPawn>(PC->GetPawn()))
+		{
+			Cam->SetFreePose(Loc, Rot);
+		}
+	};
+	auto DumpFreeSwimActors = [](UWorld* World, const TCHAR* Tag)
+	{
+		int32 Count = 0;
+		for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+		{
+			const ASnorkelerCharacter* C = *It;
+			if (!IsValid(C)) { continue; }
+			++Count;
+			const FVector L = C->GetActorLocation();
+			UE_LOG(LogSnorkeler, Log,
+				TEXT("[PoolSmoke] %s Actor#%d: %s loc=(%.1f,%.1f,%.1f) hidden=%d ai=%d ref=%d spec=%d sub=%d"),
+				Tag, Count, *C->GetName(), L.X, L.Y, L.Z,
+				C->IsHidden() ? 1 : 0, C->bAiPawn ? 1 : 0, C->bReferee ? 1 : 0,
+				C->bSpectator ? 1 : 0, static_cast<int32>(C->SubStatus));
+		}
+		UE_LOG(LogSnorkeler, Log, TEXT("[PoolSmoke] %s TotalASnorkelerCharacter=%d"), Tag, Count);
+	};
+	auto CheckRestartLineupY = [S](UWorld* World, ASnorkelerGameMode* GM, ASnorkelerPlayerController* PC, const TCHAR* Tag)
+	{
+		ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn());
+		const bool bHumanAt1375 = Human && FMath::Abs(Human->GetActorLocation().Y - 1375.0) <= 2.0;
+		double MinBotGap = 9999.0;
+		for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+		{
+			const ASnorkelerCharacter* C = *It;
+			if (!IsValid(C) || C == Human || C->bReferee || C->bSpectator || !C->IsActivePlayer()) { continue; }
+			if (C->GetTeam() == GM->PlayerTeam)
+			{
+				MinBotGap = FMath::Min(MinBotGap, FMath::Abs(C->GetActorLocation().Y - 1375.0));
+			}
+		}
+		S->Check(bHumanAt1375, *FString::Printf(TEXT("%s: human starts at Y=1375 (actual=%.1f)"), Tag, Human ? Human->GetActorLocation().Y : -1.0));
+		S->Check(MinBotGap >= 179.0, *FString::Printf(TEXT("%s: teammate bots keep >=180 cm gap from human (min=%.1f)"), Tag, MinBotGap));
+	};
+
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([S, FindPuck, FindPool, PoseCoachCam, DumpFreeSwimActors, CheckRestartLineupY](float DeltaTime) -> bool
+	{
+		ASnorkelerPlayerController* PC = S->PC.Get();
+		UWorld* World = PC ? PC->GetWorld() : nullptr;
+		ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		if (!PC || !World || !GM)
+		{
+			if (S->bQuit) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}
+		if (S->WaitFrames > 0) { --S->WaitFrames; return true; }
+
+		// Step 0: Open real GAME SETTINGS, check POOL & COURT rows, select 25 M, verify COURT locked to Club.
+		if (S->Step == 0)
+		{
+			GM->SetCourtSize(EUwhCourtSize::Standard, /*bSaveChoice=*/true, /*bForceImmediate=*/true);
+			GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool50m, EUwhCourtSize::Standard);
+			PC->OpenMenu();
+			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
+			S->Check(PC->GetMenuState().Page == ESnorkelerMenuPage::Settings, TEXT("opened GAME SETTINGS page"));
+
+			bool bFoundPool = false;
+			for (const FSnorkelerMenuItem& Item : PC->GetMenuState().Items)
+			{
+				if (Item.Action == SnorkelerMenuAction_Pool)
+				{
+					bFoundPool = true;
+					S->Check(Item.HalfSize.Y * 2.0 >= 43.0, TEXT("POOL row touch target >= 44 pt"));
+					break;
+				}
+			}
+			S->Check(bFoundPool, TEXT("POOL item present on GAME SETTINGS"));
+
+			PC->ChooseMenuItem(SnorkelerMenuAction_Pool);
+			S->Check(GM->GetPendingPoolSize() == EUwhPoolSize::Pool25m, TEXT("POOL menu press selected 25 M"));
+			S->Check(GM->GetPendingCourtSize() == EUwhCourtSize::Club, TEXT("25 M pool locked COURT to CLUB"));
+
+			PC->ChooseMenuItem(SnorkelerMenuAction_Court);
+			S->Check(GM->GetPendingCourtSize() == EUwhCourtSize::Club, TEXT("COURT press in 25 M pool cannot select Standard"));
+
+			// Console "Court standard" in 25 m pool must refuse AND preserve saved Standard preference.
+			GM->Court(TEXT("standard"));
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Club, TEXT("console Court standard refused in 25 M pool"));
+			S->Check(ASnorkelerGameMode::LoadSavedCourtSize() == EUwhCourtSize::Standard, TEXT("saved Standard court preference untouched in 25 M pool"));
+
+			S->Shot(TEXT("settings_25m"));
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 1: Verify DefaultWallY = 1375 & bot gap in 1v1, 6v6, and 3v3 in the 25 m pool.
+		if (S->Step == 1)
+		{
+			PC->CloseMenu();
+			GM->StartSetup(EUwhGameSetup::OneVOne);
+			CheckRestartLineupY(World, GM, PC, TEXT("25m 1v1"));
+			GM->StartSetup(EUwhGameSetup::SixVSix);
+			CheckRestartLineupY(World, GM, PC, TEXT("25m 6v6"));
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			CheckRestartLineupY(World, GM, PC, TEXT("25m 3v3"));
+			GM->OnBuzzer();
+			S->WaitFrames = 8;
+			++S->Step;
+			return true;
+		}
+
+		// Step 2: Verify WaterBounds, 6 lanes, floor & walls collision, sub boxes, puck wall clamp.
+		if (S->Step == 2)
+		{
+			AOlympicPoolActor* Pool = FindPool(World);
+			const UwhCourt::Box3& PG = GM->GetCourtGeometry().pool;
+			const UwhCourt::CourtGeometry& CG = GM->GetCourtGeometry();
+			S->Check(GM->GetPoolSize() == EUwhPoolSize::Pool25m, TEXT("active pool is 25 M after Start3v3"));
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Club, TEXT("active court is Club in 25 M pool"));
+			S->Check(Pool != nullptr, TEXT("OlympicPoolActor present"));
+			if (Pool)
+			{
+				const FBox WB = Pool->GetWaterBounds();
+				S->Check(FMath::IsNearlyEqual(WB.Min.X, 1250.0, 2.0) && FMath::IsNearlyEqual(WB.Max.X, 3750.0, 2.0),
+					TEXT("25 M WaterBounds X == 1250..3750"));
+				S->Check(FMath::IsNearlyEqual(WB.Min.Y, 590.0, 2.0) && FMath::IsNearlyEqual(WB.Max.Y, 2190.0, 2.0),
+					TEXT("25 M WaterBounds Y == 590..2190"));
+				S->Check(FMath::IsNearlyEqual(WB.Min.Z, -300.0, 2.0) && FMath::IsNearlyEqual(WB.Max.Z, -10.0, 2.0),
+					TEXT("25 M WaterBounds Z == -300..-10"));
+				S->Check(Pool->LaneCount == 6 && FMath::IsNearlyEqual(Pool->LaneSideMargin, 50.f, 1.f),
+					TEXT("25 M pool has 6 lanes of 2.5 m + 0.5 m margins"));
+				const float PoolY0 = static_cast<float>(Pool->GetActorLocation().Y);
+				S->Check(FMath::IsNearlyEqual(PoolY0 + Pool->GetLaneCentreY(0), 765.f, 1.f) && FMath::IsNearlyEqual(PoolY0 + Pool->GetLaneCentreY(5), 2015.f, 1.f),
+					TEXT("25 M lane centres 0 & 5 match 765 & 2015"));
+			}
+
+			FCollisionQueryParams QParams(SCENE_QUERY_STAT(PoolSmokeWall), false);
+			FHitResult HitW, HitE, HitS, HitN, HitF;
+			const bool bW = World->LineTraceSingleByChannel(HitW, FVector(1350, 1250, -150), FVector(1150, 1250, -150), ECC_WorldStatic, QParams);
+			const bool bE = World->LineTraceSingleByChannel(HitE, FVector(3650, 1250, -150), FVector(3850, 1250, -150), ECC_WorldStatic, QParams);
+			const bool bS = World->LineTraceSingleByChannel(HitS, FVector(2500, 690, -150),  FVector(2500, 490, -150),  ECC_WorldStatic, QParams);
+			const bool bN = World->LineTraceSingleByChannel(HitN, FVector(2500, 2090, -150), FVector(2500, 2290, -150), ECC_WorldStatic, QParams);
+			const bool bF = World->LineTraceSingleByChannel(HitF, FVector(2500, 1250, -100), FVector(2500, 1250, -360), ECC_WorldStatic, QParams);
+			S->Check(bW && FMath::Abs(HitW.ImpactPoint.X - PG.min.x) < 15.0, TEXT("25 M West wall blocks at X=1250"));
+			S->Check(bE && FMath::Abs(HitE.ImpactPoint.X - PG.max.x) < 15.0, TEXT("25 M East wall blocks at X=3750"));
+			S->Check(bS && FMath::Abs(HitS.ImpactPoint.Y - PG.min.y) < 15.0, TEXT("25 M South wall blocks at Y=590"));
+			S->Check(bN && FMath::Abs(HitN.ImpactPoint.Y - PG.max.y) < 15.0, TEXT("25 M North wall blocks at Y=2190"));
+			S->Check(bF && FMath::Abs(HitF.ImpactPoint.Z - PG.min.z) < 15.0, TEXT("25 M floor blocks at Z=-300"));
+
+			S->Check(CG.white_sub_box.min.y >= PG.min.y && CG.white_sub_box.max.y <= PG.max.y,
+				TEXT("Club sub boxes lie inside 25 M pool water"));
+
+			if (APuckActor* Puck = FindPuck(World))
+			{
+				Puck->ResetTo(FVector(1270.0, 1250.0, -295.0));
+				S->Check(Puck->GetActorLocation().X >= PG.min.x, TEXT("puck stays inside 25 M pool walls"));
+			}
+
+			S->SubStep = 0;
+			S->SubTicks = 0;
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+
+		// Step 3: Real-input climb-out on ALL FOUR walls (West, East, South, North) via PhysSwim!
+		if (S->Step == 3)
+		{
+			ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn());
+			USnorkelerMovementComponent* Move = Human ? Cast<USnorkelerMovementComponent>(Human->GetCharacterMovement()) : nullptr;
+			const UwhCourt::Box3& PG = GM->GetCourtGeometry().pool;
+			struct FSideTest { const TCHAR* Name; FVector Pos; FVector Dir; };
+			const FSideTest Sides[4] = {
+				{ TEXT("real-input climb-out West wall lands on deck"),  FVector(PG.min.x + 48.0, 1250.0, -22.0), FVector(-1, 0, 0) },
+				{ TEXT("real-input climb-out East wall lands on deck"),  FVector(PG.max.x - 48.0, 1250.0, -22.0), FVector( 1, 0, 0) },
+				{ TEXT("real-input climb-out South wall lands on deck"), FVector(2500.0, PG.min.y + 48.0, -22.0), FVector( 0,-1, 0) },
+				{ TEXT("real-input climb-out North wall lands on deck"), FVector(2500.0, PG.max.y - 48.0, -22.0), FVector( 0, 1, 0) },
+			};
+			if (!Human || !Move)
+			{
+				S->Check(false, TEXT("human pawn present for 4-side climb-out"));
+				++S->Step;
+				return true;
+			}
+			const FSideTest& T = Sides[S->SubStep];
+			if (S->SubTicks == 0)
+			{
+				Human->SetAutoPilot(false);
+				Move->ResetToSurfaceAt(T.Pos);
+				Human->SetActorRotation(T.Dir.Rotation());
+				PC->SetControlRotation(T.Dir.Rotation());
+			}
+			Human->AddMovementInput(T.Dir, 1.0f);
+			++S->SubTicks;
+			const bool bOnDeck = (Move->MovementMode == MOVE_Walking && Human->GetActorLocation().Z > 40.0);
+			if (bOnDeck || S->SubTicks >= 45)
+			{
+				S->Check(bOnDeck, T.Name);
+				Move->ResetToSurfaceAt(FVector(2500.0, 1375.0, -65.0));
+				++S->SubStep;
+				S->SubTicks = 0;
+				if (S->SubStep >= 4)
+				{
+					S->SubStep = 0;
+					S->WaitFrames = 3;
+					++S->Step;
+				}
+			}
+			return true;
+		}
+
+		// Step 4: Score a Club goal in 25 m pool & verify real restart (puck back at centre, all players at walls at buzzer).
+		if (S->Step == 4)
+		{
+			if (S->SubStep == 0)
+			{
+				if (APuckActor* Puck = FindPuck(World))
+				{
+					Puck->ResetTo(FVector(3567.25, 1250.0, -295.0));
+				}
+				S->SubStep = 1;
+				S->WaitFrames = 6;
+				return true;
+			}
+			if (S->SubStep == 1)
+			{
+				S->Check(GM->ScoreWhite >= 1, TEXT("Club East goal counts in 25 M pool"));
+				GM->ResetAfterGoal();
+				GM->OnBuzzer();
+				S->SubStep = 2;
+				S->WaitFrames = 4;
+				return true;
+			}
+			APuckActor* Puck = FindPuck(World);
+			const UwhCourt::CourtGeometry& CG = GM->GetCourtGeometry();
+			const bool bPuckCentre = Puck && FVector::Dist2D(Puck->GetActorLocation(), FVector(CG.centre_spot.x, CG.centre_spot.y, 0.0)) < 25.0;
+			S->Check(bPuckCentre, TEXT("post-goal restart puts puck back on centre spot"));
+
+			int32 ActivePlayers = 0;
+			int32 AtWall = 0;
+			for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+			{
+				const ASnorkelerCharacter* C = *It;
+				if (!IsValid(C) || C->bReferee || C->bSpectator || !C->IsActivePlayer()) { continue; }
+				++ActivePlayers;
+				const double TargetX = (C->GetTeam() == EUwhTeam::White) ? CG.white_restart_x : CG.black_restart_x;
+				if (FMath::Abs(C->GetActorLocation().X - TargetX) <= 120.0) { ++AtWall; }
+			}
+			S->Check(ActivePlayers >= 6 && AtWall == ActivePlayers,
+				*FString::Printf(TEXT("all %d active players at their restart walls at buzzer (at_wall=%d)"), ActivePlayers, AtWall));
+
+			S->SubStep = 0;
+			S->SubTicks = 0;
+			S->WaitFrames = 2;
+			++S->Step;
+			return true;
+		}
+
+		// Step 5: Real substitution in the sub box (human swims into box -> benched -> RequestSubReturn -> back in play).
+		if (S->Step == 5)
+		{
+			ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn());
+			USnorkelerMovementComponent* Move = Human ? Cast<USnorkelerMovementComponent>(Human->GetCharacterMovement()) : nullptr;
+			const FBox WSub = GM->GetSubBox(EUwhTeam::White);
+			if (!Human || !Move)
+			{
+				S->Check(false, TEXT("human present for sub-box test"));
+				++S->Step;
+				return true;
+			}
+			if (S->SubStep == 0)
+			{
+				Human->SetAutoPilot(false);
+				Move->ResetToSurfaceAt(FVector(WSub.GetCenter().X, WSub.GetCenter().Y, -65.0));
+				S->SubStep = 1;
+				S->SubTicks = 0;
+				return true;
+			}
+			if (S->SubStep == 1)
+			{
+				++S->SubTicks;
+				const bool bBenched = (GM->GetHumanBenchState() == EUwhBenchState::SubbedOff);
+				if (bBenched || S->SubTicks >= 90)
+				{
+					S->Check(bBenched, TEXT("human swimming into White sub box gets benched in 25 M pool"));
+					GM->RequestSubReturn(Human);
+					S->SubStep = 2;
+					S->SubTicks = 0;
+				}
+				return true;
+			}
+			++S->SubTicks;
+			const EUwhBenchState BState = GM->GetHumanBenchState();
+			if (BState == EUwhBenchState::FreeToRejoin)
+			{
+				Human->AddMovementInput(FVector(0, -1, 0), 1.0f);
+			}
+			const bool bReturned = (BState == EUwhBenchState::None);
+			if (bReturned || S->SubTicks >= 400)
+			{
+				S->Check(bReturned, TEXT("human calls sub return and swims back into play in 25 M pool"));
+				S->SubStep = 0;
+				S->SubTicks = 0;
+				++S->Step;
+			}
+			return true;
+		}
+
+		// Step 6: Real kerb-wall crossover return for BOTH human AND bot in (a) West end gap and (b) 60 cm South gap!
+		if (S->Step == 6)
+		{
+			ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn());
+			USnorkelerMovementComponent* HMove = Human ? Cast<USnorkelerMovementComponent>(Human->GetCharacterMovement()) : nullptr;
+			const UwhCourt::CourtGeometry& CG = GM->GetCourtGeometry();
+
+			if (S->SubTicks == 0)
+			{
+				S->TestBot = nullptr;
+				for (TActorIterator<ASnorkelerCharacter> It(World); It; ++It)
+				{
+					ASnorkelerCharacter* C = *It;
+					if (IsValid(C) && C != Human && C->bAiPawn && !C->bReferee && !C->bSpectator && C->IsActivePlayer() && C->GetTeam() == EUwhTeam::White)
+					{
+						S->TestBot = C;
+						break;
+					}
+				}
+				if (APuckActor* Puck = FindPuck(World))
+				{
+					Puck->ResetTo(FVector(CG.centre_spot.x, CG.centre_spot.y, -295.0));
+				}
+				if (S->SubStep == 0)
+				{
+					if (Human && HMove)
+					{
+						Human->SetAutoPilot(false);
+						Human->SetActorLocation(FVector(1328.0, 1340.0, -255.0), false, nullptr, ETeleportType::TeleportPhysics);
+						HMove->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+						HMove->Velocity = FVector::ZeroVector;
+					}
+					if (ASnorkelerCharacter* Bot = S->TestBot.Get())
+					{
+						Bot->SetActorLocation(FVector(1328.0, 1180.0, -255.0), false, nullptr, ETeleportType::TeleportPhysics);
+						if (USnorkelerMovementComponent* BM = Bot->GetSnorkelerMovement())
+						{
+							BM->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+							BM->Velocity = FVector::ZeroVector;
+						}
+					}
+				}
+				else
+				{
+					if (Human && HMove)
+					{
+						Human->SetAutoPilot(false);
+						Human->SetActorLocation(FVector(2400.0, 630.0, -215.0), false, nullptr, ETeleportType::TeleportPhysics);
+						HMove->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+						HMove->Velocity = FVector::ZeroVector;
+					}
+					if (ASnorkelerCharacter* Bot = S->TestBot.Get())
+					{
+						Bot->SetActorLocation(FVector(2600.0, 630.0, -215.0), false, nullptr, ETeleportType::TeleportPhysics);
+						if (USnorkelerMovementComponent* BM = Bot->GetSnorkelerMovement())
+						{
+							BM->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+							BM->Velocity = FVector::ZeroVector;
+						}
+					}
+				}
+			}
+
+			if (S->SubTicks == 0) { S->SubElapsed = 0.0; }
+			S->SubElapsed += static_cast<double>(DeltaTime);
+			if (Human && HMove)
+			{
+				const FVector SwimDir = (S->SubStep == 0) ? FVector(1, 0, 0) : FVector(0, 1, 0);
+				const bool bNeedLift = (Human->GetActorLocation().Z < CG.arena.min.z + 95.0);
+				HMove->SetAscendHeld(bNeedLift);
+				Human->AddMovementInput(SwimDir, 1.0f);
+			}
+			++S->SubTicks;
+
+			ASnorkelerCharacter* Bot = S->TestBot.Get();
+			const bool bHumanIn = Human && ((S->SubStep == 0) ? (Human->GetActorLocation().X > CG.arena.min.x + 10.0) : (Human->GetActorLocation().Y > CG.arena.min.y + 10.0));
+			const bool bBotIn = Bot && ((S->SubStep == 0) ? (Bot->GetActorLocation().X > CG.arena.min.x + 10.0) : (Bot->GetActorLocation().Y > CG.arena.min.y + 10.0));
+
+			if ((bHumanIn && bBotIn) || S->SubElapsed >= 4.0)
+			{
+				if (HMove) { HMove->SetAscendHeld(false); }
+				if (S->SubStep == 0)
+				{
+					S->Check(bHumanIn, TEXT("human swims back into court from West end kerb-wall gap"));
+					S->Check(bBotIn, TEXT("bot swims back into court from West end kerb-wall gap"));
+					S->SubStep = 1;
+					S->SubTicks = 0;
+				}
+				else
+				{
+					S->Check(bHumanIn, TEXT("human swims back into court from 60 cm South kerb-wall gap"));
+					S->Check(bBotIn, TEXT("bot swims back into court from 60 cm South kerb-wall gap"));
+					S->SubStep = 0;
+					S->SubTicks = 0;
+					++S->Step;
+				}
+			}
+			return true;
+		}
+
+		// Step 7: Coach camera, mid-game defer rule, CameraRig belt/brackets verification.
+		if (S->Step == 7)
+		{
+			PC->SetCoachCamera(ECoachCameraMode::Overhead);
+			S->Check(PC->GetPawn() != nullptr && PC->GetPawn()->IsA(ACoachCameraPawn::StaticClass()), TEXT("coach camera opens in 25 M pool"));
+
+			PC->OpenMenu();
+			PC->ChooseMenuItem(SnorkelerMenuAction_OpenSettings);
+			PC->ChooseMenuItem(SnorkelerMenuAction_Pool);
+			S->Check(GM->GetPoolSize() == EUwhPoolSize::Pool25m, TEXT("mid-game POOL change did NOT move walls during live match"));
+			S->Check(GM->GetPendingPoolSize() == EUwhPoolSize::Pool50m && GM->HasPendingPoolSizeChange(),
+				TEXT("mid-game POOL change queued 50 M for next game"));
+			PC->ChooseMenuItem(SnorkelerMenuAction_Pool);
+			PC->CloseMenu();
+			PC->SetCoachCamera(ECoachCameraMode::Off);
+
+			GM->StartSetup(EUwhGameSetup::CameraRig);
+			S->WaitFrames = 6;
+			++S->Step;
+			return true;
+		}
+
+		// Step 8: Verify CameraRig position (outside court, inside pool wall) + FreeSwim actor list.
+		if (S->Step == 8)
+		{
+			const UwhCourt::CourtGeometry& CG = GM->GetCourtGeometry();
+			ASnorkelerCameraRigPawn* Rig = nullptr;
+			for (TActorIterator<ASnorkelerCameraRigPawn> It(World); It; ++It) { Rig = *It; break; }
+			S->Check(Rig != nullptr, TEXT("CameraRig spawned in 25 M pool"));
+			if (Rig)
+			{
+				const FVector RL = Rig->GetActorLocation();
+				const bool bInGap = (RL.X >= CG.pool.min.x && RL.X <= CG.pool.max.x
+					&& RL.Y - 16.0 > CG.pool.min.y
+					&& RL.Y + 16.0 < CG.court.min.y - 8.0);
+				S->Check(bInGap, *FString::Printf(TEXT("belt camera sphere clears south wall & kerb (Y=%.1f)"), RL.Y));
+			}
+			GM->StartSetup(EUwhGameSetup::FreeSwim);
+			S->WaitFrames = 6;
+			++S->Step;
+			return true;
+		}
+
+		// Step 9: Verify FreeSwim spawn + log every ASnorkelerCharacter in the world (Item #5 diagnostic).
+		if (S->Step == 9)
+		{
+			ASnorkelerCharacter* Human = Cast<ASnorkelerCharacter>(PC->GetPawn());
+			const UwhCourt::Box3& PG = GM->GetCourtGeometry().pool;
+			S->Check(Human != nullptr && PG.ContainsXY(Human->GetActorLocation().X, Human->GetActorLocation().Y),
+				TEXT("Free Swim spawns inside 25 M pool"));
+			DumpFreeSwimActors(World, TEXT("AfterFreeSwim"));
+
+			S->ShotIdx = 0;
+			S->bShotPositioned = false;
+			S->WaitFrames = 3;
+			++S->Step;
+			return true;
+		}
+
+		// Step 10: Capture ALL 30 requested stills with ACoachCameraPawn::SetFreePose + HUD hidden + settled frames!
+		if (S->Step == 10)
+		{
+			if (!S->bStills)
+			{
+				PoseCoachCam(PC, FVector(2500.0, 1390.0, 2200.0), FRotator(-89.5f, -90.f, 0.f));
+				S->WaitFrames = 60;
+				++S->Step;
+				return true;
+			}
+
+			if (S->ShotIdx >= 30)
+			{
+				PC->ConsoleCommand(TEXT("snorkeler.HudHide 0"));
+				for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt) { VIt->SetVenue(EUwhVenue::Outdoor, false); break; }
+				PC->SetCoachCamera(ECoachCameraMode::Off);
+				GM->SetPoolSize(EUwhPoolSize::Pool25m, /*bSaveChoice=*/false, /*bForceImmediate=*/true);
+				GM->StartSetup(EUwhGameSetup::FreeSwim);
+				PoseCoachCam(PC, FVector(2500.0, 1390.0, 2200.0), FRotator(-89.5f, -90.f, 0.f));
+				S->WaitFrames = 60;
+				++S->Step;
+				return true;
+			}
+
+			auto ShotNameFor = [](int32 Idx) -> FString
+			{
+				static const TCHAR* VNames[3] = { TEXT("outdoor"), TEXT("indoor"), TEXT("beach") };
+				static const TCHAR* ViewNames[6] = {
+					TEXT("_deck_corner"), TEXT("_overhead"), TEXT("_underwater_endwall"),
+					TEXT("_fpv_wall"), TEXT("_table_signal"), TEXT("_belt_cam")
+				};
+				if (Idx < 18) { return FString(VNames[Idx / 6]) + ViewNames[Idx % 6]; }
+				if (Idx == 18) { return TEXT("closeup_table"); }
+				if (Idx == 19) { return TEXT("closeup_signal"); }
+				if (Idx == 20) { return TEXT("outer_sw"); }
+				if (Idx == 21) { return TEXT("outer_se"); }
+				if (Idx == 22) { return TEXT("outer_nw"); }
+				if (Idx == 23) { return TEXT("outer_ne"); }
+				return FString(TEXT("50m_outdoor")) + ViewNames[Idx - 24];
+			};
+
+			if (!S->bShotPositioned)
+			{
+				PC->ConsoleCommand(TEXT("snorkeler.HudHide 1"));
+				static const EUwhVenue Venues[3] = { EUwhVenue::Outdoor, EUwhVenue::Indoor, EUwhVenue::Beach };
+
+				if (S->ShotIdx < 18 && (S->ShotIdx % 6) == 0)
+				{
+					const int32 VIdx = S->ShotIdx / 6;
+					for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt) { VIt->SetVenue(Venues[VIdx], false); break; }
+					PC->SetCoachCamera(ECoachCameraMode::Off);
+					GM->StartSetup(EUwhGameSetup::FreeSwim);
+					DumpFreeSwimActors(World, *FString::Printf(TEXT("Venue%d_StartFreeSwim"), VIdx));
+				}
+				else if (S->ShotIdx == 18)
+				{
+					for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt) { VIt->SetVenue(EUwhVenue::Outdoor, false); break; }
+					PC->SetCoachCamera(ECoachCameraMode::Off);
+					GM->StartSetup(EUwhGameSetup::FreeSwim);
+				}
+				else if (S->ShotIdx == 24)
+				{
+					PC->SetCoachCamera(ECoachCameraMode::Off);
+					GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool50m, EUwhCourtSize::Standard);
+					GM->StartSetup(EUwhGameSetup::FreeSwim);
+				}
+
+				const UwhCourt::CourtGeometry& CG = GM->GetCourtGeometry();
+				const UwhCourt::Box3& PG = CG.pool;
+				const int32 View = (S->ShotIdx < 18) ? (S->ShotIdx % 6) : ((S->ShotIdx >= 24) ? (S->ShotIdx - 24) : -1);
+				const bool bIndoor = (S->ShotIdx >= 6 && S->ShotIdx < 12);
+
+				if (View == 0)
+				{
+					const FVector Loc(PG.min.x - 480.0, PG.min.y - 460.0, 340.0);
+					const FVector Look(PG.Center().x + 150.0, PG.Center().y + 100.0, -30.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (View == 1)
+				{
+					const double Z = bIndoor ? 1010.0 : ((S->ShotIdx >= 24) ? 3800.0 : 2500.0);
+					PoseCoachCam(PC, FVector(PG.Center().x, PG.Center().y, Z), FRotator(-89.5f, -90.f, 0.f));
+				}
+				else if (View == 2)
+				{
+					PoseCoachCam(PC, FVector(PG.min.x + 1150.0, PG.Center().y, -150.0), FRotator(-3.f, 180.f, 0.f));
+				}
+				else if (View == 3)
+				{
+					PC->SetCoachCamera(ECoachCameraMode::Off);
+					if (ASnorkelerCharacter* H = Cast<ASnorkelerCharacter>(PC->GetPawn()))
+					{
+						H->SetFirstPerson(true);
+						H->SetActorLocation(FVector(PG.min.x + 120.0, PG.Center().y, -170.0), false, nullptr, ETeleportType::TeleportPhysics);
+						H->SetActorRotation(FRotator(0.f, 0.f, 0.f));
+						if (USnorkelerMovementComponent* HM = H->GetSnorkelerMovement())
+						{
+							HM->SetMovementMode(MOVE_Custom, SnorkelerMove::CMOVE_Underwater);
+							HM->Velocity = FVector::ZeroVector;
+						}
+						PC->SetControlRotation(FRotator(-8.f, 0.f, 0.f));
+					}
+					DumpFreeSwimActors(World, *FString::Printf(TEXT("Shot%d_FpvWall"), S->ShotIdx));
+				}
+				else if (View == 4)
+				{
+					const FVector Loc(CG.ref_table_spot.x + 760.0, PG.min.y + 380.0, 250.0);
+					const FVector Look(CG.ref_table_spot.x + 180.0, CG.ref_table_spot.y + 80.0, 95.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (View == 5)
+				{
+					PC->SetCoachCamera(ECoachCameraMode::Off);
+					GM->StartSetup(EUwhGameSetup::CameraRig);
+					GM->OnBuzzer();
+				}
+				else if (S->ShotIdx == 18)
+				{
+					const FVector Loc(CG.ref_table_spot.x + 240.0, CG.ref_table_spot.y + 340.0, 170.0);
+					const FVector Look(CG.ref_table_spot.x, CG.ref_table_spot.y, 95.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (S->ShotIdx == 19)
+				{
+					const FVector Loc(GM->SignalStationX + 260.0, PG.min.y + 290.0, 165.0);
+					const FVector Look(GM->SignalStationX, PG.min.y - 40.0, 45.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (S->ShotIdx == 20)
+				{
+					const FVector Loc(CG.deck_outer.min.x + 180.0, CG.deck_outer.min.y + 180.0, 320.0);
+					const FVector Look(PG.min.x, PG.min.y, 0.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (S->ShotIdx == 21)
+				{
+					const FVector Loc(CG.deck_outer.max.x - 180.0, CG.deck_outer.min.y + 180.0, 320.0);
+					const FVector Look(PG.max.x, PG.min.y, 0.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (S->ShotIdx == 22)
+				{
+					const FVector Loc(CG.deck_outer.min.x + 180.0, CG.deck_outer.max.y - 180.0, 320.0);
+					const FVector Look(PG.min.x, PG.max.y, 0.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+				else if (S->ShotIdx == 23)
+				{
+					const FVector Loc(CG.deck_outer.max.x - 180.0, CG.deck_outer.max.y - 180.0, 320.0);
+					const FVector Look(PG.max.x, PG.max.y, 0.0);
+					PoseCoachCam(PC, Loc, (Look - Loc).Rotation());
+				}
+
+				S->bShotPositioned = true;
+				S->WaitFrames = 12;
+				return true;
+			}
+
+			S->Shot(ShotNameFor(S->ShotIdx));
+			S->bShotPositioned = false;
+			++S->ShotIdx;
+			S->WaitFrames = 2;
+			return true;
+		}
+
+		// Step 11: Measure 25 m perf over 120 frames AFTER 60f pause, then restore 50 m & check 50 m lineups.
+		if (S->Step == 11)
+		{
+			S->P25FrameSumMs += static_cast<double>(DeltaTime) * 1000.0;
+			S->P25DrawSum += GNumDrawCallsRHI[0];
+			++S->P25Samples;
+			if (S->P25Samples < 120) { return true; }
+
+			PC->SetCoachCamera(ECoachCameraMode::Off);
+			GM->SetPoolSize(EUwhPoolSize::Pool50m, /*bSaveChoice=*/false, /*bForceImmediate=*/true);
+			S->Check(GM->GetPoolSize() == EUwhPoolSize::Pool50m, TEXT("switched back to 50 M pool"));
+			S->Check(GM->GetCourtSize() == EUwhCourtSize::Standard, TEXT("restored saved Standard court in 50 M pool"));
+			if (AOlympicPoolActor* Pool = FindPool(World))
+			{
+				const FBox WB = Pool->GetWaterBounds();
+				S->Check(FMath::IsNearlyEqual(WB.Min.X, 0.0, 2.0) && FMath::IsNearlyEqual(WB.Max.X, 5000.0, 2.0) && Pool->LaneCount == 10,
+					TEXT("50 M pool WaterBounds & 10 lanes fully restored"));
+			}
+			GM->StartSetup(EUwhGameSetup::OneVOne);
+			CheckRestartLineupY(World, GM, PC, TEXT("50m 1v1"));
+			GM->StartSetup(EUwhGameSetup::ThreeVThree);
+			CheckRestartLineupY(World, GM, PC, TEXT("50m 3v3"));
+			GM->StartSetup(EUwhGameSetup::SixVSix);
+			CheckRestartLineupY(World, GM, PC, TEXT("50m 6v6"));
+			GM->StartSetup(EUwhGameSetup::FreeSwim);
+
+			PoseCoachCam(PC, FVector(2500.0, 1390.0, 2200.0), FRotator(-89.5f, -90.f, 0.f));
+			S->WaitFrames = 60;
+			++S->Step;
+			return true;
+		}
+
+		// Step 12: Measure 50 m perf over 120 frames AFTER 60f pause & finish.
+		if (S->Step == 12)
+		{
+			S->P50FrameSumMs += static_cast<double>(DeltaTime) * 1000.0;
+			S->P50DrawSum += GNumDrawCallsRHI[0];
+			++S->P50Samples;
+			if (S->P50Samples < 120) { return true; }
+
+			PC->SetCoachCamera(ECoachCameraMode::Off);
+			const double P25Ms = S->P25Samples > 0 ? (S->P25FrameSumMs / S->P25Samples) : 0.0;
+			const double P25DC = S->P25Samples > 0 ? (static_cast<double>(S->P25DrawSum) / S->P25Samples) : 0.0;
+			const double P50Ms = S->P50Samples > 0 ? (S->P50FrameSumMs / S->P50Samples) : 0.0;
+			const double P50DC = S->P50Samples > 0 ? (static_cast<double>(S->P50DrawSum) / S->P50Samples) : 0.0;
+			UE_LOG(LogSnorkeler, Log, TEXT("[PoolSmoke] PERF (after 60f pause, 120f avg): pool50m(frame_ms=%.2f draw_calls=%.1f) pool25m(frame_ms=%.2f draw_calls=%.1f)"),
+				P50Ms, P50DC, P25Ms, P25DC);
+			UE_LOG(LogSnorkeler, Log, TEXT("[PoolSmoke] SUMMARY: pass=%d fail=%d"), S->PassCount, S->FailCount);
+
+			if (S->bQuit) { FPlatformMisc::RequestExit(false); }
+			return false;
+		}
+		return false;
+	}), 0.f);
+#endif
 }
 
 void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
@@ -6347,12 +7210,33 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	}
 	CursorY += FormationH + Gap;
 
-	// --- COURT (25x15 m standard / 21x12 m club) and SIGNAL (buzzer / pipe) side by side on the 44 pt row.
-	const float PairW = (AreaWidth - Gap) * 0.5f;
+	// --- POOL (50 m / 25 m), COURT (25x15 m standard / 21x12 m club) and SIGNAL (buzzer / pipe) on the 44 pt row.
+	const float TriW = (AreaWidth - 2.f * Gap) / 3.f;
 	const ASnorkelerGameMode* GMForCourt = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
-	const EUwhCourtSize CourtChosen = GMForCourt ? GMForCourt->GetPendingCourtSize() : ASnorkelerGameMode::LoadSavedCourtSize();
+	const EUwhPoolSize PoolChosen = GMForCourt ? GMForCourt->GetPendingPoolSize() : ASnorkelerGameMode::LoadSavedPoolSize();
+	const bool bPoolPendingNextGame = GMForCourt && GMForCourt->HasPendingPoolSizeChange();
+	const FString BasePoolLabel = SnkText(PoolChosen == EUwhPoolSize::Pool25m ? ESnorkelerText::Pool25m : ESnorkelerText::Pool50m);
+
+	FSnorkelerMenuItem PoolRow;
+	PoolRow.Style = ESnorkelerMenuItemStyle::Row;
+	PoolRow.Label = SnkText(ESnorkelerText::SettingsPool);
+	PoolRow.Detail = bPoolPendingNextGame
+		? USnorkelerLocalization::Format(ESnorkelerText::CourtNextGame, { BasePoolLabel })
+		: BasePoolLabel;
+	PoolRow.Action = SnorkelerMenuAction_Pool;
+	PoolRow.bCurrent = (PoolChosen == EUwhPoolSize::Pool25m);
+	PoolRow.HalfSize = FVector2D(TriW * 0.5f, SignalH * 0.5f);
+	PoolRow.Centre = FVector2D(AreaLeft + TriW * 0.5f, CursorY + SignalH * 0.5f);
+	MenuState.Items.Add(PoolRow);
+
+	const bool bPool25mLocked = (PoolChosen == EUwhPoolSize::Pool25m);
+	const EUwhCourtSize CourtChosen = bPool25mLocked
+		? EUwhCourtSize::Club
+		: (GMForCourt ? GMForCourt->GetPendingCourtSize() : ASnorkelerGameMode::LoadSavedCourtSize());
 	const bool bCourtPendingNextGame = GMForCourt && GMForCourt->HasPendingCourtSizeChange();
-	const FString BaseCourtLabel = SnkText(CourtChosen == EUwhCourtSize::Club ? ESnorkelerText::CourtClub : ESnorkelerText::CourtStandard);
+	const FString BaseCourtLabel = bPool25mLocked
+		? SnkText(ESnorkelerText::Pool25mClubOnly)
+		: SnkText(CourtChosen == EUwhCourtSize::Club ? ESnorkelerText::CourtClub : ESnorkelerText::CourtStandard);
 
 	FSnorkelerMenuItem CourtRow;
 	CourtRow.Style = ESnorkelerMenuItemStyle::Row;
@@ -6361,9 +7245,9 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 		? USnorkelerLocalization::Format(ESnorkelerText::CourtNextGame, { BaseCourtLabel })
 		: BaseCourtLabel;
 	CourtRow.Action = SnorkelerMenuAction_Court;
-	CourtRow.bCurrent = (CourtChosen == EUwhCourtSize::Club);
-	CourtRow.HalfSize = FVector2D(PairW * 0.5f, SignalH * 0.5f);
-	CourtRow.Centre = FVector2D(AreaLeft + PairW * 0.5f, CursorY + SignalH * 0.5f);
+	CourtRow.bCurrent = (!bPool25mLocked && CourtChosen == EUwhCourtSize::Club);
+	CourtRow.HalfSize = FVector2D(TriW * 0.5f, SignalH * 0.5f);
+	CourtRow.Centre = FVector2D(AreaLeft + TriW + Gap + TriW * 0.5f, CursorY + SignalH * 0.5f);
 	MenuState.Items.Add(CourtRow);
 
 	const EUwhSignalMode SignalNow = USnorkelerSettings::GetSignalMode();
@@ -6372,8 +7256,8 @@ void ASnorkelerPlayerController::UpdateSettingsLayout(int32 SizeX, int32 SizeY)
 	SignalRow.Label = SnkText(ESnorkelerText::SettingsSignal);
 	SignalRow.Detail = USnorkelerSettings::GetSignalModeLabel(SignalNow);
 	SignalRow.Action = SnorkelerMenuAction_Signal;
-	SignalRow.HalfSize = FVector2D(PairW * 0.5f, SignalH * 0.5f);
-	SignalRow.Centre = FVector2D(AreaLeft + PairW + Gap + PairW * 0.5f, CursorY + SignalH * 0.5f);
+	SignalRow.HalfSize = FVector2D(TriW * 0.5f, SignalH * 0.5f);
+	SignalRow.Centre = FVector2D(AreaLeft + 2.f * (TriW + Gap) + TriW * 0.5f, CursorY + SignalH * 0.5f);
 	MenuState.Items.Add(SignalRow);
 	CursorY += SignalH + Gap;
 
@@ -7360,12 +8244,32 @@ void ASnorkelerPlayerController::ChooseMenuItem(int32 Action)
 		FPlatformProcess::LaunchURL(*Url, nullptr, nullptr);
 		return;
 	}
+	if (Action == SnorkelerMenuAction_Pool)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
+			{
+				const EUwhPoolSize Next = (GM->GetPendingPoolSize() == EUwhPoolSize::Pool50m)
+					? EUwhPoolSize::Pool25m : EUwhPoolSize::Pool50m;
+				GM->SetPoolSize(Next, /*bSaveChoice=*/true, /*bForceImmediate=*/false);
+			}
+		}
+		UpdateMenuState();
+		return;
+	}
 	if (Action == SnorkelerMenuAction_Court)
 	{
 		if (UWorld* World = GetWorld())
 		{
 			if (ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
 			{
+				if (GM->GetPendingPoolSize() == EUwhPoolSize::Pool25m)
+				{
+					// 25 m pool requires Club (21x12 m) court; ignore toggle to Standard.
+					UpdateMenuState();
+					return;
+				}
 				const EUwhCourtSize Next = (GM->GetPendingCourtSize() == EUwhCourtSize::Standard)
 					? EUwhCourtSize::Club : EUwhCourtSize::Standard;
 				GM->SetCourtSize(Next, /*bSaveChoice=*/true, /*bForceImmediate=*/false);

@@ -264,3 +264,7 @@ contested outcome, so:
 ## Court size (`"court"`)
 
 Run specs accept an optional `"court"` field: `"standard"` (25×15 m, default when omitted) or `"club"` (21×12 m, centred at `(2500, 1250)`). `SimHarness::SetupScenario` applies the requested court on `ASnorkelerGameMode` before spawning formations/bots, and writes `"court": "standard" | "club"` into the run JSON output. `claude_metrics.court_bounds(run)` reads `"court"` from the run file (defaulting missing/legacy fields to `"standard"` so older run files continue to work identically) and computes wall, corner, and lane-band metrics against that court's arena. `claude_sim.validate_run_spec` validates `"court"` and checks puck coordinates against the chosen court's arena.
+
+### Pool size (`"pool"`)
+
+Run specs and run outputs accept `"pool": "50m" | "25m"` (default `"50m"`). Selecting `"25m"` automatically enforces `"court": "club"`. `claude_metrics.pool_bounds(run)` reads `"pool"` from run files (defaulting legacy files without `"pool"` to `"50m"`). Replays record `"pool"` in their header and restore active and queued pool/court settings on stop; legacy replays without `"pool"` default to `"50m"`.

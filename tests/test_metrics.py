@@ -701,6 +701,23 @@ def test_club_court_metrics():
     assert M.run_metrics(dict(name='s', court='standard', rows=buzzer_rows_club_in))['players_at_wall_at_buzzer_frac'] == 0.0
 
 
+
+def test_pool_bounds_metrics():
+    p50 = M.pool_bounds({})
+    assert p50['name'] == '50m' and p50['x0'] == 0.0 and p50['x1'] == 5000.0 and p50['y0'] == 0.0 and p50['y1'] == 2500.0
+    assert p50['lane_count'] == 10 and p50['lane_margin'] == 0.0
+    p25 = M.pool_bounds({'pool': '25m'})
+    assert p25['name'] == '25m' and p25['x0'] == 1250.0 and p25['x1'] == 3750.0 and p25['y0'] == 590.0 and p25['y1'] == 2190.0
+    assert p25['lane_count'] == 6 and p25['lane_width'] == 250.0 and p25['lane_margin'] == 50.0
+    p25_spec = M.pool_bounds({'spec': {'pool': '25m'}})
+    assert p25_spec['name'] == '25m'
+    assert M.pool_bounds(None)['name'] == '50m'
+    s_ok = S.kickoff(1, n=3, seconds=10, pool='25m', court='club')
+    assert S.validate_run_spec(s_ok) == []
+    s_bad = dict(s_ok, pool='33m')
+    assert any('pool' in e for e in S.validate_run_spec(s_bad))
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
     failed = 0

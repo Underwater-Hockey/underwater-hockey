@@ -241,6 +241,8 @@ private:
 	bool bSavedCourtForRestore = false;
 	EUwhCourtSize CourtBeforeReplay = EUwhCourtSize::Standard;
 	EUwhCourtSize PendingCourtBeforeReplay = EUwhCourtSize::Standard;
+	EUwhPoolSize PoolBeforeReplay = EUwhPoolSize::Pool50m;
+	EUwhPoolSize PendingPoolBeforeReplay = EUwhPoolSize::Pool50m;
 
 	TMap<FString, TWeakObjectPtr<ASnorkelerCharacter>> ReplayActors;
 	TMap<TWeakObjectPtr<const ASnorkelerCharacter>, FString> ReplayPositionTags;

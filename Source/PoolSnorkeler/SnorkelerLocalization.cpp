@@ -74,7 +74,7 @@ namespace
 		SNORKELER_TEXT_ROW(MenuCurrent, "CURRENT", "ACTUEL", "ACTUAL", "AKTIV", "HUIDIG", "ATTUALE", "ATUAL", "SEÇİLİ", "選択中", "当前"),
 		SNORKELER_TEXT_ROW(MenuPlaying, "PLAYING", "EN COURS", "EN JUEGO", "LÄUFT", "BEZIG", "IN CORSO", "EM JOGO", "OYNANIYOR", "プレー中", "进行中"),
 		SNORKELER_TEXT_ROW(MenuChangesApply, "Changes apply right away", "Les changements s’appliquent aussitôt", "Los cambios se aplican al instante", "Änderungen gelten sofort", "Wijzigingen gelden meteen", "Le modifiche valgono subito", "As mudanças valem na hora", "Değişiklikler hemen uygulanır", "変更はすぐに反映されます", "更改立即生效"),
-		SNORKELER_TEXT_ROW(MenuChangesApplyCourtNext, "Changes apply right away (Court: next game)", "Changements immédiats (Terrain : partie suivante)", "Los cambios se aplican al instante (Campo: siguiente partida)", "Änderungen gelten sofort (Feld: nächstes Spiel)", "Wijzigingen gelden meteen (Veld: volgend spel)", "Le modifiche valgono subito (Campo: prossima partita)", "As mudanças valem na hora (Quadra: próximo jogo)", "Değişiklikler hemen uygulanır (Saha: sonraki oyun)", "変更はすぐ反映（コートは次回から）", "更改立即生效（场地于下局生效）"),
+		SNORKELER_TEXT_ROW(MenuChangesApplyCourtNext, "Changes apply right away (Pool / Court: next game)", "Changements immédiats (Bassin / Terrain : partie suivante)", "Los cambios se aplican al instante (Piscina / Campo: siguiente partida)", "Änderungen gelten sofort (Becken / Feld: nächstes Spiel)", "Wijzigingen gelden meteen (Bad / Veld: volgend spel)", "Le modifiche valgono subito (Vasca / Campo: prossima partita)", "As mudanças valem na hora (Piscina / Quadra: próximo jogo)", "Değişiklikler hemen uygulanır (Havuz / Saha: sonraki oyun)", "変更はすぐ反映（プール・コートは次回から）", "更改立即生效（泳池/场地于下局生效）"),
 
 		// ---- home / pause page --------------------------------------------------------------------
 		SNORKELER_TEXT_ROW(HomeWordmarkTop, "UNDERWATER", "HOCKEY", "HOCKEY", "UNTERWASSER", "ONDERWATER", "HOCKEY", "HÓQUEI", "SUALTI", "水中", "水下"),
@@ -120,6 +120,10 @@ namespace
 		SNORKELER_TEXT_ROW(VenueOutdoorDetail, "Open air, grass and sky", "Plein air, pelouse et ciel", "Al aire libre, césped y cielo", "Freiluft, Rasen und Himmel", "Buitenlucht, gras en lucht", "All’aperto, prato e cielo", "Ao ar livre, grama e céu", "Açık hava, çim ve gökyüzü", "青空と芝生", "露天，草地和蓝天"),
 		SNORKELER_TEXT_ROW(VenueBeachDetail, "Sand, palms and the sea", "Sable, palmiers et mer", "Arena, palmeras y mar", "Sand, Palmen und Meer", "Zand, palmen en zee", "Sabbia, palme e mare", "Areia, coqueiros e mar", "Kum, palmiye ve deniz", "砂浜、ヤシの木、海", "沙滩、棕榈和大海"),
 		SNORKELER_TEXT_ROW(SettingsSignal, "SIGNAL", "SIGNAL", "SEÑAL", "SIGNAL", "SIGNAAL", "SEGNALE", "SINAL", "SİNYAL", "合図", "信号"),
+		SNORKELER_TEXT_ROW(SettingsPool, "POOL", "BASSIN", "PISCINA", "BECKEN", "BAD", "VASCA", "PISCINA", "HAVUZ", "プール", "泳池"),
+		SNORKELER_TEXT_ROW(Pool50m, "50 M", "50 M", "50 M", "50 M", "50 M", "50 M", "50 M", "50 M", "50 M", "50 米"),
+		SNORKELER_TEXT_ROW(Pool25m, "25 M", "25 M", "25 M", "25 M", "25 M", "25 M", "25 M", "25 M", "25 M", "25 米"),
+		SNORKELER_TEXT_ROW(Pool25mClubOnly, "CLUB (25 m: club only)", "CLUB (25 m : club seul.)", "CLUB (25 m: solo club)", "CLUB (25 m: nur Club)", "CLUB (25 m: alleen club)", "CLUB (25 m: solo club)", "CLUBE (25 m: só clube)", "KULÜP (25 m: sadece kulüp)", "クラブ（25 mはクラブのみ）", "俱乐部（25米池仅俱乐部）"),
 		SNORKELER_TEXT_ROW(SettingsCourt, "COURT", "TERRAIN", "CAMPO", "FELD", "VELD", "CAMPO", "CAMPO", "SAHA", "コート", "场地"),
 		SNORKELER_TEXT_ROW(CourtStandard, "STANDARD (25x15 m)", "STANDARD (25x15 m)", "ESTÁNDAR (25x15 m)", "STANDARD (25x15 m)", "STANDAARD (25x15 m)", "STANDARD (25x15 m)", "PADRÃO (25x15 m)", "STANDART (25x15 m)", "標準 (25x15 m)", "标准 (25x15 m)"),
 		SNORKELER_TEXT_ROW(CourtClub, "CLUB (21x12 m)", "CLUB (21x12 m)", "CLUB (21x12 m)", "CLUB (21x12 m)", "CLUB (21x12 m)", "CLUB (21x12 m)", "CLUBE (21x12 m)", "KULÜP (21x12 m)", "クラブ (21x12 m)", "俱乐部 (21x12 m)"),

@@ -264,6 +264,26 @@ void ASnorkelerRefTable::PlaceOnDeck()
 	SetActorLocationAndRotation(Spot, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
 }
 
+void ASnorkelerRefTable::RepositionForPool(const FVector& NewDeckSpot)
+{
+	DeckSpot = NewDeckSpot;
+	PlaceOnDeck();
+	const FTransform TableXform = GetActorTransform();
+	const float Offsets[2] = { -OfficialSpacingX, OfficialSpacingX };
+	for (int32 i = 0; i < Officials.Num() && i < 2; ++i)
+	{
+		if (ASnorkelerCharacter* Official = Officials[i].Get())
+		{
+			FVector Spot = TableXform.TransformPosition(FVector(Offsets[i], OfficialStandOffsetY, 0.0));
+			double DeckZ = GetActorLocation().Z;
+			TraceDeckZ(Spot, DeckZ);
+			const float HalfH = Official->GetCapsuleComponent() ? Official->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+			Spot.Z = DeckZ + HalfH + 2.0;
+			Official->SetActorLocationAndRotation(Spot, FRotator(0.f, 90.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+}
+
 UMaterialInterface* ASnorkelerRefTable::MakeTint(const FLinearColor& Color, float Roughness)
 {
 	// Same path as the pool and the swimmers: M_Plastic's Color / Roughness through a dynamic instance,

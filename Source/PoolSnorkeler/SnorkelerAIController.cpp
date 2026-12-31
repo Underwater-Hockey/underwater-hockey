@@ -1884,6 +1884,7 @@ FBox ASnorkelerAIController::GetBasin(const ASnorkelerCharacter* Me) const
 			if (MC->bHasWater) { return MC->WaterBounds; }
 		}
 	}
+	if (const ASnorkelerGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr) { return GM->GetPoolBounds(); }
 	return FBox(FallbackPoolMin, FallbackPoolMax);
 }
 
@@ -2542,6 +2543,23 @@ FVector ASnorkelerAIController::GetAttackGoalPoint(const ASnorkelerCharacter* Me
 
 void ASnorkelerAIController::SetVertical(USnorkelerMovementComponent* MC, bool bDescend, bool bAscend)
 {
+	// In the 25 m pool, help active bots clear the 40 cm kerb when they end up on the floor
+	// in the narrow gap between a kerb and the closer pool wall; 50 m AI behaviour stays untouched.
+	if (const ASnorkelerCharacter* Me = Swimmer.Get())
+	{
+		const UWorld* W = Me->GetWorld();
+		const ASnorkelerGameMode* GM = W ? W->GetAuthGameMode<ASnorkelerGameMode>() : nullptr;
+		if (GM && GM->GetPoolSize() == EUwhPoolSize::Pool25m && Me->IsActivePlayer() && !Me->bReferee && !Me->bSpectator)
+		{
+			const FBox Arena = GetBasin(Me);
+			const FVector L = Me->GetActorLocation();
+			if (Arena.IsValid && !Arena.IsInsideXY(L) && L.Z < Arena.Min.Z + 95.0)
+			{
+				bDescend = false;
+				bAscend = true;
+			}
+		}
+	}
 	// Remembered so a reaction delay can re-issue exactly what was being held.
 	bHeldDescend = bDescend;
 	bHeldAscend = bAscend;

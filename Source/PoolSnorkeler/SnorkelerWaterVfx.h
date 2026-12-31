@@ -15,6 +15,7 @@ class POOLSNORKELER_API ASnorkelerWaterVfx : public AActor
 
 public:
 	ASnorkelerWaterVfx();
+	void SetWaterBounds(const FBox& InBounds) { WaterBounds = InBounds; WaterZ = static_cast<float>(InBounds.Max.Z); }
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;

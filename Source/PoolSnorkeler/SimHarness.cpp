@@ -438,22 +438,33 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 	{
 		FString CmdSpecPath;
 		FString CmdServeDir;
+		const bool bHasPoolField = Spec->HasField(TEXT("pool"));
 		const bool bHasCourtField = Spec->HasField(TEXT("court"));
 		const bool bHeadlessBatch =
 			(FParse::Value(FCommandLine::Get(), TEXT("SimSpec="), CmdSpecPath) && !CmdSpecPath.IsEmpty())
 			|| (FParse::Value(FCommandLine::Get(), TEXT("SimServe="), CmdServeDir) && !CmdServeDir.IsEmpty());
-		if (bHasCourtField || bHeadlessBatch)
+		if (bHasPoolField || bHasCourtField || bHeadlessBatch)
 		{
-			const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"), TEXT("standard"));
+			const FString PoolToken = SimHarnessString(SpecPtr, TEXT("pool"),
+				bHasPoolField || bHeadlessBatch ? TEXT("50m") : UwhPoolSizeToken(GM->GetPoolSize()));
+			EUwhPoolSize WantedPool = EUwhPoolSize::Pool50m;
+			if (!UwhPoolSizeFromString(PoolToken, WantedPool))
+			{
+				OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a pool size (50m | 25m)"), *PoolToken);
+				return false;
+			}
+			const FString CourtToken = SimHarnessString(SpecPtr, TEXT("court"),
+				bHasCourtField || bHeadlessBatch ? TEXT("standard") : UwhCourtSizeToken(GM->GetCourtSize()));
 			EUwhCourtSize WantedCourt = EUwhCourtSize::Standard;
 			if (!UwhCourtSizeFromString(CourtToken, WantedCourt))
 			{
 				OutError = FString::Printf(TEXT("SetupScenario: '%s' is not a court size (standard | club)"), *CourtToken);
 				return false;
 			}
-			if (GM->GetCourtSize() != WantedCourt)
+			WantedCourt = UwhEffectiveCourtSize(WantedPool, WantedCourt);
+			if (GM->GetPoolSize() != WantedPool || GM->GetCourtSize() != WantedCourt)
 			{
-				GM->ApplyCourtSize(WantedCourt);
+				GM->ApplyPoolAndCourtSize(WantedPool, WantedCourt);
 			}
 		}
 	}
@@ -521,7 +532,8 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 				// A kickoff hold from the game mode's BeginPlay must not steer the parked pawn.
 				Human->SetAutoPilot(false);
 				SimHarnessDropPuck(Human);
-				const FVector Park(600.0, 1250.0, SimHarnessSurfaceZ(Human, GM));
+				const UwhCourt::Vec3 ParkSpot = GM->GetCourtGeometry().human_park_spot;
+				const FVector Park(ParkSpot.x, ParkSpot.y, SimHarnessSurfaceZ(Human, GM));
 				if (USnorkelerMovementComponent* MC = Human->GetSnorkelerMovement())
 				{
 					MC->ResetToSurfaceAt(Park);
@@ -602,7 +614,7 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 				const int32 IndexOnTeam = (Team == EUwhTeam::White) ? ++WhiteCount : ++BlackCount;
 				const FString DefaultName = FString::Printf(TEXT("Bot-%s-%d"), SimHarnessTeamWord(Team), IndexOnTeam);
 				// Default Y: the classic restart spot, the centre of lane 5 (PoolWidthY / 2 + 125).
-				const float Y = static_cast<float>(SimHarnessNumber(BotObj, TEXT("y"), static_cast<double>(GM->PoolWidthY) * 0.5 + 125.0));
+				const float Y = static_cast<float>(SimHarnessNumber(BotObj, TEXT("y"), GM->GetCourtGeometry().default_restart_y));
 
 				// Skills: an object overlays a default profile field by field (partial objects are
 				// fine, and the keys are the UPROPERTY names, case-insensitively); null or missing
@@ -953,8 +965,8 @@ bool USimScenarioLibrary::SetupScenarioFromObject(UWorld* World, const TSharedRe
 			{
 				// CMAS 17.5 equal puck: both sides face each other across the pool at the surface.
 				// Bot i of theirs takes the point-mirror (through the pool centre) of bot i of ours.
-				const double CentreX = static_cast<double>(GM->PoolLengthX) * 0.5;
-				const double CentreY = static_cast<double>(GM->PoolWidthY) * 0.5;
+				const double CentreX = GM->GetCourtGeometry().centre_spot.x;
+				const double CentreY = GM->GetCourtGeometry().centre_spot.y;
 				for (int32 Index = 0; Index < Theirs.Num(); ++Index)
 				{
 					if (!Ours.IsValidIndex(Index)) { break; }
@@ -1650,6 +1662,7 @@ void USimHarnessSubsystem::FinishRun(UWorld* World, double SimSeconds)
 		Writer->WriteValue(TEXT("setup"), FString(TEXT("sim")));
 		Writer->WriteValue(TEXT("venue"), FString(TEXT("outdoor")));
 		Writer->WriteValue(TEXT("court"), FString(UwhCourtSizeToken(GM ? GM->GetCourtSize() : EUwhCourtSize::Standard)));
+		Writer->WriteValue(TEXT("pool"), FString(UwhPoolSizeToken(GM ? GM->GetPoolSize() : EUwhPoolSize::Pool50m)));
 		Writer->WriteValue(TEXT("name"), RunName);
 		Writer->WriteRawJSONValue(TEXT("spec"), RunSpec.IsValid() ? SimHarnessToString(RunSpec.ToSharedRef()) : FString(TEXT("{}")));
 

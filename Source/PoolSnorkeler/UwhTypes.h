@@ -52,6 +52,53 @@ FORCEINLINE bool UwhCourtSizeFromString(const FString& In, EUwhCourtSize& Out)
 	return false;
 }
 
+/** Pool basin size (docs/venues.md, UwhCourtGeometry.h). 25 m pool plays Club (21 x 12 m) court only. */
+UENUM(BlueprintType)
+enum class EUwhPoolSize : uint8
+{
+	/** 50 x 25 m Olympic FR pool (10 lanes x 2.5 m). Supports Standard and Club courts. */
+	Pool50m		UMETA(DisplayName = "50 m"),
+	/** 25 x 16 m club pool (6 lanes x 2.5 m + 0.5 m edges). Club (21 x 12 m) court only. */
+	Pool25m		UMETA(DisplayName = "25 m"),
+	Count		UMETA(Hidden),
+};
+
+FORCEINLINE const TCHAR* UwhPoolSizeToken(EUwhPoolSize PoolSize)
+{
+	return (PoolSize == EUwhPoolSize::Pool25m) ? TEXT("25m") : TEXT("50m");
+}
+
+FORCEINLINE bool UwhPoolSizeFromString(const FString& In, EUwhPoolSize& Out)
+{
+	const FString S = In.TrimStartAndEnd();
+	if (S.IsEmpty() || S.Equals(TEXT("50m"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("50"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("olympic"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("long"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("50x25"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("50x25m"), ESearchCase::IgnoreCase))
+	{
+		Out = EUwhPoolSize::Pool50m;
+		return true;
+	}
+	if (S.Equals(TEXT("25m"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("25"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("club"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("short"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("25x16"), ESearchCase::IgnoreCase)
+		|| S.Equals(TEXT("25x16m"), ESearchCase::IgnoreCase))
+	{
+		Out = EUwhPoolSize::Pool25m;
+		return true;
+	}
+	return false;
+}
+
+FORCEINLINE EUwhCourtSize UwhEffectiveCourtSize(EUwhPoolSize PoolSize, EUwhCourtSize Requested)
+{
+	return (PoolSize == EUwhPoolSize::Pool25m) ? EUwhCourtSize::Club : Requested;
+}
+
 /** Where a swimmer stands in the substitution system (docs/substitutions.md). Only Active swimmers are
     in the match: on a roster, able to touch the puck, sent back to a wall at a restart. */
 UENUM(BlueprintType)

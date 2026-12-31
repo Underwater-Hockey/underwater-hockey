@@ -33,6 +33,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions") float PoolLength = 5000.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions") float PoolWidth = 2500.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions", meta = (ClampMin = 1)) int32 LaneCount = 10;
+	/** Extra water strip outside the outer lanes on each side, cm (0 for 50 m; 50 for 25 m). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions", meta = (ClampMin = 0)) float LaneSideMargin = 0.f;
 	/** Overflow (deck-level) pools run the water a few cm below the coping. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pool|Dimensions") float WaterLevelBelowDeck = 10.f;
 	/** Depth profile along X. One entry = uniform depth. Default 3.0 m (FR 2.3 for Olympic Games / Worlds). */
@@ -77,14 +79,16 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Pool|Materials") FLinearColor CopingTint = FLinearColor(0.92f, 0.92f, 0.90f);
 
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Pool") void Rebuild();
+	/** Reconfigure and rebuild the basin at runtime for a new pool box (world cm) and lane layout. */
+	void ApplyPoolLayout(const FBox& WorldPoolBox, int32 InLaneCount, float InLaneSideMargin, const FVector2D& InOuterDeckMin, const FVector2D& InOuterDeckMax, bool bMatchOuterDeck);
 
 	/** World-space water box. Max.Z is the surface. */
 	UFUNCTION(BlueprintPure, Category = "Pool") FBox GetWaterBounds() const;
 	UFUNCTION(BlueprintPure, Category = "Pool") float GetWaterSurfaceZ() const { return -WaterLevelBelowDeck; }
 	UFUNCTION(BlueprintPure, Category = "Pool") float GetDepthAtX(float X) const;
 	UFUNCTION(BlueprintPure, Category = "Pool") float GetMaxDepth() const;
-	UFUNCTION(BlueprintPure, Category = "Pool") float GetLaneWidth() const { return PoolWidth / FMath::Max(LaneCount, 1); }
-	UFUNCTION(BlueprintPure, Category = "Pool") float GetLaneCentreY(int32 Lane) const { return (Lane + 0.5f) * GetLaneWidth(); }
+	UFUNCTION(BlueprintPure, Category = "Pool") float GetLaneWidth() const { return FMath::Max(1.f, (PoolWidth - 2.f * LaneSideMargin) / FMath::Max(LaneCount, 1)); }
+	UFUNCTION(BlueprintPure, Category = "Pool") float GetLaneCentreY(int32 Lane) const { return LaneSideMargin + (Lane + 0.5f) * GetLaneWidth(); }
 
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -97,6 +101,9 @@ protected:
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> BuiltComponents;
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> BuiltMaterials;
+	bool bUseOuterDeckBounds = false;
+	FVector2D OuterDeckMinWorld = FVector2D(-630.f, -630.f);
+	FVector2D OuterDeckMaxWorld = FVector2D(5630.f, 3130.f);
 
 	UInstancedStaticMeshComponent* MakeISM(const TCHAR* Name, UStaticMesh* Mesh, UMaterialInterface* Material, bool bCollision);
 	UMaterialInterface* Tinted(UMaterialInterface* Base, const FLinearColor& Tint, const TCHAR* ParamName = TEXT("Tint"));
