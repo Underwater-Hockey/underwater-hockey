@@ -4397,6 +4397,9 @@ void ASnorkelerPlayerController::CourtSizeSmokeTest(const FString& Options)
 
 void ASnorkelerPlayerController::PoolSizeSmokeTest(const FString& Options)
 {
+#if UE_BUILD_SHIPPING
+	(void)Options;
+#else
 	const bool bQuit = Options.Contains(TEXT("quit"), ESearchCase::IgnoreCase);
 	const bool bStills = Options.Contains(TEXT("stills"), ESearchCase::IgnoreCase);
 	const FString Prefix = Options.Contains(TEXT("es31"), ESearchCase::IgnoreCase) ? TEXT("es31_") : TEXT("pc_");
@@ -4887,6 +4890,7 @@ void ASnorkelerPlayerController::PoolSizeSmokeTest(const FString& Options)
 		}
 		return false;
 	}), 0.f);
+#endif
 }
 
 void ASnorkelerPlayerController::ScenarioEditorSmokeTest(const FString& Options)
