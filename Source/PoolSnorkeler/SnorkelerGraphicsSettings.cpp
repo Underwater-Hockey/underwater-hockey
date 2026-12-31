@@ -444,6 +444,7 @@ namespace
 		if (Name.StartsWith(TEXT("OutdoorPath"))) { return true; }
 		// Indoor spectator stand:
 		if (Name.StartsWith(TEXT("IndoorStand"))) { return true; }
+		if (Name.StartsWith(TEXT("NatatoriumStand")) || Name.StartsWith(TEXT("NightTrunks")) || Name.StartsWith(TEXT("NightCrowns"))) { return true; }
 		// Beach palm trees and parasol canopies:
 		if (Name.StartsWith(TEXT("BeachTrunks")) || Name.StartsWith(TEXT("BeachFronds")) || Name.StartsWith(TEXT("BeachCanopies")))
 		{
@@ -489,7 +490,12 @@ namespace
 			State.bCausticMaterialCached = true;
 		}
 
-		if (bEnable)
+		bool bVenueDisablesCaustics = false;
+		for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt)
+		{
+			if (IsValid(*VIt)) { bVenueDisablesCaustics = ((*VIt)->GetVenue() == EUwhVenue::Night); break; }
+		}
+		if (bEnable && !bVenueDisablesCaustics)
 		{
 			if (Sun->LightFunctionMaterial != State.SavedCausticMaterial.Get())
 			{

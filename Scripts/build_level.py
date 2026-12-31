@@ -1012,6 +1012,51 @@ def build_splash_ring_material():
     return mat
 
 
+_SOFT_GLOW_HLSL = """
+float2 p = abs(UV * 2.0 - 1.0);
+float r = saturate(length(p));
+float radial = pow(smoothstep(1.0, 0.0, r), max(FalloffPower, 0.25));
+float2 e = smoothstep(1.0, 0.84, p);
+float rect = e.x * e.y;
+return lerp(radial, rect, saturate(RectMode));
+"""
+
+
+def build_soft_glow_material():
+    """M_SoftGlow: unlit additive soft radial (or soft-edged rectangular) glow for night lamps,
+    deck light pools, clubhouse windows, and natatorium daylight glass. Zero texture samplers;
+    works identically on PC and ES3.1 with InstancedStaticMeshComponent."""
+    mat = new_material("M_SoftGlow")
+    set_props(mat, [("blend_mode", unreal.BlendMode.BLEND_ADDITIVE),
+                    ("shading_model", unreal.MaterialShadingModel.MSM_UNLIT),
+                    ("two_sided", True),
+                    ("used_with_static_lighting", False),
+                    ("used_with_instanced_static_meshes", True)], "M_SoftGlow")
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -700, 0)
+    falloff = node(mat, unreal.MaterialExpressionScalarParameter, -700, 120, parameter_name="FalloffPower",
+                   default_value=2.4)
+    rect_mode = node(mat, unreal.MaterialExpressionScalarParameter, -700, 220, parameter_name="RectMode",
+                     default_value=0.0)
+    mask = custom_node(mat, -440, 60, _SOFT_GLOW_HLSL, ["UV", "FalloffPower", "RectMode"],
+                       out_type="CMOT_FLOAT1", desc="SoftGlow")
+    connect(uv, "", mask, "UV")
+    connect(falloff, "", mask, "FalloffPower")
+    connect(rect_mode, "", mask, "RectMode")
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -440, 240, parameter_name="GlowColor",
+               default_value=unreal.LinearColor(1.0, 0.85, 0.55, 1.0))
+    strength = node(mat, unreal.MaterialExpressionScalarParameter, -440, 380, parameter_name="GlowStrength",
+                    default_value=1.0)
+    mask_s = node(mat, unreal.MaterialExpressionMultiply, -240, 140)
+    connect(mask, "", mask_s, "A")
+    connect(strength, "", mask_s, "B")
+    emis = node(mat, unreal.MaterialExpressionMultiply, -80, 140)
+    connect(col, "", emis, "A")
+    connect(mask_s, "", emis, "B")
+    connect_prop(emis, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat, instanced=True)
+    return mat
+
+
 def build_grate_material():
     """dark grate with a fine world-space slot pattern faked through roughness/normal-free stripes"""
     mat = new_material("M_Grate")
@@ -2245,6 +2290,7 @@ def build_materials(tex):
                      ("mask_glass", build_mask_glass_material),
                      ("bubble", build_bubble_material),
                      ("splash_ring", build_splash_ring_material),
+                     ("soft_glow", build_soft_glow_material),
                      ("pp", lambda: build_underwater_pp(tex, quality_mpc)),
                      ("caustic_lf", lambda: build_caustic_light_function(tex, pool_bounds_mpc)),
                      ("water", lambda: build_water_material(tex, quality_mpc, pool_bounds_mpc)),

@@ -3,6 +3,7 @@
 #include "OlympicPoolActor.h"
 #include "PuckActor.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerVenue.h"
 #include "SnorkelerPlayerProfile.h"
 #include "UwhReplay.h"
 #include "UwhReplaySubsystem.h"
@@ -4836,6 +4837,7 @@ void ASnorkelerCharacter::ConfigureCameraPostProcess(UCameraComponent* Cam, bool
 	// Third person keeps the grade's own vignette; the mask view gets the (softer, wider) mask border.
 	S.bOverride_VignetteIntensity = true;    S.VignetteIntensity = bFpv ? FpvVignette : 0.55f;
 	Cam->PostProcessBlendWeight = 0.f;
+	ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(GetWorld());
 }
 
 // ---------------------------------------------------------------------------

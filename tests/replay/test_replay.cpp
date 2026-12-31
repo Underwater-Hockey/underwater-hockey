@@ -244,6 +244,17 @@ namespace
 		Check(UwhReplay::ParseReplayJson(json, parsed, err), "roundtrip_parse");
 		Check(parsed.header.format_version == UwhReplay::kFormatVersion, "roundtrip_ver");
 		Check(parsed.header.venue == "indoor", "roundtrip_venue");
+		{
+			for (const char* v : { "night", "natatorium" })
+			{
+				UwhReplay::ReplayData nv = orig;
+				nv.header.venue = v;
+				std::string nj = UwhReplay::SerializeReplayJson(nv);
+				UwhReplay::ReplayData np;
+				std::string nerr;
+				Check(UwhReplay::ParseReplayJson(nj, np, nerr) && np.header.venue == v, "roundtrip_new_venue");
+			}
+		}
 		Check(parsed.missing_fields == UwhReplay::Missing_None, "roundtrip_no_missing");
 		Check(parsed.roster.size() >= 1 && parsed.roster[0].hand == "left", "roundtrip_roster");
 		Check(parsed.rows.size() == 3, "roundtrip_rows");

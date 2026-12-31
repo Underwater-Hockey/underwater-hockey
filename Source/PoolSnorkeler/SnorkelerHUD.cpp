@@ -1357,23 +1357,30 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			static const FVenueBand IndoorBands[] = { { 0.f, 0.42f, FColor(195, 204, 209) }, { 0.42f, 0.5f, FColor(142, 154, 161) }, { 0.5f, 1.f, FColor(42, 159, 192) } };
 			static const FVenueBand OutdoorBands[] = { { 0.f, 0.4f, FColor(143, 211, 245) }, { 0.4f, 0.54f, FColor(79, 154, 69) }, { 0.54f, 1.f, FColor(42, 163, 194) } };
 			static const FVenueBand BeachBands[] = { { 0.f, 0.34f, FColor(143, 211, 245) }, { 0.34f, 0.46f, FColor(45, 127, 176) }, { 0.46f, 0.62f, FColor(232, 210, 160) }, { 0.62f, 1.f, FColor(42, 163, 194) } };
+			static const FVenueBand NightBands[] = { { 0.f, 0.42f, FColor(14, 28, 66) }, { 0.42f, 0.56f, FColor(225, 176, 86) }, { 0.56f, 1.f, FColor(38, 175, 206) } };
+			static const FVenueBand NatatoriumBands[] = { { 0.f, 0.30f, FColor(186, 208, 224) }, { 0.30f, 0.46f, FColor(18, 42, 92) }, { 0.46f, 0.54f, FColor(224, 168, 44) }, { 0.54f, 1.f, FColor(42, 166, 198) } };
 			const EUwhVenue TileVenue = static_cast<EUwhVenue>(Item.ArtValue);
 			const FVenueBand* Bands = OutdoorBands;
 			int32 BandCount = UE_ARRAY_COUNT(OutdoorBands);
 			if (TileVenue == EUwhVenue::Indoor) { Bands = IndoorBands; BandCount = UE_ARRAY_COUNT(IndoorBands); }
 			else if (TileVenue == EUwhVenue::Beach) { Bands = BeachBands; BandCount = UE_ARRAY_COUNT(BeachBands); }
+			else if (TileVenue == EUwhVenue::Night) { Bands = NightBands; BandCount = UE_ARRAY_COUNT(NightBands); }
+			else if (TileVenue == EUwhVenue::Natatorium) { Bands = NatatoriumBands; BandCount = UE_ARRAY_COUNT(NatatoriumBands); }
 
-			const float SwatchInset = Pt(6.f);
-			const float SwatchH = ItemH * 0.47f - SwatchInset;
+			const float SwatchInset = Pt(5.f);
+			const float VenueInset = Pt(6.f);
+			const float VenueTextW = ItemW - VenueInset * 2.f;
+			const float SwatchH = ItemH * 0.45f - SwatchInset;
 			for (int32 Band = 0; Band < BandCount; ++Band)
 			{
 				DrawRect(FLinearColor(Bands[Band].BandColor), ItemLeft + SwatchInset, ItemTop + SwatchInset + SwatchH * Bands[Band].From,
 					ItemW - SwatchInset * 2.f, SwatchH * (Bands[Band].To - Bands[Band].From));
 			}
-			const float TextTop = ItemTop + ItemH * 0.47f + Pt(8.f);
-			const float VenueLabelPt = FitUiTextSize(Item.Label, 17.f, 13.f, true, TextW);
-			DrawUiText(FitUiText(Item.Label, VenueLabelPt, true, TextW), ItemLeft + Inset, TextTop, VenueLabelPt, true, UiTextColor);
-			DrawUiText(FitUiText(Item.Detail, 13.f, false, TextW), ItemLeft + Inset, TextTop + Pt(17.f * SnorkelerHudLineHeight) + Pt(2.f), 13.f, false, UiSecondaryTextColor);
+			const float TextTop = ItemTop + ItemH * 0.45f + Pt(6.f);
+			const float VenueLabelPt = FitUiTextSize(Item.Label, 15.f, 10.f, true, VenueTextW);
+			const float VenueDetailPt = FitUiTextSize(Item.Detail, 11.5f, 9.f, false, VenueTextW);
+			DrawUiText(FitUiText(Item.Label, VenueLabelPt, true, VenueTextW), ItemLeft + VenueInset, TextTop, VenueLabelPt, true, UiTextColor);
+			DrawUiText(FitUiText(Item.Detail, VenueDetailPt, false, VenueTextW), ItemLeft + VenueInset, TextTop + Pt(VenueLabelPt * SnorkelerHudLineHeight) + Pt(2.f), VenueDetailPt, false, UiSecondaryTextColor);
 		}
 		else if (Item.Art == ESnorkelerMenuArt::Formation)
 		{
@@ -1624,6 +1631,18 @@ FVector2D ASnorkelerHUD::MeasureUiText(const FString& Text, float SizePt, bool b
 	const float LegacyScale = SizePt * PointScale * SnorkelerHudLineHeight / LegacyFont->GetMaxCharHeight();
 	return FVector2D(LegacyFont->GetStringSize(*Text) * LegacyScale, LegacyFont->GetMaxCharHeight() * LegacyScale);
 }
+
+#if !UE_BUILD_SHIPPING
+float ASnorkelerHUD::MeasureUiTextWidthForTest(const FString& Text, float SizePt, bool bBold) const
+{
+	return static_cast<float>(MeasureUiText(Text, SizePt, bBold).X);
+}
+
+float ASnorkelerHUD::GetVenueTileTextWidthForTest(float TileWidthPx) const
+{
+	return TileWidthPx - Pt(6.f) * 2.f;
+}
+#endif
 
 FVector2D ASnorkelerHUD::DrawUiText(const FString& Text, float AnchorX, float AnchorY, float SizePt, bool bBold,
 	const FLinearColor& TextColor, float AlignX, float AlignY, bool bShadow)

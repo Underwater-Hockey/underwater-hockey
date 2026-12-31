@@ -128,12 +128,18 @@ enum class ESnorkelerText : uint16
 	VenueIndoor,
 	VenueOutdoor,
 	VenueBeach,
+	VenueNight,
+	VenueNatatorium,
 	VenueIndoorShort,
 	VenueOutdoorShort,
 	VenueBeachShort,
+	VenueNightShort,
+	VenueNatatoriumShort,
 	VenueIndoorDetail,
 	VenueOutdoorDetail,
 	VenueBeachDetail,
+	VenueNightDetail,
+	VenueNatatoriumDetail,
 	/** Underwater signalling (docs/signals.md): the GAME SETTINGS row, the two modes with a line each,
 	    and the two words the in-game caption pairs with the mode's name. They sit together here, with
 	    the rest of the settings strings, rather than split across the HUD block above. */

@@ -7,6 +7,10 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Engine/PostProcessVolume.h"
 #include "Components/TextRenderComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/VolumetricCloudComponent.h"
@@ -43,7 +47,9 @@ namespace
 
 ASnorkelerVenue::ASnorkelerVenue()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
+	PrimaryActorTick.bTickEvenWhenPaused = true;
 	SetCanBeDamaged(false);
 	bReplicates = false;
 
@@ -54,17 +60,20 @@ ASnorkelerVenue::ASnorkelerVenue()
 	// The same three engine assets AOlympicPoolActor finds, so they are already in the cook.
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> MatFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	CubeMesh = CubeFinder.Object;
 	CylinderMesh = CylFinder.Object;
+	PlaneMesh = PlaneFinder.Object;
 	FallbackMaterial = MatFinder.Object;
 
 	// Soft paths; every one of these is referenced by PoolLevel itself (pool actor properties), so
 	// the cooker ships them without a DirectoriesToAlwaysCook entry.
 	auto Soft = [](const TCHAR* Path) { return TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(Path)); };
-	PlasticMaterial = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
-	DeckMaterial    = Soft(TEXT("/Game/Pool/Materials/M_Deck.M_Deck"));
-	MetalMaterial   = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
+	PlasticMaterial  = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
+	DeckMaterial     = Soft(TEXT("/Game/Pool/Materials/M_Deck.M_Deck"));
+	MetalMaterial    = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
+	SoftGlowMaterial = Soft(TEXT("/Game/Pool/Materials/M_SoftGlow.M_SoftGlow"));
 }
 
 // ---------------------------------------------------------------------------
@@ -75,7 +84,9 @@ const TCHAR* ASnorkelerVenue::GetVenueLabel(EUwhVenue ForVenue)
 	switch (ForVenue)
 	{
 	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoor);
-	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeach);
+	case EUwhVenue::Beach:      return SnkText(ESnorkelerText::VenueBeach);
+	case EUwhVenue::Night:      return SnkText(ESnorkelerText::VenueNight);
+	case EUwhVenue::Natatorium: return SnkText(ESnorkelerText::VenueNatatorium);
 	default:                 return SnkText(ESnorkelerText::VenueOutdoor);
 	}
 }
@@ -85,7 +96,9 @@ const TCHAR* ASnorkelerVenue::GetVenueShortLabel(EUwhVenue ForVenue)
 	switch (ForVenue)
 	{
 	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoorShort);
-	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeachShort);
+	case EUwhVenue::Beach:      return SnkText(ESnorkelerText::VenueBeachShort);
+	case EUwhVenue::Night:      return SnkText(ESnorkelerText::VenueNightShort);
+	case EUwhVenue::Natatorium: return SnkText(ESnorkelerText::VenueNatatoriumShort);
 	default:                 return SnkText(ESnorkelerText::VenueOutdoorShort);
 	}
 }
@@ -95,7 +108,9 @@ const TCHAR* ASnorkelerVenue::GetVenueDetail(EUwhVenue ForVenue)
 	switch (ForVenue)
 	{
 	case EUwhVenue::Indoor:  return SnkText(ESnorkelerText::VenueIndoorDetail);
-	case EUwhVenue::Beach:   return SnkText(ESnorkelerText::VenueBeachDetail);
+	case EUwhVenue::Beach:      return SnkText(ESnorkelerText::VenueBeachDetail);
+	case EUwhVenue::Night:      return SnkText(ESnorkelerText::VenueNightDetail);
+	case EUwhVenue::Natatorium: return SnkText(ESnorkelerText::VenueNatatoriumDetail);
 	default:                 return SnkText(ESnorkelerText::VenueOutdoorDetail);
 	}
 }
@@ -105,7 +120,9 @@ const TCHAR* ASnorkelerVenue::GetVenueToken(EUwhVenue ForVenue)
 	switch (ForVenue)
 	{
 	case EUwhVenue::Indoor:  return TEXT("Indoor");
-	case EUwhVenue::Beach:   return TEXT("Beach");
+	case EUwhVenue::Beach:      return TEXT("Beach");
+	case EUwhVenue::Night:      return TEXT("Night");
+	case EUwhVenue::Natatorium: return TEXT("Natatorium");
 	default:                 return TEXT("Outdoor");
 	}
 }
@@ -126,6 +143,16 @@ bool ASnorkelerVenue::ParseVenueName(const FString& VenueName, EUwhVenue& OutVen
 	if (Token == TEXT("beach") || Token == TEXT("sea") || Token == TEXT("2"))
 	{
 		OutVenue = EUwhVenue::Beach;
+		return true;
+	}
+	if (Token == TEXT("night") || Token == TEXT("club") || Token == TEXT("clubnight") || Token == TEXT("evening") || Token == TEXT("3"))
+	{
+		OutVenue = EUwhVenue::Night;
+		return true;
+	}
+	if (Token == TEXT("natatorium") || Token == TEXT("university") || Token == TEXT("uni") || Token == TEXT("4"))
+	{
+		OutVenue = EUwhVenue::Natatorium;
 		return true;
 	}
 	return false;
@@ -179,6 +206,18 @@ void ASnorkelerVenue::RebuildDeckForPool(const FBox& PoolBox)
 	DeckTexts.Empty();
 	BuildDeck();
 	ShowParts(DeckParts, true);
+	if (bNightBuilt)
+	{
+		RebuildNightPoolLights(ActivePoolBox);
+		ShowParts(NightPoolParts, CurrentVenue == EUwhVenue::Night);
+	}
+}
+
+float ASnorkelerVenue::GetCoachCameraRoofLimitZ() const
+{
+	if (CurrentVenue == EUwhVenue::Indoor)     { return 1050.f; }
+	if (CurrentVenue == EUwhVenue::Natatorium) { return 1420.f; }
+	return 0.f;
 }
 
 ASnorkelerVenue* ASnorkelerVenue::FindOrSpawn(UWorld* World)
@@ -268,6 +307,7 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 	if (NewVenue >= EUwhVenue::Count) { NewVenue = EUwhVenue::Outdoor; }
 	if (bSaveChoice) { SaveVenueChoice(NewVenue); }
 
+	PreviousVenue = CurrentVenue;
 	CurrentVenue = NewVenue;
 	if (!FApp::CanEverRender()) { return; }
 
@@ -278,6 +318,11 @@ void ASnorkelerVenue::SetVenue(EUwhVenue NewVenue, bool bSaveChoice)
 	for (UTextRenderComponent* Sign : OutdoorTexts) { if (IsValid(Sign)) { Sign->SetVisibility(NewVenue == EUwhVenue::Outdoor); } }
 	ShowParts(IndoorParts, NewVenue == EUwhVenue::Indoor);
 	ShowParts(BeachParts, NewVenue == EUwhVenue::Beach);
+	ShowParts(NightParts, NewVenue == EUwhVenue::Night);
+	ShowParts(NightPoolParts, NewVenue == EUwhVenue::Night);
+	for (UPointLightComponent* Light : NightLights) { if (IsValid(Light)) { Light->SetVisibility(NewVenue == EUwhVenue::Night); } }
+	ShowParts(NatatoriumParts, NewVenue == EUwhVenue::Natatorium);
+	for (UTextRenderComponent* Sign : NatatoriumTexts) { if (IsValid(Sign)) { Sign->SetVisibility(NewVenue == EUwhVenue::Natatorium); } }
 	ApplyWorldLook(NewVenue);
 	USnorkelerGraphicsSettings::ApplySceneryToWorld(GetWorld(), true);
 
@@ -296,6 +341,17 @@ void ASnorkelerVenue::CaptureWorld()
 	{
 		AActor* LevelActor = *It;
 		if (!IsValid(LevelActor) || LevelActor == this || LevelActor->IsA<APawn>()) { continue; }
+		if (APostProcessVolume* PPV = Cast<APostProcessVolume>(LevelActor))
+		{
+			if (PPV->bUnbound && !Snapshot.GlobalPP.IsValid())
+			{
+				Snapshot.GlobalPP = PPV;
+				Snapshot.bHadAutoExpMin = PPV->Settings.bOverride_AutoExposureMinBrightness;
+				Snapshot.AutoExpMin = PPV->Settings.AutoExposureMinBrightness;
+				Snapshot.bHadAutoExpMax = PPV->Settings.bOverride_AutoExposureMaxBrightness;
+				Snapshot.AutoExpMax = PPV->Settings.AutoExposureMaxBrightness;
+			}
+		}
 
 		TInlineComponentArray<UActorComponent*> ActorParts;
 		LevelActor->GetComponents(ActorParts);
@@ -309,6 +365,9 @@ void ASnorkelerVenue::CaptureWorld()
 					Snapshot.Sun = DirLight;
 					Snapshot.SunIntensity = DirLight->Intensity;
 					Snapshot.SunColor = DirLight->LightColor;
+					Snapshot.bSunAtmosphere = DirLight->bAtmosphereSunLight;
+					Snapshot.bSunCastShadows = DirLight->CastShadows;
+					Snapshot.SunLightFunction = DirLight->LightFunctionMaterial;
 				}
 			}
 			else if (USkyLightComponent* Sky = Cast<USkyLightComponent>(Part))
@@ -318,6 +377,8 @@ void ASnorkelerVenue::CaptureWorld()
 					Snapshot.SkyLight = Sky;
 					Snapshot.SkyIntensity = Sky->Intensity;
 					Snapshot.SkyColor = Sky->LightColor;
+					Snapshot.bSkyLowerHemisphereIsBlack = Sky->bLowerHemisphereIsBlack;
+					Snapshot.SkyLowerHemisphereColor = Sky->LowerHemisphereColor;
 				}
 			}
 			else if (UExponentialHeightFogComponent* HeightFog = Cast<UExponentialHeightFogComponent>(Part))
@@ -334,6 +395,16 @@ void ASnorkelerVenue::CaptureWorld()
 			{
 				Snapshot.Clouds.Add(Cloud);
 				Snapshot.CloudVisible.Add(Cloud->GetVisibleFlag());
+			}
+			else if (USkyAtmosphereComponent* Atmos = Cast<USkyAtmosphereComponent>(Part))
+			{
+				if (!Snapshot.SkyAtmosphere.IsValid())
+				{
+					Snapshot.SkyAtmosphere = Atmos;
+					Snapshot.SkyLuminanceFactor = Atmos->SkyLuminanceFactor;
+					Snapshot.RayleighScatteringScale = Atmos->RayleighScatteringScale;
+					Snapshot.MieScatteringScale = Atmos->MieScatteringScale;
+				}
 			}
 			else if (UStaticMeshComponent* MeshPart = Cast<UStaticMeshComponent>(Part))
 			{
@@ -376,6 +447,46 @@ void ASnorkelerVenue::CaptureWorld()
 
 void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 {
+	if (UDirectionalLightComponent* Sun = Snapshot.Sun.Get())
+	{
+		Sun->SetAtmosphereSunLight(Snapshot.bSunAtmosphere);
+		Sun->SetCastShadows(Snapshot.bSunCastShadows);
+		if (Sun->LightFunctionMaterial != Snapshot.SunLightFunction.Get())
+		{
+			Sun->SetLightFunctionMaterial(Snapshot.SunLightFunction.Get());
+		}
+	}
+	if (USkyLightComponent* Sky = Snapshot.SkyLight.Get())
+	{
+		Sky->bLowerHemisphereIsBlack = Snapshot.bSkyLowerHemisphereIsBlack;
+		Sky->SetLowerHemisphereColor(Snapshot.SkyLowerHemisphereColor);
+	}
+	if (USkyAtmosphereComponent* Atmos = Snapshot.SkyAtmosphere.Get())
+	{
+		Atmos->SetSkyLuminanceFactor(Snapshot.SkyLuminanceFactor);
+		Atmos->SetRayleighScatteringScale(Snapshot.RayleighScatteringScale);
+		Atmos->SetMieScatteringScale(Snapshot.MieScatteringScale);
+	}
+	if (APostProcessVolume* PPV = Snapshot.GlobalPP.Get())
+	{
+		PPV->Settings.bOverride_AutoExposureMinBrightness = Snapshot.bHadAutoExpMin;
+		PPV->Settings.AutoExposureMinBrightness = Snapshot.AutoExpMin;
+		PPV->Settings.bOverride_AutoExposureMaxBrightness = Snapshot.bHadAutoExpMax;
+		PPV->Settings.AutoExposureMaxBrightness = Snapshot.AutoExpMax;
+	}
+	ApplyUnderwaterPostProcessForVenue(NewVenue);
+
+	if (NewVenue == EUwhVenue::Night)
+	{
+		ApplyNightWorldLook();
+		return;
+	}
+	if (NewVenue == EUwhVenue::Natatorium)
+	{
+		ApplyNatatoriumWorldLook();
+		return;
+	}
+
 	const bool bIndoor = (NewVenue == EUwhVenue::Indoor);
 	const bool bBeach = (NewVenue == EUwhVenue::Beach);
 
@@ -401,6 +512,10 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 		Sky->Intensity = Snapshot.SkyIntensity * FMath::Max(0.f, IntensityScale);
 		Sky->LightColor = Colour;
 		Sky->MarkRenderStateDirty();
+		if (PreviousVenue == EUwhVenue::Night || PreviousVenue == EUwhVenue::Natatorium)
+		{
+			BeginSkyCaptureFlush(Sky->Intensity, false);
+		}
 	}
 	if (UExponentialHeightFogComponent* HeightFog = Snapshot.Fog.Get())
 	{
@@ -447,6 +562,7 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 			if (!WaterMID) { WaterMID = UMaterialInstanceDynamic::Create(Original, this); }
 			if (WaterMID)
 			{
+				WaterMID->ClearParameterValues();
 				WaterMID->SetVectorParameterValue(TEXT("SkyHorizonColor"), bIndoor ? IndoorWaterHorizonColor : BeachWaterHorizonColor);
 				WaterMID->SetVectorParameterValue(TEXT("SkyZenithColor"), bIndoor ? IndoorWaterZenithColor : BeachWaterZenithColor);
 				WaterMID->SetScalarParameterValue(TEXT("SkyStrength"), bIndoor ? IndoorWaterSkyStrength : BeachWaterSkyStrength);
@@ -482,6 +598,16 @@ void ASnorkelerVenue::EnsureBuilt(EUwhVenue ForVenue)
 	{
 		bBeachBuilt = true;
 		BuildBeach();
+	}
+	else if (ForVenue == EUwhVenue::Night && !bNightBuilt)
+	{
+		bNightBuilt = true;
+		BuildNight();
+	}
+	else if (ForVenue == EUwhVenue::Natatorium && !bNatatoriumBuilt)
+	{
+		bNatatoriumBuilt = true;
+		BuildNatatorium();
 	}
 }
 
@@ -1311,4 +1437,17 @@ void ASnorkelerVenue::BuildOutdoor()
 	AddShower(OutdoorParts, FVector(5330.0, 2980.0, 0.0), FVector(-1.0, -1.0, 0.0));
 
 	FinishParts(OutdoorParts);
+}
+
+void ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(UWorld* World)
+{
+	if (!World) { return; }
+	for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt)
+	{
+		if (IsValid(*VIt))
+		{
+			(*VIt)->ApplyUnderwaterPostProcessForVenue((*VIt)->GetVenue());
+			break;
+		}
+	}
 }

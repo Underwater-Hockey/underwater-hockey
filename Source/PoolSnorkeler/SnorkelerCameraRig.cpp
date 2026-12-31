@@ -4,6 +4,7 @@
 #include "PoolSnorkeler.h"
 #include "PuckActor.h"
 #include "SnorkelerGameMode.h"
+#include "SnorkelerVenue.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
@@ -593,6 +594,7 @@ void ASnorkelerCameraRigPawn::ConfigureCameraPostProcess()
 	S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 1.5f;
 	S.bOverride_VignetteIntensity = true;    S.VignetteIntensity = 0.35f;
 	RigCamera->PostProcessBlendWeight = 1.f;
+	ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(GetWorld());
 }
 
 void ASnorkelerCameraRigPawn::BuildDressing()
