@@ -76,6 +76,12 @@ void ASnorkelerVenue::BeginSkyCaptureFlush(float SettledSkyIntensity, bool bDefe
 	if (!Sky || !World || !FApp::CanEverRender() || !Sky->IsRealTimeCaptureEnabled())
 	{
 		bPendingSettledSkyIntensity = false;
+		// No capture to wait for, so a held intensity must become the settled one now.
+		if (bDeferIntensity && Sky)
+		{
+			Sky->Intensity = SettledSkyIntensity;
+			Sky->MarkRenderStateDirty();
+		}
 		return;
 	}
 
