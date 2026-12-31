@@ -66,7 +66,6 @@ struct FSnorkelerVenueWorldSnapshot
 	TWeakObjectPtr<UDirectionalLightComponent> Sun;
 	float SunIntensity = 0.f;
 	FColor SunColor = FColor::White;
-	FRotator SunRotation = FRotator(-48.f, 35.f, 0.f);
 	bool bSunAtmosphere = true;
 	bool bSunCastShadows = true;
 	TWeakObjectPtr<UMaterialInterface> SunLightFunction;
@@ -85,6 +84,8 @@ struct FSnorkelerVenueWorldSnapshot
 	TWeakObjectPtr<USkyLightComponent> SkyLight;
 	float SkyIntensity = 0.f;
 	FColor SkyColor = FColor::White;
+	bool bSkyLowerHemisphereIsBlack = true;
+	FLinearColor SkyLowerHemisphereColor = FLinearColor::Black;
 
 	TWeakObjectPtr<UExponentialHeightFogComponent> Fog;
 	float FogDensity = 0.f;
@@ -160,6 +161,11 @@ public:
 #if !UE_BUILD_SHIPPING
 	const FSnorkelerVenueWorldSnapshot& GetWorldSnapshotForTest() const { return Snapshot; }
 	int32 GetVisiblePartCountForTest(EUwhVenue ForVenue) const;
+	int32 GetBuiltMaterialCountForTest() const { return BuiltMaterials.Num(); }
+	int32 GetNightPoolPartCountForTest() const { return NightPoolParts.Num(); }
+	int32 GetNightLightCountForTest() const { return NightLights.Num(); }
+	const TArray<FVector>& GetNightMastPositionsForTest() const { return NightMastPositions; }
+	TArray<FVector> GetNightDeckLightPositionsForTest() const;
 #endif
 	/** Re-apply venue underwater post-process MID to every active camera in the world. */
 	void ApplyUnderwaterPostProcessForVenue(EUwhVenue NewVenue);
@@ -172,8 +178,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> DeckMaterial;
 	/** Trusses and mullions. */
 	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> MetalMaterial;
-	/** Additive unlit glow halo (M_SplashRing) for night deck light pools and lamp halos. */
-	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> SplashRingMaterial;
+	/** Additive unlit soft radial/rectangular glow (M_SoftGlow) for night lamps, deck pools, windows, and daylight glass. */
+	UPROPERTY(EditAnywhere, Category = "Venue|Materials") TSoftObjectPtr<UMaterialInterface> SoftGlowMaterial;
 
 	// ---- indoor --------------------------------------------------------------------------------
 	/** Sun intensity as a fraction of the level's own. The roof casts no shadow (a shadowed hall
@@ -302,6 +308,7 @@ protected:
 
 	UPROPERTY() TObjectPtr<UStaticMesh> CubeMesh;
 	UPROPERTY() TObjectPtr<UStaticMesh> CylinderMesh;
+	UPROPERTY() TObjectPtr<UStaticMesh> PlaneMesh;
 	UPROPERTY() TObjectPtr<UMaterialInterface> FallbackMaterial;
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> IndoorParts;
@@ -309,6 +316,13 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NightParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NightPoolParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UPointLightComponent>> NightLights;
+	TArray<FVector> NightMastPositions;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightLensMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightUwCoreMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightUwHaloMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightDeckGlowMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightFloodHaloMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> NightFloodHeadMID;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> NatatoriumParts;
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> NatatoriumTexts;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> UnderwaterPPMID;

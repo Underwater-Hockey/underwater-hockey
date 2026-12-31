@@ -58,18 +58,20 @@ ASnorkelerVenue::ASnorkelerVenue()
 	// The same three engine assets AOlympicPoolActor finds, so they are already in the cook.
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> MatFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	CubeMesh = CubeFinder.Object;
 	CylinderMesh = CylFinder.Object;
+	PlaneMesh = PlaneFinder.Object;
 	FallbackMaterial = MatFinder.Object;
 
 	// Soft paths; every one of these is referenced by PoolLevel itself (pool actor properties), so
 	// the cooker ships them without a DirectoriesToAlwaysCook entry.
 	auto Soft = [](const TCHAR* Path) { return TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(Path)); };
-	PlasticMaterial = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
-	DeckMaterial    = Soft(TEXT("/Game/Pool/Materials/M_Deck.M_Deck"));
-	MetalMaterial      = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
-	SplashRingMaterial = Soft(TEXT("/Game/Pool/Materials/M_SplashRing.M_SplashRing"));
+	PlasticMaterial  = Soft(TEXT("/Game/Pool/Materials/M_Plastic.M_Plastic"));
+	DeckMaterial     = Soft(TEXT("/Game/Pool/Materials/M_Deck.M_Deck"));
+	MetalMaterial    = Soft(TEXT("/Game/Pool/Materials/M_Metal.M_Metal"));
+	SoftGlowMaterial = Soft(TEXT("/Game/Pool/Materials/M_SoftGlow.M_SoftGlow"));
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +362,6 @@ void ASnorkelerVenue::CaptureWorld()
 					Snapshot.Sun = DirLight;
 					Snapshot.SunIntensity = DirLight->Intensity;
 					Snapshot.SunColor = DirLight->LightColor;
-					Snapshot.SunRotation = DirLight->GetComponentRotation();
 					Snapshot.bSunAtmosphere = DirLight->bAtmosphereSunLight;
 					Snapshot.bSunCastShadows = DirLight->CastShadows;
 					Snapshot.SunLightFunction = DirLight->LightFunctionMaterial;
@@ -373,6 +374,8 @@ void ASnorkelerVenue::CaptureWorld()
 					Snapshot.SkyLight = Sky;
 					Snapshot.SkyIntensity = Sky->Intensity;
 					Snapshot.SkyColor = Sky->LightColor;
+					Snapshot.bSkyLowerHemisphereIsBlack = Sky->bLowerHemisphereIsBlack;
+					Snapshot.SkyLowerHemisphereColor = Sky->LowerHemisphereColor;
 				}
 			}
 			else if (UExponentialHeightFogComponent* HeightFog = Cast<UExponentialHeightFogComponent>(Part))
@@ -443,13 +446,17 @@ void ASnorkelerVenue::ApplyWorldLook(EUwhVenue NewVenue)
 {
 	if (UDirectionalLightComponent* Sun = Snapshot.Sun.Get())
 	{
-		Sun->SetWorldRotation(Snapshot.SunRotation);
 		Sun->SetAtmosphereSunLight(Snapshot.bSunAtmosphere);
 		Sun->SetCastShadows(Snapshot.bSunCastShadows);
 		if (Sun->LightFunctionMaterial != Snapshot.SunLightFunction.Get())
 		{
 			Sun->SetLightFunctionMaterial(Snapshot.SunLightFunction.Get());
 		}
+	}
+	if (USkyLightComponent* Sky = Snapshot.SkyLight.Get())
+	{
+		Sky->bLowerHemisphereIsBlack = Snapshot.bSkyLowerHemisphereIsBlack;
+		Sky->SetLowerHemisphereColor(Snapshot.SkyLowerHemisphereColor);
 	}
 	if (USkyAtmosphereComponent* Atmos = Snapshot.SkyAtmosphere.Get())
 	{

@@ -18,6 +18,7 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Containers/Ticker.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
@@ -500,19 +501,31 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 						TEXT("Natatorium sets coach camera roof limit Z=1420"));
 				}
 
-				// Return to Outdoor via menu and check exact snapshot restoration
+				// Return to Outdoor via menu and check exact snapshot restoration (including SkyAtmosphere, SkyLight lower hemisphere, and GlobalPP exposure)
 				PC->ChooseMenuItem(SnorkelerMenuAction_VenueFirst + static_cast<int32>(EUwhVenue::Outdoor));
 				UDirectionalLightComponent* Sun = Snap.Sun.Get();
 				USkyLightComponent* Sky = Snap.SkyLight.Get();
 				UExponentialHeightFogComponent* Fog = Snap.Fog.Get();
+				USkyAtmosphereComponent* Atmos = Snap.SkyAtmosphere.Get();
+				APostProcessVolume* PPV = Snap.GlobalPP.Get();
 				const bool bRestored =
 					(!Sun || (FMath::IsNearlyEqual(Sun->Intensity, Snap.SunIntensity, 0.01f)
 						&& Sun->LightColor == Snap.SunColor
 						&& Sun->bAtmosphereSunLight == Snap.bSunAtmosphere
 						&& Sun->CastShadows == Snap.bSunCastShadows
 						&& Sun->LightFunctionMaterial == Snap.SunLightFunction.Get()))
-					&& (!Sky || (FMath::IsNearlyEqual(Sky->Intensity, Snap.SkyIntensity, 0.01f) && Sky->LightColor == Snap.SkyColor))
+					&& (!Sky || (FMath::IsNearlyEqual(Sky->Intensity, Snap.SkyIntensity, 0.01f)
+						&& Sky->LightColor == Snap.SkyColor
+						&& Sky->bLowerHemisphereIsBlack == Snap.bSkyLowerHemisphereIsBlack
+						&& Sky->LowerHemisphereColor.Equals(Snap.SkyLowerHemisphereColor, 1e-3f)))
 					&& (!Fog || FMath::IsNearlyEqual(Fog->FogDensity, Snap.FogDensity, 1e-4f))
+					&& (!Atmos || (Atmos->SkyLuminanceFactor.Equals(Snap.SkyLuminanceFactor, 1e-3f)
+						&& FMath::IsNearlyEqual(Atmos->RayleighScatteringScale, Snap.RayleighScatteringScale, 1e-4f)
+						&& FMath::IsNearlyEqual(Atmos->MieScatteringScale, Snap.MieScatteringScale, 1e-4f)))
+					&& (!PPV || (PPV->Settings.bOverride_AutoExposureMinBrightness == Snap.bHadAutoExpMin
+						&& FMath::IsNearlyEqual(PPV->Settings.AutoExposureMinBrightness, Snap.AutoExpMin, 1e-3f)
+						&& PPV->Settings.bOverride_AutoExposureMaxBrightness == Snap.bHadAutoExpMax
+						&& FMath::IsNearlyEqual(PPV->Settings.AutoExposureMaxBrightness, Snap.AutoExpMax, 1e-3f)))
 					&& (!Snap.Water.Get() || Snap.Water.Get()->GetMaterial(0) == Snap.WaterMaterial.Get());
 				S->Check(bRestored, *FString::Printf(TEXT("exact OUTDOOR restore after %s"), ASnorkelerVenue::GetVenueToken(V)));
 			}
@@ -550,6 +563,49 @@ void ASnorkelerPlayerController::VenueSmokeTest(const FString& Options)
 			Venue->SetVenue(EUwhVenue::Night, false);
 			S->Check(Venue->GetVenue() == EUwhVenue::Night && Venue->GetVisiblePartCountForTest(EUwhVenue::Night) > 0,
 				TEXT("Night works in 25m pool"));
+
+			// Item #15: verify deck light positions match floodlight masts in 25m and 50m pools,
+			// and verify zero growth of components or MIDs across repeated pool-size switches.
+			auto CheckMastsAndLights = [&](const TCHAR* PoolLabel)
+			{
+				const TArray<FVector>& Masts = Venue->GetNightMastPositionsForTest();
+				const TArray<FVector> DeckLights = Venue->GetNightDeckLightPositionsForTest();
+				const bool bDesktop = World->GetFeatureLevel() > ERHIFeatureLevel::ES3_1;
+				bool bMatched = (Masts.Num() == 6);
+				if (bDesktop)
+				{
+					bMatched = bMatched && (DeckLights.Num() == Masts.Num());
+					for (int32 i = 0; bMatched && i < Masts.Num(); ++i)
+					{
+						if (FMath::Abs(DeckLights[i].X - Masts[i].X) > 1.0
+							|| FMath::Abs(DeckLights[i].Y - Masts[i].Y) > 150.0)
+						{
+							bMatched = false;
+						}
+					}
+				}
+				else
+				{
+					bMatched = bMatched && (Venue->GetNightLightCountForTest() == 0);
+				}
+				S->Check(bMatched, *FString::Printf(TEXT("Night lights match mast positions in %s pool"), PoolLabel));
+			};
+			CheckMastsAndLights(TEXT("25m"));
+
+			const int32 BaseMats = Venue->GetBuiltMaterialCountForTest();
+			const int32 BasePoolParts = Venue->GetNightPoolPartCountForTest();
+			const int32 BaseLights = Venue->GetNightLightCountForTest();
+			for (int32 Cycle = 0; Cycle < 3; ++Cycle)
+			{
+				GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool50m, EUwhCourtSize::Standard);
+				if (Cycle == 0) { CheckMastsAndLights(TEXT("50m")); }
+				GM->ApplyPoolAndCourtSize(EUwhPoolSize::Pool25m, EUwhCourtSize::Club);
+			}
+			S->Check(Venue->GetBuiltMaterialCountForTest() == BaseMats
+				&& Venue->GetNightPoolPartCountForTest() == BasePoolParts
+				&& Venue->GetNightLightCountForTest() == BaseLights,
+				TEXT("no growth of Night components or material instances after repeated pool switches"));
+
 			Venue->SetVenue(EUwhVenue::Natatorium, false);
 			S->Check(Venue->GetVenue() == EUwhVenue::Natatorium && Venue->GetVisiblePartCountForTest(EUwhVenue::Natatorium) > 0,
 				TEXT("Natatorium works in 25m pool"));

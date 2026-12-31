@@ -108,7 +108,7 @@ void ACoachCameraPawn::BeginPlay()
 		S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 1.5f;
 		S.bOverride_VignetteIntensity = true;    S.VignetteIntensity = 0.45f;
 		Camera->PostProcessBlendWeight = 0.f;
-	ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(GetWorld());
+		ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(GetWorld());
 	}
 }
 

@@ -1368,7 +1368,7 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 			else if (TileVenue == EUwhVenue::Natatorium) { Bands = NatatoriumBands; BandCount = UE_ARRAY_COUNT(NatatoriumBands); }
 
 			const float SwatchInset = Pt(5.f);
-			const float VenueInset = Pt(8.f);
+			const float VenueInset = Pt(6.f);
 			const float VenueTextW = ItemW - VenueInset * 2.f;
 			const float SwatchH = ItemH * 0.45f - SwatchInset;
 			for (int32 Band = 0; Band < BandCount; ++Band)
@@ -1377,8 +1377,8 @@ void ASnorkelerHUD::DrawMenuItem(const FSnorkelerMenuItem& Item)
 					ItemW - SwatchInset * 2.f, SwatchH * (Bands[Band].To - Bands[Band].From));
 			}
 			const float TextTop = ItemTop + ItemH * 0.45f + Pt(6.f);
-			const float VenueLabelPt = FitUiTextSize(Item.Label, 15.f, 10.f, true, VenueTextW);
-			const float VenueDetailPt = FitUiTextSize(Item.Detail, 11.5f, 8.f, false, VenueTextW);
+			const float VenueLabelPt = FitUiTextSize(Item.Label, 15.f, 8.5f, true, VenueTextW);
+			const float VenueDetailPt = FitUiTextSize(Item.Detail, 11.5f, 6.8f, false, VenueTextW);
 			DrawUiText(FitUiText(Item.Label, VenueLabelPt, true, VenueTextW), ItemLeft + VenueInset, TextTop, VenueLabelPt, true, UiTextColor);
 			DrawUiText(FitUiText(Item.Detail, VenueDetailPt, false, VenueTextW), ItemLeft + VenueInset, TextTop + Pt(VenueLabelPt * SnorkelerHudLineHeight) + Pt(2.f), VenueDetailPt, false, UiSecondaryTextColor);
 		}
