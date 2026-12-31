@@ -2351,18 +2351,17 @@ bool ASnorkelerGameMode::SetCourtSize(EUwhCourtSize NewSize, bool bSaveChoice, b
 bool ASnorkelerGameMode::SetPoolSize(EUwhPoolSize NewSize, bool bSaveChoice, bool bForceImmediate)
 {
 	if (NewSize >= EUwhPoolSize::Count) { NewSize = EUwhPoolSize::Pool50m; }
-	const EUwhCourtSize EffectiveCourt = UwhEffectiveCourtSize(NewSize, PendingCourtSize);
+	const EUwhCourtSize DesiredCourt = (NewSize == EUwhPoolSize::Pool50m && (PendingPoolSize == EUwhPoolSize::Pool25m || ActivePoolSize == EUwhPoolSize::Pool25m))
+		? LoadSavedCourtSize()
+		: PendingCourtSize;
+	const EUwhCourtSize EffectiveCourt = UwhEffectiveCourtSize(NewSize, DesiredCourt);
 
 	const bool bMatchRunning = bSetupChosen && !bAwaitingSetup;
 	if (!bForceImmediate && bMatchRunning)
 	{
 		PendingPoolSize = NewSize;
 		PendingCourtSize = EffectiveCourt;
-		if (bSaveChoice)
-		{
-			SavePoolSizeChoice(NewSize);
-			if (NewSize == EUwhPoolSize::Pool25m) { SaveCourtSizeChoice(EUwhCourtSize::Club); }
-		}
+		if (bSaveChoice) { SavePoolSizeChoice(NewSize); }
 		UE_LOG(LogSnorkeler, Log, TEXT("[Pool] %s queued for next game (active pool remains %s)"),
 			UwhPoolSizeToken(NewSize), UwhPoolSizeToken(ActivePoolSize));
 		return false;
@@ -2370,11 +2369,7 @@ bool ASnorkelerGameMode::SetPoolSize(EUwhPoolSize NewSize, bool bSaveChoice, boo
 
 	ApplyPoolAndCourtSize(NewSize, EffectiveCourt);
 	const bool bHonoured = (ActivePoolSize == NewSize);
-	if (bSaveChoice)
-	{
-		SavePoolSizeChoice(ActivePoolSize);
-		if (ActivePoolSize == EUwhPoolSize::Pool25m) { SaveCourtSizeChoice(ActiveCourtSize); }
-	}
+	if (bSaveChoice) { SavePoolSizeChoice(ActivePoolSize); }
 	return bHonoured;
 }
 
@@ -2892,7 +2887,7 @@ void ASnorkelerGameMode::ApplyPoolWorldVisualsAndBounds()
 		}
 		if (AUwhDeckRefereeStation* const Station = SignalStation.Get())
 		{
-			Station->SetActorLocation(FVector(CourtGeom.signal_station_spot.x, CourtGeom.signal_station_spot.y, 0.0));
+			Station->SetActorLocation(FVector(SignalStationX, CourtGeom.signal_station_spot.y, 0.0));
 		}
 		for (TActorIterator<ASnorkelerWaterVfx> It(World); It; ++It) { It->SetWaterBounds(PoolBox); }
 	}

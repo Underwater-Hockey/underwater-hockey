@@ -128,6 +128,8 @@ void AOlympicPoolActor::ApplyPoolLayout(const FBox& WorldPoolBox, int32 InLaneCo
 	SetActorLocation(TargetLoc);
 	PoolLength = NewL;
 	PoolWidth = NewW;
+	LaneRopeGapMinX = FMath::Clamp(1250.f - static_cast<float>(WorldPoolBox.Min.X), 0.f, PoolLength);
+	LaneRopeGapMaxX = FMath::Clamp(3750.f - static_cast<float>(WorldPoolBox.Min.X), 0.f, PoolLength);
 	LaneCount = FMath::Max(1, InLaneCount);
 	LaneSideMargin = FMath::Max(0.f, InLaneSideMargin);
 	WaterLevelBelowDeck = FMath::Max(0.f, static_cast<float>(-WorldPoolBox.Max.Z));
