@@ -7,6 +7,8 @@
 //   - Section 1.1.2: playing area 21-25 m long x 12-15 m wide.
 //     * Standard: 25 x 15 m (2500 x 1500 cm)
 //     * Club:     21 x 12 m (2100 x 1200 cm), same centre (2500, 1250)
+//   - Section 1.1.3: water depth 2.0-3.65 m (uniform 3.0 m kept for both pools so
+//     play, dives and breath remain directly comparable).
 //   - Section 1.1.7-1.1.10 (fixed, do NOT scale with court size):
 //     * 3 m solid goal area semi-circle, 6 m dotted penalty shot semi-circle,
 //       penalty spot on the 3 m arc apex, 1 m corner arcs, centre spot at centre.
@@ -29,6 +31,12 @@ enum class ECourtSize : uint8_t
 {
 	Standard = 0, // 25 x 15 m (CMAS championship maximum)
 	Club     = 1, // 21 x 12 m (CMAS club minimum)
+};
+
+enum class EPoolSize : uint8_t
+{
+	Pool50m = 0,  // 50 x 25 m Olympic FR pool (10 x 2.5 m lanes)
+	Pool25m = 1,  // 25 x 16 m club pool (6 x 2.5 m lanes + 0.5 m side margins; club court only)
 };
 
 struct Vec3
@@ -66,9 +74,16 @@ struct CourtGeometry
 {
 	ECourtSize size = ECourtSize::Standard;
 	const char* id = "standard";
+	EPoolSize pool_size = EPoolSize::Pool50m;
+	const char* pool_id = "50m";
 
-	// Pool water volume (50 x 25 m FR pool, floor -300 cm, surface -10 cm).
+	// Pool water volume (floor -300 cm, surface -10 cm).
+	//   50 m: X    0..5000, Y   0..2500 (50 x 25 m, 10 lanes x 2.5 m)
+	//   25 m: X 1250..3750, Y 590..2190 (25 x 16 m,  6 lanes x 2.5 m + 0.5 m side edges)
 	Box3 pool;
+	int32_t lane_count = 10;
+	double lane_width = 250.0;
+	double lane_side_margin = 0.0;
 
 	// Playing area (goal line to goal line, sideline to sideline).
 	Box3 court;
@@ -100,17 +115,40 @@ struct CourtGeometry
 	double arena_wall_inset = 150.0;
 	double white_restart_x = 1364.0;
 	double black_restart_x = 3636.0;
-	double default_restart_y = 1375.0;  // centre of lane 5 (pool mid Y + 125)
+	double default_restart_y = 1375.0;  // centre of lane 5 (court mid Y + 125)
 	Vec3   human_park_spot{ 600.0, 1250.0, -65.0 };
+
+	// Belt camera geometry along the south pool wall (cm).
+	double belt_min_x = 150.0;
+	double belt_max_x = 4850.0;
+	double belt_y = 90.0;
+	double belt_z = -155.0;
+
+	// Deck-edge fixtures & outer deck footprint (cm).
+	Vec3 ref_table_spot{ 2500.0, -270.0, 0.0 };
+	Box3 reserved_deck_box;
+	Vec3 signal_station_spot{ 2950.0, 0.0, 0.0 };
+	Box3 deck_outer;
 
 	// Default north-side substitution boxes (CMAS Vol. 1 / 15.2).
 	Box3 white_sub_box;
 	Box3 black_sub_box;
 
+	double PoolLength() const  { return pool.LengthX(); }
+	double PoolWidth() const   { return pool.WidthY(); }
+	double PoolMinX() const    { return pool.min.x; }
+	double PoolMaxX() const    { return pool.max.x; }
+	double PoolMinY() const    { return pool.min.y; }
+	double PoolMaxY() const    { return pool.max.y; }
 	double CourtLength() const { return court.LengthX(); }
 	double CourtWidth() const  { return court.WidthY(); }
 	double FloorZ() const      { return pool.min.z; }
 	double SurfaceZ() const    { return pool.max.z; }
+
+	double LaneCentreY(int32_t lane) const
+	{
+		return pool.min.y + lane_side_margin + (static_cast<double>(lane) + 0.5) * lane_width;
+	}
 
 	double GoalX(bool bBlackTeam) const
 	{
@@ -157,6 +195,17 @@ inline const char* CourtSizeId(ECourtSize size)
 	return (size == ECourtSize::Club) ? "club" : "standard";
 }
 
+inline const char* PoolSizeId(EPoolSize pool_size)
+{
+	return (pool_size == EPoolSize::Pool25m) ? "25m" : "50m";
+}
+
+inline ECourtSize EffectiveCourtSize(EPoolSize pool_size, ECourtSize requested)
+{
+	// Standard 25 x 15 m court does not fit in a 25 m pool; 25 m always plays Club (21 x 12 m).
+	return (pool_size == EPoolSize::Pool25m) ? ECourtSize::Club : requested;
+}
+
 inline bool ParseCourtSize(const std::string& raw, ECourtSize& out)
 {
 	std::string s;
@@ -181,18 +230,61 @@ inline bool ParseCourtSize(const std::string& raw, ECourtSize& out)
 	return false;
 }
 
-inline CourtGeometry MakeCourtGeometry(ECourtSize size)
+inline bool ParsePoolSize(const std::string& raw, EPoolSize& out)
+{
+	std::string s;
+	s.reserve(raw.size());
+	for (unsigned char c : raw)
+	{
+		if (!std::isspace(c))
+		{
+			s.push_back(static_cast<char>(std::tolower(c)));
+		}
+	}
+	if (s.empty() || s == "50m" || s == "50" || s == "olympic" || s == "long" || s == "50x25" || s == "50x25m")
+	{
+		out = EPoolSize::Pool50m;
+		return true;
+	}
+	if (s == "25m" || s == "25" || s == "club" || s == "short" || s == "25x16" || s == "25x16m")
+	{
+		out = EPoolSize::Pool25m;
+		return true;
+	}
+	return false;
+}
+
+inline CourtGeometry MakeCourtGeometry(ECourtSize size, EPoolSize pool_size = EPoolSize::Pool50m)
 {
 	CourtGeometry g;
-	g.size = size;
-	g.id = CourtSizeId(size);
+	g.pool_size = pool_size;
+	g.pool_id = PoolSizeId(pool_size);
+	g.size = EffectiveCourtSize(pool_size, size);
+	g.id = CourtSizeId(g.size);
 
-	g.pool = Box3{ Vec3{ 0.0, 0.0, -300.0 }, Vec3{ 5000.0, 2500.0, -10.0 } };
+	if (pool_size == EPoolSize::Pool25m)
+	{
+		// 25 x 16 m club pool wrapped around the shared court centre (2500, 1250):
+		// X 1250..3750 (156 cm behind each club kerb outer face at 1406 / 3594),
+		// Y  590..2190 (6 lanes x 250 cm + 50 cm each side; keeps club north sub boxes Y 1860..2160 in water).
+		g.pool = Box3{ Vec3{ 1250.0, 590.0, -300.0 }, Vec3{ 3750.0, 2190.0, -10.0 } };
+		g.lane_count = 6;
+		g.lane_width = 250.0;
+		g.lane_side_margin = 50.0;
+	}
+	else
+	{
+		g.pool = Box3{ Vec3{ 0.0, 0.0, -300.0 }, Vec3{ 5000.0, 2500.0, -10.0 } };
+		g.lane_count = 10;
+		g.lane_width = 250.0;
+		g.lane_side_margin = 0.0;
+	}
 
-	const double cx = 0.5 * (g.pool.min.x + g.pool.max.x); // 2500
-	const double cy = 0.5 * (g.pool.min.y + g.pool.max.y); // 1250
-	const double len = (size == ECourtSize::Club) ? 2100.0 : 2500.0;
-	const double wid = (size == ECourtSize::Club) ? 1200.0 : 1500.0;
+	// Court centre stays fixed at (2500, 1250) in both pools.
+	const double cx = 2500.0;
+	const double cy = 1250.0;
+	const double len = (g.size == ECourtSize::Club) ? 2100.0 : 2500.0;
+	const double wid = (g.size == ECourtSize::Club) ? 1200.0 : 1500.0;
 
 	const double x0 = cx - 0.5 * len; // 1250 (standard) / 1450 (club)
 	const double x1 = cx + 0.5 * len; // 3750 (standard) / 3550 (club)
@@ -236,8 +328,25 @@ inline CourtGeometry MakeCourtGeometry(ECourtSize size)
 	g.arena_wall_inset = 150.0;
 	g.white_restart_x = g.arena.min.x + g.arena_wall_inset;
 	g.black_restart_x = g.arena.max.x - g.arena_wall_inset;
-	g.default_restart_y = cy + 125.0; // 1375 (centre of lane 5)
-	g.human_park_spot = Vec3{ 600.0, cy, -65.0 };
+	g.default_restart_y = cy + 125.0; // 1375
+	g.human_park_spot = (pool_size == EPoolSize::Pool25m)
+		? Vec3{ g.pool.min.x + 78.0, cy, -65.0 }  // 1328: mid-gap between west pool wall (1250) and kerb (1406)
+		: Vec3{ 600.0, cy, -65.0 };
+
+	// Belt camera along the south pool wall (90 cm off wall, 150 cm end travel margin).
+	g.belt_min_x = g.pool.min.x + 150.0;
+	g.belt_max_x = g.pool.max.x - 150.0;
+	g.belt_y = g.pool.min.y + 90.0;
+	g.belt_z = 0.5 * (g.pool.min.z + g.pool.max.z);
+
+	// Deck fixtures anchored relative to the south pool wall; outer deck matches the venue cutouts.
+	g.ref_table_spot = Vec3{ cx, g.pool.min.y - 270.0, 0.0 };
+	g.reserved_deck_box = Box3{
+		Vec3{ cx - 350.0, g.pool.min.y - 450.0, 0.0 },
+		Vec3{ cx + 350.0, g.pool.min.y - 80.0, 300.0 }
+	};
+	g.signal_station_spot = Vec3{ cx + 450.0, g.pool.min.y, 0.0 };
+	g.deck_outer = Box3{ Vec3{ -630.0, -630.0, -20.0 }, Vec3{ 5630.0, 3130.0, 0.0 } };
 
 	g.white_sub_box = g.SubBox(false, true);
 	g.black_sub_box = g.SubBox(true, true);

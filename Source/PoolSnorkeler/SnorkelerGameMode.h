@@ -125,6 +125,7 @@ public:
 	/** Centre spot of the pitch (PuckResetXY), on the floor. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetCentreSpot() const;
 	/** Playing area (goal line to goal line, sideline to sideline, floor to water surface). */
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetPoolBounds() const;
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FBox GetCourtBox() const;
 	/** Penalty spot (apex of the 3 m goal arc) for DefendingTeam's end. */
 	UFUNCTION(BlueprintPure, Category = "UWH|Arena") FVector GetPenaltySpot(EUwhTeam DefendingTeam) const;
@@ -155,6 +156,19 @@ public:
 	UFUNCTION(Exec) void Court(const FString& SizeName);
 	static EUwhCourtSize LoadSavedCourtSize();
 	static void SaveCourtSizeChoice(EUwhCourtSize Size);
+
+	// ---- pool size (UwhCourtGeometry.h; 50 m Olympic / 25 m club pool) ----
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") EUwhPoolSize GetPoolSize() const { return ActivePoolSize; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") EUwhPoolSize GetPendingPoolSize() const { return PendingPoolSize; }
+	UFUNCTION(BlueprintPure, Category = "UWH|Arena") bool HasPendingPoolSizeChange() const { return PendingPoolSize != ActivePoolSize; }
+	/** Choose a pool size (50 m / 25 m). 25 m requires the club court. Defers until next game when a match is running. */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Arena") bool SetPoolSize(EUwhPoolSize NewSize, bool bSaveChoice = true, bool bForceImmediate = false);
+	/** Apply PoolSize and CourtSize immediately (without saving to GameUserSettings.ini). */
+	UFUNCTION(BlueprintCallable, Category = "UWH|Arena") void ApplyPoolAndCourtSize(EUwhPoolSize PoolSize, EUwhCourtSize CourtSize);
+	/** Console: `Pool 50m` / `Pool 25m` (saves choice; defers if a match is running). */
+	UFUNCTION(Exec) void Pool(const FString& SizeName);
+	static EUwhPoolSize LoadSavedPoolSize();
+	static void SavePoolSizeChoice(EUwhPoolSize Size);
 
 	// ---- AI opponent --------------------------------------------------------
 	/** The AI-controlled opponent (the other team). Null until it has spawned. */
@@ -517,6 +531,9 @@ protected:
 	UwhCourt::CourtGeometry CourtGeom = UwhCourt::MakeCourtGeometry(UwhCourt::ECourtSize::Standard);
 	EUwhCourtSize ActiveCourtSize = EUwhCourtSize::Standard;
 	EUwhCourtSize PendingCourtSize = EUwhCourtSize::Standard;
+	EUwhPoolSize ActivePoolSize = EUwhPoolSize::Pool50m;
+	EUwhPoolSize PendingPoolSize = EUwhPoolSize::Pool50m;
+	void ApplyPoolWorldVisualsAndBounds();
 	bool bShippedCourtCaptured = false;
 	TArray<TWeakObjectPtr<AActor>> ShippedCourtActors;
 	TArray<bool> ShippedCourtActorCollides;

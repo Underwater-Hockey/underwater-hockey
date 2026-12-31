@@ -1884,6 +1884,7 @@ FBox ASnorkelerAIController::GetBasin(const ASnorkelerCharacter* Me) const
 			if (MC->bHasWater) { return MC->WaterBounds; }
 		}
 	}
+	if (const ASnorkelerGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr) { return GM->GetPoolBounds(); }
 	return FBox(FallbackPoolMin, FallbackPoolMax);
 }
 

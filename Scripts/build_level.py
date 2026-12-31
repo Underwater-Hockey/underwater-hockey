@@ -547,9 +547,9 @@ return lerp(0.80, BaseRough, isTile);
 """
 
 _DECK_WETNESS_HLSL = r"""
-// Organic wet splash patches & damp concrete sheen within ~5.2 m of the Olympic pool perimeter (0..5000, 0..2500).
-float dx = max(max(-WPos.x, WPos.x - 5000.0), 0.0);
-float dy = max(max(-WPos.y, WPos.y - 2500.0), 0.0);
+// Organic wet splash patches & damp concrete sheen within ~5.2 m of the active pool perimeter.
+float dx = max(max(PoolBounds.x - WPos.x, WPos.x - PoolBounds.z), 0.0);
+float dy = max(max(PoolBounds.y - WPos.y, WPos.y - PoolBounds.w), 0.0);
 float edgeDist = length(float2(dx, dy));
 float zone = 1.0 - smoothstep(70.0, 520.0, edgeDist);
 float2 p = WPos.xy * 0.0085;
@@ -591,12 +591,14 @@ def build_tile_material(tex):
     return mat
 
 
-def build_deck_material(tex):
+def build_deck_material(tex, pool_bounds_mpc=None):
     mat = new_material("M_Deck")
     base = triplanar_sample(mat, tex["deck_d"], 200.0, -200, 0)
     wpos = node(mat, unreal.MaterialExpressionWorldPosition, -650, 300)
-    wet = custom_node(mat, -420, 300, _DECK_WETNESS_HLSL, ["WPos"], "CMOT_FLOAT1", "DeckWetness")
+    pbounds = mpc_vec_param(mat, pool_bounds_mpc, "PoolBounds", -650, 420, (0.0, 0.0, POOL_L, POOL_W))
+    wet = custom_node(mat, -420, 300, _DECK_WETNESS_HLSL, ["WPos", "PoolBounds"], "CMOT_FLOAT1", "DeckWetness")
     connect(wpos, "", wet, "WPos")
+    connect(pbounds, "", wet, "PoolBounds")
     # Wet concrete darkens noticeably and turns glossy (low roughness catching sky reflections)
     darken = node(mat, unreal.MaterialExpressionLinearInterpolate, -220, 160, const_a=1.0, const_b=0.48)
     connect(wet, "", darken, "Alpha")
@@ -1202,26 +1204,37 @@ float2 hit = WPos.xy + R.xy * tFloor;
 // to their average duty (26/250) when thinner than a pixel so grazing angles never crawl or flicker.
 float fwX = max(fwidth(hit.x), 1.0);
 float fwY = max(fwidth(hit.y), 1.0);
-// Distance to nearest of the 10 lane-line centres (Y = 125 + 250*k, X in [200, 4800])
-float laneLocal = abs(frac(hit.y / 250.0) - 0.5) * 250.0;
+// Distance to nearest of the pool's lane-line centres (Y = PoolBounds.y + LaneMargin + LaneW*(k+0.5), X in [MinX+200, MaxX-200])
+float laneW = max(LaneParams.x, 10.0);
+float laneMargin = LaneParams.y;
+float laneCount = max(LaneParams.z, 1.0);
+float ly = hit.y - PoolBounds.y - laneMargin;
+float laneLocal = abs(frac(ly / laneW) - 0.5) * laneW;
 float laneSoft = max(16.0, fwY * 1.35);
 float laneRaw = 1.0 - smoothstep(max(0.0, 14.0 - laneSoft * 0.35), 14.0 + laneSoft, laneLocal);
 float laneFade = 1.0 - smoothstep(55.0, 185.0, fwY);
-float inLaneX = smoothstep(185.0 - fwX, 215.0 + fwX, hit.x) * (1.0 - smoothstep(4785.0 - fwX, 4815.0 + fwX, hit.x));
-float laneMask = lerp(0.104, laneRaw, laneFade) * inLaneX;
-// Subtle UWH court boundary (X in [1250, 3750], Y in [500, 2000]), also fwidth-softened
-float dxCourt = min(abs(hit.x - 1250.0), min(abs(hit.x - 3750.0), abs(hit.x - 2500.0)));
-float dyCourt = min(abs(hit.y - 500.0), abs(hit.y - 2000.0));
-float inCourtX = smoothstep(1235.0, 1255.0, hit.x) * (1.0 - smoothstep(3745.0, 3765.0, hit.x));
-float inCourtY = smoothstep(485.0, 505.0, hit.y) * (1.0 - smoothstep(1995.0, 2015.0, hit.y));
+float inLaneX = smoothstep(PoolBounds.x + 185.0 - fwX, PoolBounds.x + 215.0 + fwX, hit.x)
+              * (1.0 - smoothstep(PoolBounds.z - 215.0 - fwX, PoolBounds.z - 185.0 + fwX, hit.x));
+float inLaneY = smoothstep(-5.0, 5.0, ly) * (1.0 - smoothstep(laneCount * laneW - 5.0, laneCount * laneW + 5.0, ly));
+float laneMask = lerp(0.104, laneRaw, laneFade) * inLaneX * inLaneY;
+// Subtle UWH court boundary (CourtBounds), also fwidth-softened
+float courtMidX = 0.5 * (CourtBounds.x + CourtBounds.z);
+float dxCourt = min(abs(hit.x - CourtBounds.x), min(abs(hit.x - CourtBounds.z), abs(hit.x - courtMidX)));
+float dyCourt = min(abs(hit.y - CourtBounds.y), abs(hit.y - CourtBounds.w));
+float inCourtX = smoothstep(CourtBounds.x - 15.0, CourtBounds.x + 5.0, hit.x)
+               * (1.0 - smoothstep(CourtBounds.z - 5.0, CourtBounds.z + 15.0, hit.x));
+float inCourtY = smoothstep(CourtBounds.y - 15.0, CourtBounds.y + 5.0, hit.y)
+               * (1.0 - smoothstep(CourtBounds.w - 5.0, CourtBounds.w + 15.0, hit.y));
 float cSoftX = max(8.0, fwX * 1.35);
 float cSoftY = max(8.0, fwY * 1.35);
 float courtFade = 1.0 - smoothstep(25.0, 95.0, max(fwX, fwY));
 float courtMask = max((1.0 - smoothstep(0.0, 6.0 + cSoftX, dxCourt)) * inCourtY,
                       (1.0 - smoothstep(0.0, 6.0 + cSoftY, dyCourt)) * inCourtX) * 0.30 * courtFade;
 // Check whether the reflected ray hits the pool floor or a side/end wall
-float inPool = smoothstep(-35.0, 35.0, hit.x) * (1.0 - smoothstep(4965.0, 5035.0, hit.x))
-             * smoothstep(-35.0, 35.0, hit.y) * (1.0 - smoothstep(2465.0, 2535.0, hit.y));
+float inPool = smoothstep(PoolBounds.x - 35.0, PoolBounds.x + 35.0, hit.x)
+             * (1.0 - smoothstep(PoolBounds.z - 35.0, PoolBounds.z + 35.0, hit.x))
+             * smoothstep(PoolBounds.y - 35.0, PoolBounds.y + 35.0, hit.y)
+             * (1.0 - smoothstep(PoolBounds.w - 35.0, PoolBounds.w + 35.0, hit.y));
 float3 floorCol = lerp(FloorColor.rgb, LaneColor.rgb, laneMask);
 floorCol = lerp(floorCol, float3(0.42, 0.46, 0.18), courtMask * (1.0 - laneMask));
 // Very gentle tile modulation, faded out with fwidth so it never flickers in motion
@@ -1254,7 +1267,8 @@ float c1 = Tex.SampleLevel(TexSampler, uv1, mip).r;
 float c2 = Tex.SampleLevel(TexSampler, uv2, mip).r;
 float web = 0.52 * c1 + 0.48 * c2 + 0.85 * (c1 * c2);
 float lf = CausticBase + CausticGain * pow(max(web, 0.0), CausticSharpness);
-float inPool = (abs(P.x) < PoolHalf.x + 5.0 && abs(P.y) < PoolHalf.y + 5.0) ? 1.0 : 0.0;
+float inPool = (W.x > PoolBounds.x - 5.0 && W.x < PoolBounds.z + 5.0
+             && W.y > PoolBounds.y - 5.0 && W.y < PoolBounds.w + 5.0) ? 1.0 : 0.0;
 float below = saturate((WaterZ - W.z) / 15.0) * inPool;
 float focus = smoothstep(0.0, 45.0, h) * lerp(1.0, DeepContrast, saturate(h / 300.0));
 float k = focus * below;
@@ -1385,6 +1399,64 @@ def mpc_param(mat, mpc, param_name, x, y, fallback_value):
     n.set_editor_property("collection", mpc)
     n.set_editor_property("parameter_name", param_name)
     return n
+
+
+def mpc_vec_param(mat, mpc, param_name, x, y, fallback_rgba):
+    """Create a MaterialExpressionCollectionParameter for a vector parameter, or a Constant4Vector fallback."""
+    if mpc is None:
+        return node(mat, unreal.MaterialExpressionConstant4Vector, x, y,
+                    constant=unreal.LinearColor(*[float(v) for v in fallback_rgba]))
+    n = MEL.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, x, y)
+    n.set_editor_property("collection", mpc)
+    n.set_editor_property("parameter_name", param_name)
+    return n
+
+
+def build_pool_bounds_mpc():
+    """MPC_PoolBounds: runtime pool, court and lane geometry read by M_Water, M_CausticLight and M_Deck.
+
+    Defaults match the shipped 50x25 m pool, 25x15 m standard court and 10 x 2.5 m lanes verbatim.
+    """
+    path = MAT_PATH + "/MPC_PoolBounds"
+    mpc = None
+    if EAL.does_asset_exist(path):
+        mpc = unreal.load_asset(path)
+    if mpc is None:
+        mpc = AT.create_asset(
+            "MPC_PoolBounds",
+            MAT_PATH,
+            unreal.MaterialParameterCollection,
+            unreal.MaterialParameterCollectionFactoryNew(),
+        )
+    if mpc is None:
+        warn("could not create MPC_PoolBounds at " + path)
+        return None
+
+    desired = [
+        ("PoolBounds",  (0.0, 0.0, POOL_L, POOL_W)),
+        ("CourtBounds", (COURT_X0, 500.0, COURT_X1, 2000.0)),
+        ("LaneParams",  (250.0, 0.0, 10.0, 0.0)),
+    ]
+    existing = list(mpc.get_editor_property("vector_parameters") or [])
+    by_name = {}
+    for p in existing:
+        try:
+            by_name[str(p.get_editor_property("parameter_name"))] = p
+        except Exception:
+            pass
+
+    params = []
+    for pname, rgba in desired:
+        p = by_name.get(pname)
+        if p is None:
+            p = unreal.CollectionVectorParameter()
+            p.set_editor_property("parameter_name", pname)
+        p.set_editor_property("default_value", unreal.LinearColor(*rgba))
+        params.append(p)
+    mpc.set_editor_property("vector_parameters", params)
+    EAL.save_loaded_asset(mpc)
+    log("MPC built: " + mpc.get_path_name())
+    return mpc
 
 
 def build_underwater_pp(tex, quality_mpc=None):
@@ -1563,7 +1635,7 @@ def build_underwater_pp(tex, quality_mpc=None):
     return mat
 
 
-def build_caustic_light_function(tex):
+def build_caustic_light_function(tex, pool_bounds_mpc=None):
     """M_CausticLight: the Sun's light function - pool caustics as focused sunlight.
 
     Caustics used to be a screen-space term in PP_Underwater, so they existed only while the camera
@@ -1596,14 +1668,14 @@ def build_caustic_light_function(tex):
     connect(wpos, "", rel, "A")
     connect(centre, "", rel, "B")
     lf = custom_node(mat, -300, 0, _CAUSTIC_LF_HLSL,
-                     ["P", "PoolCentre", "PoolHalf", "WaterZ", "SunDirWater", "Tex", "Time",
+                     ["P", "PoolCentre", "PoolBounds", "WaterZ", "SunDirWater", "Tex", "Time",
                       "CausticBase", "CausticGain", "CausticSharpness", "CausticScale", "DeepContrast",
                       "SunAbsorbDistance"],
                      "CMOT_FLOAT1", "PoolCaustics")
     connect(rel, "", lf, "P")
     connect(centre, "", lf, "PoolCentre")
-    half = node(mat, unreal.MaterialExpressionConstant2Vector, -700, 200, r=POOL_L * 0.5, g=POOL_W * 0.5)
-    connect(half, "", lf, "PoolHalf")
+    pbounds = mpc_vec_param(mat, pool_bounds_mpc, "PoolBounds", -700, 200, (0.0, 0.0, POOL_L, POOL_W))
+    connect(pbounds, "", lf, "PoolBounds")
     sunw = node(mat, unreal.MaterialExpressionVectorParameter, -900, 300, parameter_name="SunDirWater",
                 default_value=unreal.LinearColor(-0.411, -0.288, 0.865, 1))
     sunw3 = node(mat, unreal.MaterialExpressionComponentMask, -700, 300, r=True, g=True, b=True, a=False)
@@ -1626,7 +1698,7 @@ def build_caustic_light_function(tex):
     return mat
 
 
-def build_water_material(tex, quality_mpc=None):
+def build_water_material(tex, quality_mpc=None, pool_bounds_mpc=None):
     """M_Water: translucent, two-sided pool surface that reads like real water from every angle.
 
     FRONT FACE (desktop): FRESNEL + CLARITY. What you see on a pool from above is two things added:
@@ -1962,8 +2034,12 @@ def build_water_material(tex, quality_mpc=None):
     tirfade = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2060, parameter_name="TirMirrorFade", default_value=1600.0)
     tirfz = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2140, parameter_name="TirFloorZ", default_value=-300.0)
     tirrip = node(mat, unreal.MaterialExpressionScalarParameter, 980, 2220, parameter_name="TirRippleScale", default_value=0.45)
+    tir_pbounds = mpc_vec_param(mat, pool_bounds_mpc, "PoolBounds", 820, 2240, (0.0, 0.0, POOL_L, POOL_W))
+    tir_cbounds = mpc_vec_param(mat, pool_bounds_mpc, "CourtBounds", 820, 2340, (COURT_X0, 500.0, COURT_X1, 2000.0))
+    tir_lanes = mpc_vec_param(mat, pool_bounds_mpc, "LaneParams", 820, 2440, (250.0, 0.0, 10.0, 0.0))
     tirmir = custom_node(mat, 1160, 1980, _WATER_TIR_MIRROR_HLSL,
-                         ["WPos", "CamV", "Norm", "FloorZ", "FadeDist", "TirStrength", "TirRippleScale", "FloorColor", "LaneColor", "DeepColor"],
+                         ["WPos", "CamV", "Norm", "FloorZ", "FadeDist", "TirStrength", "TirRippleScale",
+                          "FloorColor", "LaneColor", "DeepColor", "PoolBounds", "CourtBounds", "LaneParams"],
                          "CMOT_FLOAT3", "WaterTirMirror")
     connect(wpos, "", tirmir, "WPos")
     connect(camv, "", tirmir, "CamV")
@@ -1975,6 +2051,9 @@ def build_water_material(tex, quality_mpc=None):
     connect(tirfloorc, "", tirmir, "FloorColor")
     connect(tirlanec, "", tirmir, "LaneColor")
     connect(tirdeepc, "", tirmir, "DeepColor")
+    connect(tir_pbounds, "", tirmir, "PoolBounds")
+    connect(tir_cbounds, "", tirmir, "CourtBounds")
+    connect(tir_lanes, "", tirmir, "LaneParams")
     tirt = node(mat, unreal.MaterialExpressionMultiply, 1330, 1950)
     connect(tirmir, "", tirt, "A")
     connect(notwin, "", tirt, "B")
@@ -2150,9 +2229,10 @@ def build_sky_material():
 def build_materials(tex):
     stage("materials")
     quality_mpc = build_quality_mpc()
-    mats = {"quality_mpc": quality_mpc}
+    pool_bounds_mpc = build_pool_bounds_mpc()
+    mats = {"quality_mpc": quality_mpc, "pool_bounds_mpc": pool_bounds_mpc}
     for name, fn in [("tile", lambda: build_tile_material(tex)),
-                     ("deck", lambda: build_deck_material(tex)),
+                     ("deck", lambda: build_deck_material(tex, pool_bounds_mpc)),
                      ("grass", lambda: build_grass_material(tex)),
                      ("plastic", lambda: build_simple("M_Plastic", (0.8, 0.8, 0.8, 1), 0.45)),
                      ("puck", build_puck_material),
@@ -2166,8 +2246,8 @@ def build_materials(tex):
                      ("bubble", build_bubble_material),
                      ("splash_ring", build_splash_ring_material),
                      ("pp", lambda: build_underwater_pp(tex, quality_mpc)),
-                     ("caustic_lf", lambda: build_caustic_light_function(tex)),
-                     ("water", lambda: build_water_material(tex, quality_mpc)),
+                     ("caustic_lf", lambda: build_caustic_light_function(tex, pool_bounds_mpc)),
+                     ("water", lambda: build_water_material(tex, quality_mpc, pool_bounds_mpc)),
                      ("sky", build_sky_material)]:
         try:
             mats[name] = fn()

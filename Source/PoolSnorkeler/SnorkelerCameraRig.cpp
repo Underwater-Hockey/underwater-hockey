@@ -97,14 +97,7 @@ void ASnorkelerCameraRigPawn::BeginPlay()
 
 	// The pool length and the goal lines come off the game mode so the HUD's position strip matches
 	// whatever level is loaded; the header defaults are the shipped 50 m pool and 25 m court.
-	if (const ASnorkelerGameMode* GM = Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(this)))
-	{
-		PoolLengthX = GM->PoolLengthX;
-		CourtMinX = GM->GetGoalX(EUwhTeam::White);
-		CourtMaxX = GM->GetGoalX(EUwhTeam::Black);
-	}
-	BeltMaxX = FMath::Min(BeltMaxX, PoolLengthX - BeltMinX);
-	BeltX = FMath::Clamp(BeltX, BeltMinX, BeltMaxX);
+	SyncPoolAndCourtFromGameMode();
 
 	// Presentation only: a render-less process (-nullrhi, the sim harness) keeps the maths, the input
 	// and the possession and builds no meshes and plays no audio.
@@ -327,6 +320,37 @@ void ASnorkelerCameraRigPawn::SetZoom(float NewZoom)
 	ZoomTarget = FMath::Clamp(NewZoom, 1.f, MaxZoom);
 }
 
+void ASnorkelerCameraRigPawn::SyncPoolAndCourtFromGameMode()
+{
+	if (const ASnorkelerGameMode* GM = Cast<ASnorkelerGameMode>(UGameplayStatics::GetGameMode(this)))
+	{
+		const UwhCourt::CourtGeometry& Geom = GM->GetCourtGeometry();
+		PoolMinX = static_cast<float>(Geom.pool.min.x);
+		PoolLengthX = static_cast<float>(Geom.PoolLength());
+		BeltMinX = static_cast<float>(Geom.belt_min_x);
+		BeltMaxX = static_cast<float>(Geom.belt_max_x);
+		RigY = static_cast<float>(Geom.belt_y);
+		RigZ = static_cast<float>(Geom.belt_z);
+		CourtMinX = static_cast<float>(Geom.west_goal_x);
+		CourtMaxX = static_cast<float>(Geom.east_goal_x);
+	}
+	else
+	{
+		BeltMaxX = FMath::Min(BeltMaxX, PoolMinX + PoolLengthX - (BeltMinX - PoolMinX));
+	}
+	BeltX = FMath::Clamp(BeltX, BeltMinX, BeltMaxX);
+	if (DressingParts.Num() > 0 && FApp::CanEverRender())
+	{
+		for (UStaticMeshComponent* Part : DressingParts)
+		{
+			if (IsValid(Part)) { Part->DestroyComponent(); }
+		}
+		DressingParts.Empty();
+		BuildDressing();
+	}
+	ApplyTransforms();
+}
+
 void ASnorkelerCameraRigPawn::ResetRig(float StartX)
 {
 	BeltX = FMath::Clamp(StartX, BeltMinX, BeltMaxX);
@@ -362,6 +386,7 @@ FSnorkelerRigStatus ASnorkelerCameraRigPawn::GetStatus() const
 	S.bPuckTracked = bPuckTracked;
 	S.Location = RigCamera ? RigCamera->GetComponentLocation() : GetPivotLocation();
 	S.AimDirection = AimDirectionFor(PanDegrees, TiltDegrees);
+	S.PoolMinX = PoolMinX;
 	S.PoolLengthX = PoolLengthX;
 	S.CourtMinX = CourtMinX;
 	S.CourtMaxX = CourtMaxX;

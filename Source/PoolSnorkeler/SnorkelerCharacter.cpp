@@ -4751,6 +4751,7 @@ void ASnorkelerCharacter::UpdateAutoPilot(float DeltaSeconds)
 	//    the control rotation, so the player's camera is left exactly where they were looking. (The
 	//    movement component keeps the current facing while the swimmer is drifting, so this sticks.)
 	FVector Centre = FVector(2500.0, 1250.0, 0.0);
+	if (const ASnorkelerGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ASnorkelerGameMode>() : nullptr) { Centre = GM->GetPoolBounds().GetCenter(); Centre.Z = 0.0; }
 	if (const UWorld* World = GetWorld())
 	{
 		if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())

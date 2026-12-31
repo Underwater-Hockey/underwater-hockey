@@ -195,6 +195,7 @@ namespace UwhReplay
 		std::string setup;   // "1v1" | "3v3" | "6v6" | "camera" | "free" | "sim"
 		std::string venue;   // "outdoor" | "indoor" | "beach"
 		std::string court = "standard"; // "standard" | "club"
+		std::string pool = "50m";       // "50m" | "25m"
 		std::string team_white = "White";
 		std::string team_black = "Black";
 		int32_t score_white = 0;

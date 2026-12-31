@@ -240,3 +240,12 @@ Not seen yet (no editor or device view was available when this was written):
   1 cloud(s), 8 ground plane(s), water yes` (4 near grass strips plus the 4 `Ground_Far_*` strips to
   10 km). A `NO` or a `0` there means that part of the look will
   not switch.
+
+## Pool sizes (50 m and 25 m)
+
+Players can choose **POOL** (`50 M` or `25 M`) on **GAME SETTINGS** (or via console `Pool 50m|25m`). Both pool sizes work in all three venues (Outdoor, Indoor, Beach) without changing hall, garden, or beach outer boundaries — the deck expands inward to meet the smaller pool cleanly on all four sides, and deck props (referees' table, scoreboard, officials, signal station, benches, lifebuoys, clocks, signs) reposition relative to the active pool edge.
+
+- **50 m Olympic pool (`50m`, default):** `X 0..5000`, `Y 0..2500`, `Z -300..-10` (10 lanes × 2.5 m, 0 m edge margin). Supports both **Standard (`25 × 15 m`)** and **Club (`21 × 12 m`)** courts.
+- **25 m Club pool (`25m`):** `X 1250..3750`, `Y 590..2190`, `Z -300..-10` (25 × 16 m: 6 lanes × 2.5 m + 0.5 m edge margins). Keeps the `21 × 12 m` Club court centred at `(2500, 1250)` so the north substitution boxes (`Y 1860..2160`) remain in water and the end kerbs (`X 1406 / 3594`) have 156 cm clearance behind each goal. Standard `25 × 15 m` does not fit; choosing `25 M` locks **COURT** to Club.
+- **Depth:** `3.0 m` in both pools (within CMAS Underwater Hockey Rules Vol. 1, Version 13, Feb 2025, Rule 2.1: 2.00–3.65 m) so dives, breath, and play remain directly comparable.
+- **Materials:** `MPC_PoolBounds` (`PoolBounds`, `CourtBounds`, `LaneParams`) drives `M_Water` underside TIR reflection, `M_CausticLight` in-pool mask, and `M_Deck` edge wetness at runtime (falling back to 50 m defaults if the collection cannot load).

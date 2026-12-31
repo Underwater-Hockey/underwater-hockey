@@ -159,6 +159,28 @@ FBox ASnorkelerVenue::GetReservedDeckBox()
 	return FBox(FVector(2150.0, -450.0, 0.0), FVector(2850.0, -80.0, 300.0));
 }
 
+void ASnorkelerVenue::RebuildDeckForPool(const FBox& PoolBox)
+{
+	if (ActivePoolBox.Min.Equals(PoolBox.Min, 0.5) && ActivePoolBox.Max.Equals(PoolBox.Max, 0.5) && DeckParts.Num() > 0)
+	{
+		return;
+	}
+	ActivePoolBox = PoolBox;
+	if (!FApp::CanEverRender()) { return; }
+	for (UInstancedStaticMeshComponent* Part : DeckParts)
+	{
+		if (IsValid(Part)) { Part->DestroyComponent(); }
+	}
+	DeckParts.Empty();
+	for (UTextRenderComponent* Text : DeckTexts)
+	{
+		if (IsValid(Text)) { Text->DestroyComponent(); }
+	}
+	DeckTexts.Empty();
+	BuildDeck();
+	ShowParts(DeckParts, true);
+}
+
 ASnorkelerVenue* ASnorkelerVenue::FindOrSpawn(UWorld* World)
 {
 	if (!World || !FApp::CanEverRender()) { return nullptr; }
@@ -538,7 +560,7 @@ void ASnorkelerVenue::AddChecked(UInstancedStaticMeshComponent* Part, const FTra
 	// Every shape used here (engine Cube / Cylinder) is a 100 cm unit centred on its pivot.
 	const FBox InstanceBounds = FBox(FVector(-50.0), FVector(50.0)).TransformBy(Transform);
 	// Shrunk by a centimetre so a part that only touches the reserve (the hall floor's edge) passes.
-	const FBox Reserve = GetReservedDeckBox().ExpandBy(-1.0);
+	const FBox Reserve = FBox(FVector(2150.0, ActivePoolBox.Min.Y - 450.0, 0.0), FVector(2850.0, ActivePoolBox.Min.Y - 80.0, 300.0)).ExpandBy(-1.0);
 	if (InstanceBounds.Intersect(Reserve))
 	{
 		UE_LOG(LogSnorkeler, Warning, TEXT("[Venue] %s instance at %s would stand in the referees' table area; skipped"),
@@ -952,9 +974,15 @@ void ASnorkelerVenue::BuildDeck()
 	UInstancedStaticMeshComponent* const RopeRed = KitPart(DeckParts, CylinderMesh, DeckRopeRed, 0.5f);
 	UInstancedStaticMeshComponent* const RopeBlue = KitPart(DeckParts, CylinderMesh, DeckRopeBlue, 0.5f);
 
+	const double PX0 = ActivePoolBox.Min.X, PX1 = ActivePoolBox.Max.X;
+	const double PY0 = ActivePoolBox.Min.Y, PY1 = ActivePoolBox.Max.Y;
+	const double PoolLen = PX1 - PX0, PoolWid = PY1 - PY0;
+	const double PoolMidX = 0.5 * (PX0 + PX1), PoolMidY = 0.5 * (PY0 + PY1);
+	const bool bShortPool = PoolLen < 3500.0;
+
 	// --- lifeguard chair: north side, midway between the two teams' benches, facing the pool (-Y).
 	{
-		const FVector Base(2500.0, 2840.0, 0.0);
+		const FVector Base(PoolMidX, PY1 + 340.0, 0.0);
 		const double SeatZ = 175.0;
 		for (const double SX : { -1.0, 1.0 })
 		{
@@ -980,9 +1008,9 @@ void ASnorkelerVenue::BuildDeck()
 	}
 
 	// --- team benches on the north deck behind each team's sub box, backs to the pool's far side.
-	for (const double CentreX : { 2000.0, 3000.0 })
+	for (const double CentreX : { PoolMidX - 500.0, PoolMidX + 500.0 })
 	{
-		const double Y = 2900.0;
+		const double Y = PY1 + 400.0;
 		for (int32 Slat = 0; Slat < 3; ++Slat)
 		{
 			AddBox(Wood, FVector(CentreX, Y - 14.0 + Slat * 14.0, 45.0), FVector(560.0, 12.0, 4.0));
@@ -997,9 +1025,9 @@ void ASnorkelerVenue::BuildDeck()
 	}
 
 	// --- pace clocks at the west end (north corner) and the east end (south corner), facing the pool.
-	for (const FVector& ClockBase : { FVector(-430.0, 2780.0, 0.0), FVector(5430.0, -280.0, 0.0) })
+	for (const FVector& ClockBase : { FVector(PX0 - 430.0, PY1 + 280.0, 0.0), FVector(PX1 + 430.0, PY0 - 280.0, 0.0) })
 	{
-		const FVector Face = (ClockBase.X < 2500.0) ? FVector::ForwardVector : FVector::BackwardVector;
+		const FVector Face = (ClockBase.X < PoolMidX) ? FVector::ForwardVector : FVector::BackwardVector;
 		const FVector Up = FVector::UpVector;
 		const FVector Side = FVector::CrossProduct(Up, Face);
 		const FVector Centre = ClockBase + FVector(0.0, 0.0, 250.0);
@@ -1025,9 +1053,9 @@ void ASnorkelerVenue::BuildDeck()
 
 	// --- lane-rope storage reels on the east end deck: the ropes are off over the court (UWH), so
 	// they are wound up here in their FR colours. Axle along Y, on an A-frame with wheels.
-	for (const double ReelY : { 560.0, 1940.0 })
+	for (const double ReelY : { PY0 + 0.224 * PoolWid, PY1 - 0.224 * PoolWid })
 	{
-		const FVector Axle(5360.0, ReelY, 78.0);
+		const FVector Axle(PX1 + 360.0, ReelY, 78.0);
 		const double HalfW = 100.0;
 		AddRod(SteelRod, Axle - FVector(0.0, HalfW + 16.0, 0.0), Axle + FVector(0.0, HalfW + 16.0, 0.0), 4.0);
 		for (const double SY : { -1.0, 1.0 })
@@ -1053,7 +1081,7 @@ void ASnorkelerVenue::BuildDeck()
 
 	// --- kickboard rack on the west end deck, south corner.
 	{
-		const FVector Base(-420.0, 330.0, 0.0);
+		const FVector Base(PX0 - 420.0, PY0 + 330.0, 0.0);
 		for (const double SX : { -1.0, 1.0 })
 		{
 			for (const double SY : { -1.0, 1.0 })
@@ -1078,10 +1106,14 @@ void ASnorkelerVenue::BuildDeck()
 	}
 
 	// --- lifebuoys on posts, two per long side, facing the water.
-	for (const FVector& PostBase : { FVector(1500.0, -300.0, 0.0), FVector(3650.0, -300.0, 0.0),
-		FVector(1450.0, 2820.0, 0.0), FVector(3550.0, 2820.0, 0.0) })
+	const double LbSouthW = bShortPool ? (PX0 + 550.0) : 1500.0;
+	const double LbSouthE = bShortPool ? (PX1 - 400.0) : 3650.0;
+	const double LbNorthW = bShortPool ? (PX0 + 350.0) : 1450.0;
+	const double LbNorthE = bShortPool ? (PX1 - 350.0) : 3550.0;
+	for (const FVector& PostBase : { FVector(LbSouthW, PY0 - 300.0, 0.0), FVector(LbSouthE, PY0 - 300.0, 0.0),
+		FVector(LbNorthW, PY1 + 320.0, 0.0), FVector(LbNorthE, PY1 + 320.0, 0.0) })
 	{
-		const FVector Face = (PostBase.Y < 1250.0) ? FVector::RightVector : FVector::LeftVector;
+		const FVector Face = (PostBase.Y < PoolMidY) ? FVector::RightVector : FVector::LeftVector;
 		const FVector Centre = PostBase + FVector(0.0, 0.0, 135.0) + Face * 6.0;
 		AddRod(SteelRod, PostBase, PostBase + FVector(0.0, 0.0, 180.0), 3.5);
 		constexpr int32 Segments = 12;
@@ -1097,8 +1129,8 @@ void ASnorkelerVenue::BuildDeck()
 	}
 
 	// --- bins at the four deck corners.
-	for (const FVector& BinBase : { FVector(-520.0, -520.0, 0.0), FVector(-520.0, 3020.0, 0.0),
-		FVector(5520.0, 3020.0, 0.0), FVector(5520.0, -520.0, 0.0) })
+	for (const FVector& BinBase : { FVector(PX0 - 520.0, PY0 - 520.0, 0.0), FVector(PX0 - 520.0, PY1 + 520.0, 0.0),
+		FVector(PX1 + 520.0, PY1 + 520.0, 0.0), FVector(PX1 + 520.0, PY0 - 520.0, 0.0) })
 	{
 		AddRod(Bin, BinBase, BinBase + FVector(0.0, 0.0, 88.0), 24.0);
 		AddRod(DarkRod, BinBase + FVector(0.0, 0.0, 88.0), BinBase + FVector(0.0, 0.0, 93.0), 26.0);
@@ -1108,12 +1140,14 @@ void ASnorkelerVenue::BuildDeck()
 	// NO DIVING alternating with the depth (the basin is 3 m throughout, water 2.9 m below the coping).
 	for (int32 Index = 0; Index < 4; ++Index)
 	{
-		static const double MarkX[4] = { 750.0, 1800.0, 3300.0, 4250.0 };
+		static const double MarkFrac[4] = { 0.15, 0.36, 0.66, 0.85 };
+		const double SouthX = PX0 + MarkFrac[Index] * PoolLen;
+		const double NorthX = PX1 - MarkFrac[Index] * PoolLen;
 		const bool bDepth = (Index % 2 == 1);
 		const FString Text = bDepth ? TEXT("3.0 M") : TEXT("NO DIVING");
 		const float Size = bDepth ? 60.f : 44.f;
-		AddDeckText(Text, FVector(MarkX[Index], -175.0, 0.4), FVector::BackwardVector, Size);        // south side
-		AddDeckText(Text, FVector(5000.0 - MarkX[Index], 2675.0, 0.4), FVector::ForwardVector, Size); // north side
+		AddDeckText(Text, FVector(SouthX, PY0 - 175.0, 0.4), FVector::BackwardVector, Size); // south side
+		AddDeckText(Text, FVector(NorthX, PY1 + 175.0, 0.4), FVector::ForwardVector, Size);  // north side
 	}
 
 	FinishParts(DeckParts);

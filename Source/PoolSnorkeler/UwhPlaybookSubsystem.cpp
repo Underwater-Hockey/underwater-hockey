@@ -1332,6 +1332,13 @@ bool UUwhPlaybookSubsystem::Restart(FString& OutError)
 	const FUwhPlay* Theirs = GetPlay(UwhOtherTeam(OurTeam));
 
 	TSharedPtr<FJsonObject> Spec = FUwhPlayLoader::BuildRunSpec(*Ours, OurTeam, UwhPlaybookCourtBox(World), Theirs, TEXT("coach"));
+	if (Spec.IsValid())
+	{
+		if (const ASnorkelerGameMode* GM = World ? World->GetAuthGameMode<ASnorkelerGameMode>() : nullptr)
+		{
+			Spec->SetStringField(TEXT("pool"), UwhPoolSizeToken(GM->GetPoolSize()));
+		}
+	}
 	if (!Spec.IsValid())
 	{
 		OutError = TEXT("the play's setup could not be turned into a run spec");

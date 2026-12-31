@@ -459,10 +459,12 @@ void UUwhReplaySubsystem::StartRecording(const FString& ModeName, const FString&
 	if (const ASnorkelerGameMode* GM = World->GetAuthGameMode<ASnorkelerGameMode>())
 	{
 		RecordHeader.court = ReplayToUtf8(FString(UwhCourtSizeToken(GM->GetCourtSize())));
+		RecordHeader.pool = ReplayToUtf8(FString(UwhPoolSizeToken(GM->GetPoolSize())));
 	}
 	else
 	{
 		RecordHeader.court = "standard";
+		RecordHeader.pool = "50m";
 	}
 
 	CaptureRoster(World);
@@ -1274,14 +1276,19 @@ bool UUwhReplaySubsystem::StartReplayFromFile(const FString& FilenameOrPath, boo
 
 	if (GM)
 	{
+		EUwhPoolSize TargetPool = EUwhPoolSize::Pool50m;
+		UwhPoolSizeFromString(ReplayFromUtf8(Parsed.header.pool), TargetPool);
 		EUwhCourtSize TargetCourt = EUwhCourtSize::Standard;
 		UwhCourtSizeFromString(ReplayFromUtf8(Parsed.header.court), TargetCourt);
+		TargetCourt = UwhEffectiveCourtSize(TargetPool, TargetCourt);
+		PoolBeforeReplay = GM->GetPoolSize();
+		PendingPoolBeforeReplay = GM->GetPendingPoolSize();
 		CourtBeforeReplay = GM->GetCourtSize();
 		PendingCourtBeforeReplay = GM->GetPendingCourtSize();
-		bSavedCourtForRestore = (CourtBeforeReplay != TargetCourt);
+		bSavedCourtForRestore = (PoolBeforeReplay != TargetPool || CourtBeforeReplay != TargetCourt);
 		if (bSavedCourtForRestore)
 		{
-			GM->ApplyCourtSize(TargetCourt);
+			GM->ApplyPoolAndCourtSize(TargetPool, TargetCourt);
 		}
 	}
 
@@ -1336,7 +1343,11 @@ void UUwhReplaySubsystem::StopReplay()
 			GM->SetReplayPlayback(false);
 			if (bSavedCourtForRestore)
 			{
-				GM->ApplyCourtSize(CourtBeforeReplay);
+				GM->ApplyPoolAndCourtSize(PoolBeforeReplay, CourtBeforeReplay);
+				if (PendingPoolBeforeReplay != PoolBeforeReplay)
+				{
+					GM->SetPoolSize(PendingPoolBeforeReplay, /*bSaveChoice=*/false, /*bForceImmediate=*/false);
+				}
 				if (PendingCourtBeforeReplay != CourtBeforeReplay)
 				{
 					GM->SetCourtSize(PendingCourtBeforeReplay, /*bSaveChoice=*/false, /*bForceImmediate=*/false);

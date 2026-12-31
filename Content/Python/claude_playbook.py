@@ -422,7 +422,7 @@ def _placement(entry, play, team, bot_index, yaw, placed=None, court='standard')
     return row, uv
 
 
-def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=None, court='standard'):
+def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=None, court='standard', pool='50m'):
     """A play's `setup` -> a docs/sim_harness.md run spec that stages it and loads the play.
 
     Mirrors `FUwhPlayLoader::BuildRunSpec`: our bots first then theirs, named with a letter prefix in
@@ -459,7 +459,8 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
         their_positions = their_positions[:count]
     their_positions = their_positions[:6]
 
-    court_name = _court_name(court)
+    pool_name = '25m' if str(pool or '50m').strip().lower() in ('25m', '25', 'club', 'pool25m') else '50m'
+    court_name = 'club' if pool_name == '25m' else _court_name(court)
     bots = []
     for i, pos in enumerate(our_positions):
         # "position" pins the bot to it in SetupScenario (dealing by roster index only matches this
@@ -528,6 +529,7 @@ def run_spec_from_play(play, team='White', seed=None, name=None, opponent_play=N
         elif setup.get('opponent_carrier') and setup['opponent_carrier'] in their_positions:
             spec['carrier'] = our_count + their_positions.index(setup['opponent_carrier'])
 
+    spec['pool'] = pool_name
     spec['plays'] = {team: play}
     if opponent_play is not None:
         spec['plays'][theirs_team] = opponent_play

@@ -455,6 +455,8 @@ bool USnorkelerMovementComponent::ProbeFloorBelow(const FVector& Loc, float& Out
 
 bool USnorkelerMovementComponent::TryClimbOut(const FHitResult& WallHit)
 {
+	// Only the human player climbs out onto the deck; bots and water referees stay in the water.
+	if (!CharacterOwner || !CharacterOwner->IsPlayerControlled()) { return false; }
 	if (!CharacterOwner || !UpdatedComponent) { return false; }
 
 	// Must be a wall, not the floor or a ceiling.

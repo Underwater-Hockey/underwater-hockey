@@ -138,6 +138,10 @@ enum class ESnorkelerText : uint16
 	    and the two words the in-game caption pairs with the mode's name. They sit together here, with
 	    the rest of the settings strings, rather than split across the HUD block above. */
 	SettingsSignal,
+	SettingsPool,
+	Pool50m,
+	Pool25m,
+	Pool25mClubOnly,
 	SettingsCourt,
 	CourtStandard,
 	CourtClub,

@@ -29,6 +29,7 @@ import time
 P = {}   # module-level process / path registry: build Popen, sim Popen, spec paths, timestamps
 
 FORMATIONS = ('3-3', '2-3-1', '3-2-1', '3-1-2', '2-2-2')
+POOL_SIZES = ('50m', '25m')
 COURT_SIZES = ('standard', 'club')
 COURT_ARENAS = {
     'standard': (1214.0, 3786.0, 500.0, 2000.0),
@@ -211,7 +212,7 @@ def corner(seed, defending='White', seconds=45, white='3-3', black='3-3', refere
 
 def wall(seed, seconds=45, white='3-3', black='3-3', referees=REFEREES, **overrides):
     """6 v 6, puck on the side wall at X 2500; a White carrier on it facing +X, Black's nearest bot 300 cm ahead."""
-    court = overrides.get('court', 'standard')
+    court = 'club' if str(overrides.get('pool', '50m')).strip().lower() == '25m' else overrides.get('court', 'standard')
     bots = _bots(6, 6, court=court)
     ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
     px, py = 2500.0, ay0 + 60.0
@@ -228,7 +229,7 @@ def goal_restart(seed, seconds=60, white='3-3', black='3-3', referees=REFEREES, 
     carrier facing +X, everybody else at their wall. A White goal follows within seconds, so the run measures the
     whole restart sequence (Playing -> GoalSignal -> PuckReturn -> Ready -> Playing): restart_mean_s,
     puck_return_mean_s, players_at_wall_at_buzzer_frac."""
-    court = overrides.get('court', 'standard')
+    court = 'club' if str(overrides.get('pool', '50m')).strip().lower() == '25m' else overrides.get('court', 'standard')
     bots = _bots(6, 6, court=court)
     ax0, ax1, ay0, ay1 = COURT_ARENAS.get(str(court or 'standard').strip().lower(), COURT_ARENAS['standard'])
     east_goal_x = ax1 - 36.0
@@ -331,6 +332,9 @@ def validate_run_spec(spec):
             e.append('bots[%d].y %r outside 0..2500' % (i, b.get('y')))
         if b.get('skills') is not None and not isinstance(b['skills'], dict):
             e.append('bots[%d].skills must be a dict or null' % i)
+    pool = spec.get('pool', '50m')
+    if not isinstance(pool, str) or pool.strip().lower() not in POOL_SIZES:
+        e.append('pool %r not in %s' % (pool, POOL_SIZES))
     court = spec.get('court', 'standard')
     if not isinstance(court, str) or court.strip().lower() not in COURT_SIZES:
         e.append('court %r not in %s' % (court, COURT_SIZES))

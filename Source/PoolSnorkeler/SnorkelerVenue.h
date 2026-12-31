@@ -133,6 +133,8 @@ public:
 
 	/** The deck box another team's referees' table and scoreboard stand in. No dressing may intrude. */
 	static FBox GetReservedDeckBox();
+	/** Rebuild the pool-edge deck kit (benches, chair, clocks, reels, lifebuoys, markings) for a new pool box. */
+	void RebuildDeckForPool(const FBox& PoolBox);
 
 	// ---- materials (soft, with the engine's BasicShapeMaterial as the last resort) ------------
 	/** Base of every tinted part: needs Color / Roughness parameters. */
@@ -273,6 +275,7 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> DeckTexts;
 	/** Text shown with the OUTDOOR venue only (the changing block's sign). */
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> OutdoorTexts;
+	FBox ActivePoolBox = FBox(FVector(0.0, 0.0, -300.0), FVector(5000.0, 2500.0, -10.0));
 	UPROPERTY(Transient) TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> KitCache;
 	/** Low-poly sphere (SM_SphereLow from build_level.py) for tree canopies; the engine sphere if missing. */
 	UPROPERTY() TObjectPtr<UStaticMesh> SphereMesh;
