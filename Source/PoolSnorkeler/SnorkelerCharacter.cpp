@@ -4837,7 +4837,7 @@ void ASnorkelerCharacter::ConfigureCameraPostProcess(UCameraComponent* Cam, bool
 	// Third person keeps the grade's own vignette; the mask view gets the (softer, wider) mask border.
 	S.bOverride_VignetteIntensity = true;    S.VignetteIntensity = bFpv ? FpvVignette : 0.55f;
 	Cam->PostProcessBlendWeight = 0.f;
-	if (UWorld* W = GetWorld()) { for (TActorIterator<ASnorkelerVenue> VIt(W); VIt; ++VIt) { if (IsValid(*VIt)) { (*VIt)->ApplyUnderwaterPostProcessForVenue((*VIt)->GetVenue()); break; } } }
+	ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(GetWorld());
 }
 
 // ---------------------------------------------------------------------------

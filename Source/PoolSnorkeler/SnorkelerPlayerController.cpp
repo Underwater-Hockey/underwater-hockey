@@ -256,6 +256,11 @@ void ASnorkelerPlayerController::SetupInputComponent()
 	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_LeftStick_Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadRight));
 	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadAccept));
 	MenuBinding(InputComponent->BindKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadBack));
+	MenuBinding(InputComponent->BindKey(EKeys::Up, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadUp));
+	MenuBinding(InputComponent->BindKey(EKeys::Down, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadDown));
+	MenuBinding(InputComponent->BindKey(EKeys::Left, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadLeft));
+	MenuBinding(InputComponent->BindKey(EKeys::Right, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadRight));
+	MenuBinding(InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &ASnorkelerPlayerController::OnMenuPadAccept));
 
 	// The coach row on a keyboard (docs/coach_mode.md "In the app"). None of these letters is one the coach
 	// camera or the swimmer maps, and each handler returns at once unless the coach camera is up. P also works
@@ -8413,7 +8418,7 @@ void ASnorkelerPlayerController::HandleMenuNumberKey(int32 Number)
 		{
 			ChooseMenuItem(SnorkelerMenuAction_Court);
 		}
-		else if (Number >= 1 && Number <= 3)
+		else if (Number >= 1 && Number <= 3) // Night & Natatorium are reachable via arrow keys + Enter, gamepad, mouse, touch, or console
 		{
 			ChooseMenuItem(SnorkelerMenuAction_VenueFirst + Number - 1);
 		}

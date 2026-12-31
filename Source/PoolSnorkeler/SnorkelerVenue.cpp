@@ -1424,3 +1424,16 @@ void ASnorkelerVenue::BuildOutdoor()
 
 	FinishParts(OutdoorParts);
 }
+
+void ASnorkelerVenue::ApplyUnderwaterPostProcessToWorld(UWorld* World)
+{
+	if (!World) { return; }
+	for (TActorIterator<ASnorkelerVenue> VIt(World); VIt; ++VIt)
+	{
+		if (IsValid(*VIt))
+		{
+			(*VIt)->ApplyUnderwaterPostProcessForVenue((*VIt)->GetVenue());
+			break;
+		}
+	}
+}

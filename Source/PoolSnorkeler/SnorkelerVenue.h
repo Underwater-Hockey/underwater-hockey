@@ -163,6 +163,7 @@ public:
 #endif
 	/** Re-apply venue underwater post-process MID to every active camera in the world. */
 	void ApplyUnderwaterPostProcessForVenue(EUwhVenue NewVenue);
+	static void ApplyUnderwaterPostProcessToWorld(UWorld* World);
 
 	// ---- materials (soft, with the engine's BasicShapeMaterial as the last resort) ------------
 	/** Base of every tinted part: needs Color / Roughness parameters. */
